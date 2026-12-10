@@ -86,3 +86,33 @@ Written by the integrator: the world owner was interrupted before writing its no
 - **Life.** `_updateVillage` animates flames, the quest stone (brighter when `G.craft.questsReady() > 0`), the ships (bob and roll from `waveHeight`), sails and banners, the villagers (they turn to the player within 7 m) and the smith's hammer (`anvil` sound with `pos`). The group is hidden beyond about 330 m, and animation stops beyond about 150 m.
 - **Save.** `serialize()` adds `treasures: [ids opened]`. A missing field means every chest is closed.
 - **Integration changes.** The bench at bearing 98° was moved to 128°, because it blocked the road from the land gate to the quest stone.
+
+## v3 – längerer, entspannter Tag-Nacht-Zyklus
+- One cycle = `DAY_LENGTH` = 1320 real s (22 min). `time` keeps its meaning (0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset),
+  as do `isNight()`, `nightFactor()`, `timeString()`, `skipToMorning()` (0.27 = 06:25) and the sky colours. Only the
+  **speed** of `time` varies: real seconds per unit of time are `s(t) = Sn + (Sd − Sn)·w(t)`, `w = smoothstep(−0.05, 0.3, el)`
+  (the `d` weight of `_updateSky`), so the rate `1/s` is continuous (C¹). `Sn`/`Sd` are solved at load (`WLD_cycle`, 8192-sample
+  midpoint quadrature, 2×2 linear system) so that the full cycle is exactly `DAY_LENGTH` and bright day (`w ≥ 0.5` ⇔ el ≥ 0.125)
+  is `WLD_DAY_SHARE` = 70 % of it. Result: Sn ≈ 707 s, Sd ≈ 2039 s → bright day ≈ 924 s (15.4 min), twilight ≈ 74 s,
+  real night (`isNight()`) ≈ 322 s (5.4 min). One real minute ≈ 42 game minutes at noon, ≈ 2 game hours at midnight.
+- `update()` → `_advanceClock(dt)` integrates `dτ/dt = 1/s(τ)` with midpoint (RK2) steps – frame-rate independent; over
+  a cycle the error is < 0.01 % for steps ≤ 0.5 s. Any dt is safe: whole cycles (`WLD_cycle.len` s each, wherever they start)
+  are skipped exactly, the rest is sub-stepped in ≤ `WLD_CLOCK_SUBSTEP` (0.5 s) pieces, and every midnight passed bumps `day`
+  – `time` always stays in [0, 1) (the old single `if` left `time ≥ 1` after one huge dt). In play dt ≤ `LOOP_MAX_DT`, i.e.
+  one step per frame. `update()` also folds a `time ≥ 1` written from outside back into [0, 1). Allocation-free.
+- Measuring play time: `(day + time) · DAY_LENGTH` is **no longer** real seconds (a clock-day fraction is not a fixed number
+  of seconds). Count simulated seconds directly (sum of `debug.advance` seconds, or `G.loop.time` delta); for whole cycles,
+  `cycleStats().length` real s = 1 day.
+- **New public helpers**: `timeRate(t = this.time)` → units of `time` per real second (≈ 4.9e-4 at noon, ≈ 1.41e-3 at
+  midnight; the old linear rate was 2.08e-3). `cycleStats()` → frozen `{ length, daySeconds, twilightSeconds, nightSeconds,
+  dayShare, nightShare (= twilight + night, the complement of dayShare), twilightShare, darkNightShare (isNight part),
+  rateDay, rateNight }`, computed once at load.
+- Consumers audited: bed (`70-building _useBed`) and tavern sleep (`80-crafting rest`) call `skipToMorning()` (unchanged);
+  debug `setTime` writes `time` directly (fine); save/load stores `time`/`day` (unchanged format); HUD/minimap/audio/creatures/
+  player only read `isNight()` / `nightFactor()` / `timeString()` (unchanged meaning, nights simply last longer in real time).
+- Not in this module (left to their owners): `tests/regress/gate.cjs:67` still converts `(day + time) · 480` into "seconds";
+  `CONTRACT.md:150/305` and the world API list still describe the old linear 480-s clock; `notes/integration-report.md:74`
+  (historical) says `DAY_LENGTH = 480 s`.
+- Test: `tests/gameplay/g1.js` (full simulated cycle, shares, isNight ≥ 210 s, no jumps, HUD clock, a real bed placed in
+  build mode and used with [E], tavern sleep through the innkeeper dialog button, huge single steps / whole-cycle skip,
+  save/load, noon + night screenshots).

@@ -110,3 +110,10 @@ rate would have dropped to 35 %, and a consumer that ignores `chance` still beha
 - `50-creatures.js` must honour `chance`; `_giveLoot` reports currency as fully added (add returns 0), which keeps "+N Hacksilber"
   in the one aggregated loot line.
 - Money prices must never be cost objects (`G.inv.has({ hacksilver: n })` is always false with a wallet).
+
+## v3 – längerer Tag-Nacht-Zyklus
+- `DAY_LENGTH` 480 → **1320** real seconds (22 min) per full cycle. It is now the *total* real length of the cycle, not a
+  linear rate: `G.world` runs the clock at a variable speed (≈ 70 % bright day, ≈ 30 % twilight + night). Any code that
+  converts real seconds to `world.time` must use `G.world.timeRate(t)` instead of `1 / DAY_LENGTH` (in `src/` no such
+  code exists outside `20-world.js` today). Likewise `(day + time) · DAY_LENGTH` is no longer elapsed real seconds – the
+  release gate `tests/regress/gate.cjs:67` still does this with a hard-coded 480 and must count simulated seconds instead.

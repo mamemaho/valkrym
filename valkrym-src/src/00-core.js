@@ -9,7 +9,8 @@
 const WORLD_SIZE = 1100;            // terrain mesh edge (m)
 const WORLD_RADIUS = 440;           // approx. island radius (m)
 const WATER_LEVEL = 0;              // sea level (m)
-const DAY_LENGTH = 480;             // seconds per full day
+const DAY_LENGTH = 1320;            // real seconds per full day/night cycle (22 min; the world runs the clock at a
+                                    // variable rate: ~70 % bright day, ~30 % twilight + night – see 20-world.js)
 const SAVE_KEY = 'valkrym_save_v1';
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────

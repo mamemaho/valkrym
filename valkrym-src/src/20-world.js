@@ -19,6 +19,57 @@ const WLD_SEA_DIST = 3.15;                // interaction "distance" of sea scoop
 const WLD_TAU = Math.PI * 2;
 const WLD_CHEST_RUNE_BIAS = 0.9;           // m added to a treasure chest's interaction distance while its unread runestone is in reach
 
+// ── Day / night pacing ───────────────────────────────────────────────────────────────────────────────────────────
+// `time` keeps its meaning (0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset; sun angle (time − 0.25)·2π), but it no
+// longer advances linearly. Let el(t) = sin((t − 0.25)·2π) and w(t) = smoothstep(−0.05, 0.3, el) – the very daylight
+// weight `d` of _updateSky. The clock spends
+//     s(t) = Sn + (Sd − Sn) · w(t)            real seconds per unit of `time`        (rate dt/dτ = 1 / s(t))
+// i.e. Sd while the sun is high, Sn through the night, blended smoothly (C¹) in between – no jump of the sun's speed.
+// "Bright day" is w ≥ 0.5 ⇔ el ≥ 0.125 (the set D); "night" is isNight() ⇔ el < −0.14. Sn and Sd solve the 2×2 system
+//     ∫₀¹ s dt = DAY_LENGTH                      (Sn·(1 − I₁) + Sd·I₁ = DAY_LENGTH)
+//     ∫_D s dt = WLD_DAY_SHARE · DAY_LENGTH      (Sn·(|D| − I₂) + Sd·I₂ = share·DAY_LENGTH)
+// with I₁ = ∫₀¹ w, I₂ = ∫_D w, |D| = measure of D, all integrated numerically once at load (midpoint rule, 8192
+// samples, < 1 ms). For DAY_LENGTH = 1320 s, share 0.70: Sn ≈ 707 s, Sd ≈ 2039 s (the sun moves ≈ 2.9× faster at
+// night than at noon) → bright day ≈ 924 s (15.4 min), twilight ≈ 74 s, night ≈ 322 s (5.4 min).
+// update() → _advanceClock() integrates dτ/dt = 1/s(τ) with the midpoint rule (RK2): exact to < 0.01 % per cycle for
+// steps ≤ 0.5 s; larger dt is skipped by whole cycles and sub-stepped, so time always stays in [0, 1).
+const WLD_CLOCK_SUBSTEP = 0.5;            // s, largest midpoint step of the world clock
+const WLD_DAY_SHARE = 0.70;               // share of the real cycle that is bright day (w ≥ 0.5)
+const WLD_DAY_EL = 0.125;                 // el at w = 0.5 (centre of smoothstep(−0.05, 0.3))
+const WLD_NIGHT_EL = -0.14;               // el at _nightNow() = 0.5 (centre of smoothstep(0.02, −0.3))
+const WLD_dayW = (t) => smoothstep(-0.05, 0.3, Math.sin((t - 0.25) * WLD_TAU));
+const WLD_cycle = (() => {
+  const N = 8192, L = DAY_LENGTH > 0 ? DAY_LENGTH : 1320, share = WLD_DAY_SHARE;
+  let i1 = 0, dl = 0, i2 = 0;
+  for (let i = 0; i < N; i++) {
+    const t = (i + 0.5) / N, el = Math.sin((t - 0.25) * WLD_TAU), w = smoothstep(-0.05, 0.3, el);
+    i1 += w;
+    if (el >= WLD_DAY_EL) { dl += 1; i2 += w; }
+  }
+  i1 /= N; dl /= N; i2 /= N;
+  const a = 1 - i1, b = i1, c = dl - i2, d = i2, det = a * d - b * c;
+  let sn = (L * d - b * share * L) / det, sd = (a * share * L - c * L) / det;
+  if (!(sn > 0) || !(sd > 0)) { sn = L; sd = L; }             // degenerate constants: fall back to a linear clock
+  // measured shares (same quadrature) for cycleStats()
+  let day = 0, tw = 0, night = 0;
+  for (let i = 0; i < N; i++) {
+    const t = (i + 0.5) / N, el = Math.sin((t - 0.25) * WLD_TAU);
+    const s = (sn + (sd - sn) * smoothstep(-0.05, 0.3, el)) / N;
+    if (el >= WLD_DAY_EL) day += s; else if (el < WLD_NIGHT_EL) night += s; else tw += s;
+  }
+  const len = day + tw + night;
+  return {
+    sn, sd, len,
+    stats: Object.freeze({
+      length: len, daySeconds: day, twilightSeconds: tw, nightSeconds: night,
+      dayShare: day / len, twilightShare: tw / len, nightShare: (tw + night) / len, darkNightShare: night / len,
+      rateDay: 1 / sd, rateNight: 1 / sn
+    })
+  };
+})();
+// real seconds per unit of `time` at time of day t (always > 0)
+const WLD_secPerDay = (t) => WLD_cycle.sn + (WLD_cycle.sd - WLD_cycle.sn) * WLD_dayW(t);
+
 // Fjord axes: flat triples (x, z, half-width) from the open sea towards the head of the fjord.
 const WLD_FJORDS = [
   [-540, -75, 62, -390, -48, 46, -275, -8, 34, -190, 48, 24, -140, 96, 13],        // west fjord
@@ -2511,8 +2562,9 @@ class WorldGenerator {
     if (!(dt > 0)) dt = 0;
     this.clock += dt;
     if (!G.state || G.state.started) {                   // the saga begins in the morning: time stands still on the title screen
-      this.time += dt / DAY_LENGTH;
-      if (this.time >= 1) { this.time -= 1; this.day++; }
+      // variable rate (slow by bright day, faster through dusk / night / dawn), midpoint-rule step – see WLD_cycle
+      if (dt > 0) this._advanceClock(dt);
+      if (this.time >= 1) { const k = Math.floor(this.time); this.time -= k; this.day += k; }   // time written from outside
     }
     this._windU.value = this.clock;
     this._waveT = this.clock;
@@ -2774,6 +2826,34 @@ class WorldGenerator {
   nightFactor() { return this._nightNow(); }
 
   _nightNow() { return smoothstep(0.02, -0.3, Math.sin((this.time - 0.25) * WLD_TAU)); }
+
+  // Speed of the clock: units of `time` per real second at time of day t (default: now). Slowest at noon
+  // (≈ 1/2039), fastest at midnight (≈ 1/707) for the 22-minute cycle; continuous everywhere.
+  timeRate(t) {
+    if (!Number.isFinite(t)) t = this.time;
+    return 1 / WLD_secPerDay(((t % 1) + 1) % 1);
+  }
+
+  // Pacing of one full cycle (frozen object, computed once at load): { length (real s, = DAY_LENGTH), daySeconds,
+  // twilightSeconds, nightSeconds, dayShare (bright day, daylight weight ≥ 0.5), nightShare (twilight + night, the
+  // rest), twilightShare, darkNightShare (isNight() true), rateDay, rateNight (time units per real second) }.
+  cycleStats() { return WLD_cycle.stats; }
+
+  // Advance the clock by dt real seconds (dt > 0). Whole cycles are skipped exactly (any full cycle lasts
+  // WLD_cycle.len s, wherever it starts); the remainder is integrated with midpoint steps of at most WLD_CLOCK_SUBSTEP s,
+  // so the result is accurate for any dt – in play dt ≤ LOOP_MAX_DT, i.e. one step. Every midnight passed bumps `day`.
+  _advanceClock(dt) {
+    if (!(dt > 0) || !Number.isFinite(dt)) return;
+    const len = WLD_cycle.len;
+    if (dt >= len) { const k = Math.floor(dt / len); this.day += k; dt -= k * len; }
+    const n = Math.ceil(dt / WLD_CLOCK_SUBSTEP) || 1, h = dt / n;
+    let t = this.time;
+    for (let i = 0; i < n; i++) {
+      t += h / WLD_secPerDay(t + 0.5 * h / WLD_secPerDay(t));
+      if (t >= 1) { t -= 1; this.day++; }
+    }
+    this.time = t;
+  }
 
   timeString() {
     const mins = Math.floor(((this.time % 1) + 1) % 1 * 288) * 5;          // 5-minute steps

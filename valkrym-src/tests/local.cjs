@@ -4,6 +4,7 @@
 //   1 2 3 4a 4b 5 6 7 8 9 10     integration scenarios  (prelude.js + s<name>.js; 7 = s7common.js + s7.body.js)
 //   r11 … r16 rfinal             regression scenarios   (prelude.js + regress/rcommon.js + regress/r<name>.js)
 //   v<name>                      village scenarios      (prelude.js + village/v<name>.js)
+//   g<name>                      gameplay scenarios     (prelude.js + gameplay/g<name>.js)
 // One headless browser at a time. Prints one summary line per scenario; exit code 1 if anything failed.
 // Outputs: tests/out/<name>.full.js / .log, screenshots in tests/shots/ (both git-ignored).
 const fs = require('fs');
@@ -25,6 +26,7 @@ function sourceFor(name) {
   if (name === '7') return prelude() + read('s7common.js') + read('s7.body.js');
   if (/^r/.test(name)) return prelude() + read('regress', 'rcommon.js') + read('regress', name + '.js');
   if (/^v/.test(name)) return prelude() + read('village', name + '.js');
+  if (/^g/.test(name)) return prelude() + read('gameplay', name + '.js');
   return prelude() + read('s' + name + '.js');
 }
 

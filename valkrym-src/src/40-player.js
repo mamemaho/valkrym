@@ -195,6 +195,9 @@ class PlayerController {
     this._camWorldHit = false;                         // the last _camBlock() / _camLens() was limited by G.world.raycastStatic
     this._camHold = 0;                                 // > 0: a village wall pinned the arm a moment ago → do not ease out yet
     this._camPos = new THREE.Vector3(0, 5, 10);
+    this._armO = new THREE.Vector3();                  // camera arm of the last frame without structures: pivot, …
+    this._armD = new THREE.Vector3(0, 0, 1);           // … unit direction towards the lens, …
+    this._armLen = 0;                                  // … length (see cameraArm)
     this._aimDir = new THREE.Vector3(0, 0, -1);
     this._camSnap = true;
     this._camDip = 0;
@@ -297,6 +300,9 @@ class PlayerController {
     if (this._eqDirty) this.refreshModelEquipment();
     this._updateModel(dt);
     this._updateTorch(dt);
+    // cutaway view of own buildings (inside detection + fold animation) before the camera, so the lens sees this step's walls
+    const bl = G.building;
+    if (bl && typeof bl.updateCutaway === 'function') bl.updateCutaway(dt);
     this._updateCamera(dt);
   }
 
@@ -1172,7 +1178,8 @@ class PlayerController {
   // structures (G.building.raycast), the houses / palisade / ships of the village (G.world.raycastStatic) and
   // boulders / ore veins. Infinity if the way is free up to maxT. Sets _camWorldHit if a village blocker won.
   _camBlock(ox, oy, oz, dx, dy, dz, maxT) {
-    let best = G.building.raycast(ox, oy, oz, dx, dy, dz, maxT, PLY_CAM_PAD, 2.2);
+    // view = true: a building in cutaway view (roofs hidden, knee-high walls) only blocks with what is drawn of it
+    let best = G.building.raycast(ox, oy, oz, dx, dy, dz, maxT, PLY_CAM_PAD, 2.2, true);
     this._camWorldHit = false;
     const w = G.world;
     if (typeof w.raycastStatic === 'function') {
@@ -1307,6 +1314,8 @@ class PlayerController {
       prev = t;
     }
     if (free < PLY_CAM_MIN) free = PLY_CAM_MIN;
+    // the arm as it would be without structures (G.building keeps a building it just left open while it is in the way)
+    this._armO.set(px, py, pz); this._armD.set(bx, by, bz); this._armLen = free;
     // … and never through walls, roofs, decks or boulders: indoors the lens stays inside the room
     const solid = this._camBlock(px, py, pz, bx, by, bz, free);
     let walled = solid < free, village = walled && this._camWorldHit;
@@ -1746,6 +1755,13 @@ class PlayerController {
   getForward(target) {
     const t = target || new THREE.Vector3();
     return t.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
+  }
+
+  // Camera arm of the last frame as the terrain alone allows it (walls / roofs not applied): writes the pivot into o and
+  // the unit direction pivot → lens into d, returns the length (0 before the first camera frame). Read-only for others.
+  cameraArm(o, d) {
+    o.copy(this._armO); d.copy(this._armD);
+    return this._armLen;
   }
 
   // Camera ray for the bow and the build ghost.

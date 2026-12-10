@@ -90,3 +90,53 @@ array and `pos`/`rotY`/`uid` keys), clears its own state first and leaves build 
 - Side effects by design (not handled here): village fires crackle through the audio ambience (< 24 m), keep the
   player warm, and count as "firelight" for the wolves (`isWarmAt`). Fires built by the player near the village
   compete with the village fires for the same 6 lights. No new lights, no new top-level names except `BLD_STATIC_MAX`.
+
+## v3 – Cutaway view (Schnittansicht)
+Inside an own building its roofs disappear and its walls fold down to knee height, so the third-person camera keeps its
+normal distance above the open hut (Sims / Valheim style). Purely visual: `collide()` and the **default** `raycast()`
+are unchanged (arrows and the animals' line of sight still meet full-height walls and roofs).
+- **Buildings** = connected components of foundations (centres ≈ 4 m apart, decks within 1.5 m) + the walls / window walls /
+  door frames on their edges (`|d − 2 m|`, same deck height; an inner wall counts for both cells) + the roofs over their cells
+  (roof y = deck + 3), else carried by one of their walls, else attached to a neighbouring roof of the building. Cached in
+  `_comps`, rebuilt lazily after `_addPiece` / `_removePiece` / `_clearAll` (place, demolish, load, debug). Palisades and
+  furniture are not part of a building. Per piece: `_comp`; per foundation `_roof` (roof over it) and `_nw` (walls on its edges).
+- **Inside** (every step, no throttling, no allocation): the feet (rider: the mount's feet; boat / dead / title screen: never)
+  stand on a deck of a building between deck top − 0.3 and + 1.5 m, and that cell is enclosed (a roof over it or ≥ 2 walls on
+  its edges). Entering switches at once (also straight into a neighbouring building); leaving waits `BLD_CUT_LEAVE` 0.4 s
+  (door threshold), but ends at once beyond `BLD_CUT_OUT` 2 m from every deck of the building.
+- **Camera hold** (`_cutHold`): when the player leaves a cut building it stays open as long as its full-height walls / roofs
+  would stand in the camera arm (`_cutArmBlocked`: `G.player.cameraArm()` = pivot → lens as the terrain alone allows it,
+  tested per piece with `_rayPiece`, clearance `BLD_CUT_ARM_PAD` 0.35 m). So walking out with the camera over the hut never
+  pops the lens in and nothing rises through the camera; the building closes once the arm is clear (≈ 4–5 m past the door
+  at normal zoom). Ended by re-entering, build mode, death, any V press (V while held outside closes it: „volle Ansicht“). `cutawayState().hold` reports it.
+- **Look:** wall progress `k` per building eases over `BLD_CUT_T` 0.35 s (smoothstep) down and back up. Walls: group `scale.y`
+  1 → 0.15 (= `BLD_CUT_H` 0.45 m over the deck; the wall origin is its base on the deck edge), door leaves are children and follow,
+  door / lid animations keep working. Roofs (`c.rv`, 0 hidden … 1 in place) get `visible = false` at once when the fold starts
+  (no draw, no sun shadow, never sweep through the room / the viking / the camera) and settle back from `BLD_CUT_ROOF_LIFT`
+  0.6 m above their place over `BLD_CUT_ROOF_T` 0.22 s, starting when the walls are within `BLD_CUT_ROOF_K` (k ≤ 0.3) of full
+  height – so they always stay above the rising wall tops; full house ≈ 0.47 s after the fold-up starts. Only buildings that
+  move are touched. The placement pop and the cut combine in `_xform(p, sx, sy)`. Per piece: walls `_cut` (k), `_cs` (height
+  factor); roofs `_cut` (1 = hidden, else 0), `_ry` (settle lift).
+- Disabled (folds back up) while build mode is active, while the player is dead (the death screen pauses the world, so the
+  fold happens after the respawn – intentionally: the frozen death camera keeps seeing the body instead of a roof) and before
+  the start. Other buildings and the village are never touched.
+- **`raycast(…, pad, minH, view = false)`**: new optional 10th parameter; the per-piece test is `_rayPiece(p, …, lim, pad, view)`.
+  `view = true` (camera only): hidden roofs are ignored (a settling roof already counts at its place); walls / door frames /
+  closed leaves of a building whose target is cut count at knee height (all y bounds × `BLD_CUT_S`) with only
+  `BLD_CUT_KNEE_PAD` 0.15 m clearance at once – also while they are still folding down, so the lens is never caught by a wall
+  on its way down (no slam on walk-in) and a low camera (negative pitch) is not shortened by the knee walls; walls rising
+  again count at their current height.
+- **`updateCutaway(dt)`** (public): V key, inside detection, animation; runs once per simulation step. `PlayerController.update`
+  calls it right before its camera (the lens sees this step's wall heights, no lag); `update()` calls it itself when the player
+  did not (title screen, partial builds) and clears the once-per-step flag.
+- **V (`KeyV`, owned by BuildingSystem, only when `G.input.gameplay()`):** inside a building → forces the full view for it
+  until the player leaves it (V again: cut again); outside → opens the nearest own building with walls / roofs within
+  `BLD_CUT_NEAR` 15 m until V again or the player is farther than `BLD_CUT_FAR` 30 m; nothing near → „Kein eigenes Gebäude in
+  der Nähe“. In build mode: hint only. Notifications: „Schnittansicht: Dach und Wände ausgeblendet“ / „Schnittansicht aus – volle
+  Ansicht“ (kind `info`, sound `ui`). `toggleCutaway()` is the same as pressing V (returns true when a building is cut afterwards).
+- **`cutawayAuto`** (public, default true): false switches the automatic mode off (V still works; V closing a building it
+  opened does not leave a full-view override behind, so switching the mode back on cuts at once) – for tests that need the
+  full-height hut around the player (r11 #1). **`cutawayState()`** → one reused `{ inside, active, hold, k, pieces }`.
+- Test: `tests/gameplay/g3.js` (1-cell hut through the real build mode, 2-cell house, door threshold, collision, both raycast
+  modes, camera distance incl. pitch −0.3, per-frame camera / roof tracking while walking in and out (camera over the hut and
+  towards the camera), V inside / outside / 30 m, automatic mode off, build mode, reload, death).

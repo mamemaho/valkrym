@@ -136,7 +136,7 @@ save, loop` (plain `new X()` with no args) → `G.loop.init()` creates renderer/
 | Input | Owner |
 |---|---|
 | `KeyW/A/S/D`, `ShiftLeft/Right` sprint, `Space` jump / mount ability, `ControlLeft` or `KeyC` dodge roll, `KeyE` interact, `Digit1..8` hotbar, `KeyQ` toggle bow ammo, LMB (`Mouse0`) attack/harvest/use, RMB (`Mouse2`) block — all only when `!G.building.active` for mouse buttons | PlayerController |
-| `KeyB` toggle build mode; while active: RMB place, `KeyR` rotate, mouse wheel / `ArrowLeft`,`ArrowRight` / `BracketLeft`,`BracketRight` cycle piece, `KeyX` demolish aimed piece | BuildingSystem |
+| `KeyB` toggle build mode; while active: RMB place, `KeyR` rotate, mouse wheel / `ArrowLeft`,`ArrowRight` / `BracketLeft`,`BracketRight` cycle piece, `KeyX` demolish aimed piece; `KeyV` cutaway view toggle („Schnittansicht“, outside build mode too, only while `G.input.gameplay()`) | BuildingSystem |
 | `KeyF` cycle mode Folgen / Bleiben / Aggressiv for tamed creatures | MountAndTamingSystem |
 | `Tab` / `KeyI` character menu, `Escape` close menu / pause, `KeyM` mute, all DOM clicks | UIManager |
 | Mouse look (camera) | PlayerController (reads `G.input.mouseDX/DY`) |
@@ -147,7 +147,7 @@ save, loop` (plain `new X()` with no args) → `G.loop.init()` creates renderer/
 
 ### 4.1 Constants
 `WORLD_SIZE = 1100` (terrain mesh edge), `WORLD_RADIUS = 440` (approx. island radius), `WATER_LEVEL = 0`,
-`DAY_LENGTH = 480` (seconds per full day), `SAVE_KEY = 'valkrym_save_v1'`.
+`DAY_LENGTH = 1320` (real seconds per full day/night cycle; since v3 the world clock runs at a variable rate: ~70 % bright day, ~30 % twilight + night — see §20), `SAVE_KEY = 'valkrym_save_v1'`.
 
 ### 4.2 Math / utils
 `clamp(v,a,b)`, `lerp(a,b,t)`, `smoothstep(a,b,x)`, `damp(cur, target, lambda, dt)` (exponential smoothing),
@@ -302,7 +302,7 @@ Fields:
 
 Methods:
 - `init()` — builds everything, adds to `G.scene`, sets fog, creates the 3 lights.
-- `update(dt)` — advances time (`dt / DAY_LENGTH`), lights/sky/fog, water waves, node respawn (trees/rocks ~4 min,
+- `update(dt)` — advances time at a variable rate (`timeRate(time)` units per real s; a full cycle = `DAY_LENGTH` s, bright day 70 %; any dt is safe, time stays in [0, 1)), lights/sky/fog, water waves, node respawn (trees/rocks ~4 min,
   bushes ~2 min), rune pulsing, falling-tree animations, moves sun shadow frustum to `G.player.pos`.
 - `getHeight(x, z)` → terrain height (analytic function, fast; sea floor negative). `getBiome(x, z)` →
   `'ocean'|'beach'|'meadow'|'forest'|'tundra'|'mountain'`. `isWater(x, z)` → terrain below `WATER_LEVEL − 0.15`.
@@ -838,3 +838,30 @@ Trading ignores engram locks (bought gear is usable). Stock is unlimited.
 - NPC names come from `G.world.village.npcs` (Brokk Eisenhand, Hjalti Rossbändiger, Gunnar Metbrauer, Leif Sturmfahrer). `G.craft` copies them into its trader sheets in `init()`.
 - Tests: `node tests/local.cjs <names…>` (portable runner). Village scenarios are `tests/village/v1.js` (NPCs and menus by E and mouse click, pointer lock) and `v2.js` (routes, collision, pier, safe zone, build ban, loot, chests, save/load).
   Test spots (`flatSpot` in tests/prelude.js) stay 25 m outside the safe zone.
+
+---------------------------------------------------------------------------------------------------
+
+## 20. v3: animal wall collision, long day, cutaway view — AS BUILT
+Details and measurements: notes/20-world.js.md, notes/50-creatures.js.md, notes/70-building.js.md, notes/40-player.js.md.
+- **Day/night (20-world)**: `DAY_LENGTH = 1320` s per cycle. `world.time` keeps its meaning (0 midnight, 0.25 sunrise, 0.5 noon,
+  0.75 sunset) and `isNight()`, `nightFactor()`, `timeString()`, `skipToMorning()` are unchanged; only the clock's speed varies smoothly
+  (slow in bright day, fast through dusk/night/dawn), calibrated at load: bright day ≈ 924 s (70 %), twilight ≈ 74 s, night ≈ 322 s.
+  New: `timeRate(t = time)` → day fraction per real second; `cycleStats()` → frozen `{ length, daySeconds, twilightSeconds, nightSeconds,
+  dayShare, nightShare, twilightShare, darkNightShare, rateDay, rateNight }`. `(day + time) · DAY_LENGTH` is no longer elapsed real time
+  (use `G.loop.time`).
+- **Animals vs structures (50-creatures)**: every creature collides with its full body (snout/tail extents and half width measured from
+  its model, × scale) against walls, window walls, door frames, closed doors, palisades and deck flanks; movement and turning are sliced
+  near structures (also for LOD steps), with a through-the-timber guard. Attacks (bite, claw, charge, stomp …) need a free line head → target
+  (`G.building.raycast` default view, `minH 2.2`, plus `G.world.raycastStatic`). Blocked animals stand at the outside, search a gap / open
+  door, gnaw cosmetically (no structure damage) and give up after ~20–28 s. Doorway mode lets animals that fit (`fitsDoor`: wolf, boar,
+  deer, horse, bear — not alpha bear, not mammoth) pass open doors; tamed followers follow through doors.
+- **Cutaway (70-building + 40-player)**: a building = edge-connected foundations + their walls + roofs. Inside detection (on a deck, cell
+  roofed or ≥ 2 walled edges, hysteresis) — or `KeyV` — hides all its roofs and folds its walls / door frames / leaves to a 0.45 m knee
+  wall (animated ~0.35 s); leaving folds them back (a just-left building stays open while it would block the camera arm). Off in build mode.
+  Physics untouched: `collide()` and the default `raycast()` keep full-height walls. `raycast(ox, oy, oz, dx, dy, dz, maxT, pad = 0,
+  minH = 0, view = false)` — `view = true` (camera only) ignores hidden roofs and counts cut walls at knee height.
+  BuildingSystem adds `updateCutaway(dt)`, `toggleCutaway()` → bool, `cutawayAuto` (default true), `cutawayState()` → reused
+  `{ inside, active, k, pieces, hold }`. PlayerController adds `cameraArm(o, d)` → arm length limited by terrain (pivot / unit direction
+  written into `o`, `d`).
+- **Tests**: `tests/gameplay/g1.js` (day cycle), `g2.js` (animals vs walls, doors, low frame rate), `g3.js` (cutaway, camera, V);
+  run with `node tests/local.cjs g1 g2 g3`.

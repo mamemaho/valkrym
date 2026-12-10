@@ -91,7 +91,7 @@ Contract §10 is implemented as written (`class Creature`, `class MountAndTaming
 - Water: nothing walks into water deeper than its wade limit any more (no tolerance); a stopped mount stands still.
 - Structures: `G.creatures.structureBetween(a, b)` (public; `'player'` | Creature) — no attack lands through walls,
   palisades or closed doors; blocked animals look for a gap (open door, end of the palisade) or give up. Every animal
-  walks on decks. `Creature.bldR` = collision radius against structures (larger than `collR` for bear / mammoth).
+  walks on decks. (`Creature.bldR` is legacy — structures meet the whole body since v3, see below.)
 - Provocation: a struck animal comes from up to 75 m; pack / herd mates are roused with it; a wounded animal that
   cannot reach its attacker within 16 s flees.
 - Companions hold back only while the player is actively drugging an animal (`torporHitT < 6 s`, replaces the old
@@ -159,3 +159,94 @@ Tamed animals are not restricted.
   that drew blood from the victim within 12 s gets 60 % of the companion XP (`hitWho` / `hitAt` on the companion); the
   killer still gets 100 %, the player's share is unchanged.
 
+
+## v3 – Animals against built structures (fx-walls)
+
+**Whole body, not the centre.** Per species the model is measured once at rest (`CRT_bodyExtents`, all pivots straight,
+`Box3.setFromObject(group, true)`): `c.bodyE = { front (snout / tusk tip), rear (tail tip), hw (half width + 4 cm),
+headY, midY }` (shared, unscaled; × `c.scl` for alphas). `Creature._bodyCollide()` pushes a row of circles (radius hw,
+spacing ≤ 1.2 hw, snout first) plus two "corner" circles at each end (radius ≥ 0.2 — smaller probes are points in
+`G.building.collide` —, tips at the full front / rear extent, so a head turned aside keeps its reach) out of walls,
+window walls, door frames, closed doors, palisades, stations and deck flanks; every push moves the whole animal (6 passes).
+Runs in `_advance` and again after `_separate` for every animal a pack mate / the player shoved. Cheap early-out
+`_structNear()`: no pieces, or no building-hash cell (`G.building._hash`, `BLD_key`) under snout, centre and tail.
+Trees / rocks: unchanged (`collR`).
+- **Slices (any frame rate).** `_advance` moves translation AND turn together in slices: no body point (snout / tail at
+  `max(front, rear)·scl` from the centre) travels more than `0.6·collR` per slice, `_bodyCollide` after each. Near
+  structures always — far LOD steps (0.2–0.3 s, `full = false`) included —, elsewhere only on full updates (trees).
+  Before, at dt ≥ 0.04 a turn plus a step could carry a snout / corner circle past the middle of a wall, which then
+  pushed the whole animal out on the far side (wolf pack inside the closed hut at 20–25 fps).
+- **Through-the-timber guard** (`_structResolve(x0, z0, ya0, ex, ez)`): a structure push larger than `CRT_POP`
+  (0.12 m) is checked with `_crossed` (rays at mid / head height: old → new centre, snout path, tail path); if the body
+  went through a structure, the frame is undone (start pose, which was clear; speed / knock-back 0; turn counts as
+  barred). If the start pose was not clear either (a door shut on the animal), the resolved pose is kept.
+- **Turning on the spot** that would wedge the body between two structures is undone (`_structResolve`); the animal
+  then turns the long way round for ~1.2 s (`turnBlk/turnBlkT` in `_turnToward`, `_turnBarred`); barred both ways
+  → it steps along its own axis for 0.8 s (`wedgeT`) until it has room.
+- **Doorways** (`_doorway`, `_doorGo`, `dwOn/dwSg/dwT`): once the body line crosses the plane of an OPEN door frame
+  within the opening (± 0.3 m), or the snout is within 0.8 m of it while the goal lies on the other side, `_go` hands
+  over to `_doorGo`: the animal lines up with the doorway axis (the nearer of the two directions — that turn never
+  sweeps head or tail into the frame), pursues the axis and walks straight through towards the goal's side (backwards
+  if it faces the other way) until the whole body is through. Stuck 1.5 s (barred, or the turn does not come free) →
+  the other way out. While `dwOn` the collision body squeezes to the opening: the `CRT_BODY_PAD` margin may shrink away
+  (never below the real half width) and the corner circles reach exactly the half width. This replaced the old
+  wedge oscillation of a companion lying across the doorway (wolf body 2.46 m, opening 1.3 m).
+- **Door width** (`CRT_doorHalf()` = `BLD_DEFS.doorframe.door[2]`, 0.65 m, read lazily; `c.fitsDoor` = real half width
+  `(hw − CRT_BODY_PAD)·scl ≤ 0.64`, set in the constructor and in `setAlpha`): measured real half widths — wolf 0.21,
+  boar 0.30, horse 0.31, deer 0.39, **bear 0.62 (fits, ~3 cm to spare)**, alpha bear 0.78 and mammoth 1.30 (do not
+  fit). For an animal that does not fit, `_findGap` / `_findExit` only accept a way whose free ray has room for its
+  whole body (raycast pad = real half width), so a door is no gap for it; a following companion that does not fit and
+  has no way waits where it is (`_followWay` → 3) instead of pushing at the wall.
+- **Attack lunge:** after `model.update()` the model's `body` pivot (bite / gore / swipe lunge, hurt flinch) is clamped
+  by three rays (snout at head height, both front corners at mid height) to the room in front of the snout
+  (`_clampLunge`, only while the pivot is displaced and a structure is near).
+- `blocked` is also set when timber ate ≥ 70 % of the step (ends a boar charge; knock-back into a wall stops there).
+
+**No attacks through timber.** `_lineBlocked(c, t)` = `structureBetween` (chest to chest, as before) OR the line from
+the attacker's head (0.8 × front, head height) to the target's body hits `G.building.raycast(…, len, 0, 2.2)` (physics
+view: walls, window walls, door frames, closed doors, palisades, decks, roofs; free-standing pieces only from 2.2 m up —
+same filter as `structureBetween` and the gap search, so a wolf bites across a chest, bed, workbench or campfire) OR
+`G.world.raycastStatic` (village).
+Gates: start of a melee attack (`_actChase`, no windup), the impact (`_strike` – bites, claws, gores, tusks, the boar
+charge hit; wild and tamed, vs player, mount, companions, prey), boar windup start and charge start, bear-roar damage
+(the scare still goes through walls), mammoth-stomp damage (`structureBetween`). `sightBlk` (think rate) uses it too.
+60-combat needs no change: every creature→player hit comes from `_strike` (→ `G.combat.damagePlayer`).
+
+**Blocked behaviour** (`_actChase`, `c.sightBlk`): the animal stops at the outside of the timber. (a) a way in it can see
+(`_findGap`: rays from the target that run free ≥ 2.5 m — open door, wall end, end of the palisade —, spots on them
+abreast of / further out than the animal; fallback `_findExit`: rays from the animal, at most every 0.8 s) → it runs
+there and then on along the free line (`_gapAhead`, pursuit point 1.5 m on) through the opening; otherwise (b) it slides
+along the structure (`_probe` is structure-aware near buildings: three knee-high rays — centre line and both flanks —
+over a body length, never beyond the goal, finer offsets first so it lines up with a doorway), and wild animals alternate
+search (3.5–5 s, direction flips) with gnawing (`_gnaw`, 3.5–5.5 s; first after 2.5–4 s): walk up to the timber towards
+the target, face it, attack animation every 1–1.6 s (lunge clamped), sound `chop` / `hit` (quiet, low pitch), now and
+then the species' voice, 3 dust puffs at the foot of the wall — cosmetic only, no structural damage. (c) after
+`CRT_BLOCK_GIVEUP` = 20–28 s blocked (sightT; 0.5× while it follows a known gap and gets somewhere, 1× while it presses
+against timber — `blocked` / `pressT`; also 1× while the line is free but timber holds it up, e.g. the frame of a door it
+does not fit through; it only decays while the animal makes headway) it breaks off (`_blkGiveUp` → `_breakOff`, flees
+only if just hurt) and stays calm 16–26 s; companions give up after 8 s (as before). `chaseT` does not run while blocked (the
+16 s chase limit would otherwise cut the 20–28 s short). Leash, pack `holdBack`, fire shyness: unchanged.
+
+**Companions and doors.** Follow mode (`_actTamed`): the slot is pulled in (`slotK`, `_slotRoom`) until it lies on the
+player's side of the timber; ~3 Hz `_followWay`: 1 = master behind timber → via the gap spot (door), 2 = master in
+sight but the slot behind a wall → straight to him (stops 0.7 m beside him), 3 = wait (too wide for the door). An open
+door (`_doorT ≥ 0.5`) is an opening for everybody that fits (`fitsDoor`); a teleported companion is pushed out of walls.
+
+**Test:** `tests/gameplay/g2.js` — closed 1-cell hut (3 walls + door frame, closed), player inside: wolf 38 s, alpha wolf
+and bear 28 s each: every frame all (sampled) model vertices + the snout tip (most forward vertex of the `head` pivot)
+are checked against the wall / door boxes (≤ 5 cm), no creature damage, never inside, ends outside, gnaws, gives up, no
+jitter (velocity reversals, yaw jumps, pops); door opened → the wolf gets in and bites (every hit with a free line head →
+player chest); palisade line vs a charging boar (player steps behind it mid-charge); tamed wolf follows into the hut
+through the door and back out, then 4 more in-and-out trips with the master at other spots outside (each < 20 s);
+a pack (3 wolves + alpha) at **dt 0.05** for 30 s (body depth every frame, nobody inside, no damage); a tamed bear follows
+into the hut (master at the back wall) and out again (≤ 5 cm in the frame); a wild alpha bear at the OPEN door never gets
+in, does no harm and gives up within 45 s; open terrain: a wolf still bites. Screenshots `g2-wolf-at-wall`,
+`g2-bear-at-wall` (camera from outside, simulation paused; the cutaway is switched off for the shot —
+`B.cutawayAuto = false` for 1.5 s — so the full wall stands).
+
+**Known limits:** village buildings still collide with the body centre only (`G.world.collide`, `collR`) — wild animals
+never enter the village, tamed ones may poke a snout into a village house. A door that closes on an animal standing in
+the frame can overlap it by a few cm for the single frame in which `_doorT` drops below 0.5 (resolved the next frame).
+`G.building.raycast` scans every piece (bbox reject): measured 0.15 ms per `G.creatures.update` for 6 wolves blocked at
+a hut inside a 285-piece base — a hash-based short raycast in 70-building would cut this further. The outer 12 × 12 cm corner square where two snapped walls meet is not covered by any wall box
+in 70-building (`BLD_DEFS.wall.boxes` stop at ±2 m) — not observed to matter.

@@ -101,3 +101,14 @@ unchanged (harness, partial builds). No new save fields (`serialize` / `deserial
   at 30 … 82° to the arm, wall end swept and shaken, closed room with roof) and the deck checks against a `getHeight` wrapper
   (ramp, 0.9 / 1.2 / 1.5 m deck, stair with 0.4 m treads). To be repeated in the real village: camera inside the tavern and along
   the palisade, walking pier → gangplank → ship deck.
+
+## v3 – Cutaway view of own buildings
+- `update()` calls `G.building.updateCutaway(dt)` (guarded) right before `_updateCamera`, so the camera sees the wall heights of
+  the same step (the building system's `update()` runs later in the frame order and then skips it).
+- `_camBlock` (spring arm and shoulder offset) passes `view = true` to `G.building.raycast`: a building in cutaway view blocks
+  the lens only with its knee-high walls, its hidden roofs not at all → inside a cut hut the camera keeps its normal distance
+  (g3: 4.5 m inside = 4.5 m on open ground). Without the cutaway (V full view, `cutawayAuto = false`) the camera still stays
+  inside the room as before. Aim / arrows / prompts are untouched (they never used the building raycast for the camera view).
+- `cameraArm(o, d)` (public, read-only): writes the last frame's pivot (shoulder offset applied) into `o` and the unit
+  direction towards the lens into `d`, returns the arm length the terrain alone allows (structures not applied; 0 before the
+  first camera frame). `G.building` uses it to keep a building the player just left open while it would block the arm.

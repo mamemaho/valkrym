@@ -170,3 +170,8 @@ Assumptions / things the neighbours should know:
 - The private builds I tested against had no `G.world.village` yet (20-world untouched at the time); all village
   geometry was exercised against a mock object shaped like §19.6.
 
+
+## v3 – Cutaway view (no code change here)
+- Frame order unchanged. The cutaway of own buildings (70-building `updateCutaway`) is run by the player right before its camera
+  and skipped by the later `building.update()` of the same step (once-per-step flag, cleared by `building.update()`); while the
+  game is paused (pause menu, death screen) nothing of it runs, so walls / roofs keep their state until the world runs again.

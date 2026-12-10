@@ -20,6 +20,7 @@ const CRT_MODE_COLOR = { follow: '#7ecb6b', stay: '#8fb2d9', aggressive: '#e2574
 const CRT_STOMP_TYPES = ['tree', 'bush', 'narco_bush', 'apple_tree', 'fiber_plant'];
 const CRT_FORAGE_TYPES = ['bush', 'narco_bush'];
 const CRT_AVOID = [0, 0.7, 1.4, 2.1, 2.8];
+const CRT_AVOID_B = [0, 0.18, 0.4, 0.7, 1.05, 1.4, 2.1, 2.8];   // near structures: finer first (line up with a doorway)
 const CRT_NARCO_TORPOR = 30;
 const CRT_NOOPTS = Object.freeze({});
 const CRT_ASSIST_TIME = 12;             // s: a companion that drew blood this recently shares the kill
@@ -75,6 +76,17 @@ const CRT_NAMES = {
 // Scratch objects (never hold on to them across calls).
 const CRT_anim = { speed: 0, running: false, unconscious: false, dead: false, tamed: false };
 const CRT_tmpColor = new THREE.Color();
+const CRT_bv = new THREE.Vector3();     // body sample against structures (Creature._bodyCollide)
+
+// Real body against structures (walls, doors, palisades): per-species extents measured once from the model at rest
+// (model space, forward +Z, unscaled): front = snout / tusk tip, rear = tail tip, hw = half width (+ a small margin
+// for the idle head turn), headY = height of the head pivot, midY = middle of the body. See CRT_bodyExtents().
+const CRT_BODY = {};
+const CRT_BODY_PAD = 0.04;              // m added to the measured half width
+const CRT_BLOCK_GNAW = [2.5, 4];        // s of searching along the timber before a blocked wild animal starts to gnaw at it
+const CRT_BLOCK_GIVEUP = [20, 28];      // s blocked (no way to its target) until a wild animal loses interest
+const CRT_POP = 0.12;                   // m: a structure push larger than this is checked for "through the timber"
+const CRT_door = { half: 0 };           // half width of a door opening (BLD_DEFS.doorframe.door), see CRT_doorHalf()
 
 // The village's safe zone (v2, CONTRACT §19.6 / §19.9), cached by CRT_zoneSetup(): centre, safe radius, and a bounding
 // circle (r2) that contains the whole zone incl. pier and ships — everything outside it is answered without calling
@@ -127,6 +139,53 @@ function CRT_blocked(x, z, wade, curY, run) {
   if (h < WATER_LEVEL - wade && h <= curY + 1e-4) return true;
   if (h - curY > 0.9 * run && h > curY + 0.04 && w.getSlope(x, z) > CRT_MAX_SLOPE) return true;
   return false;
+}
+
+// Body extents of a species, measured once from a freshly built model (rest pose, identity transform).
+function CRT_bodyExtents(species, model) {
+  let e = CRT_BODY[species];
+  if (e) return e;
+  const def = CREATURE_DEFS[species] || CREATURE_DEFS.deer, r = def.radius > 0 ? def.radius : 0.6;
+  let front = r, rear = r, hw = r * 0.6, headY = Math.min(def.height * 0.8, 1.2), midY = def.height * 0.5;
+  try {
+    const g = model.group, rots = [];
+    // true rest pose: every pivot straight (the factory's first update already turned the head for the idle look)
+    g.traverse((o) => { if (!o.isMesh) { rots.push(o, o.rotation.x, o.rotation.y, o.rotation.z); o.rotation.set(0, 0, 0); } });
+    g.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(g, true);
+    if (box.max.z > 0.1 && box.max.z < 20 && box.min.z < -0.1 && box.min.z > -20) { front = box.max.z; rear = -box.min.z; }
+    const w = Math.max(box.max.x, -box.min.x);
+    if (w > 0.05 && w < 10) hw = w;
+    if (box.max.y > box.min.y) midY = (box.min.y + box.max.y) * 0.5;
+    const head = g.getObjectByName('head');
+    if (head) { head.getWorldPosition(CRT_bv); if (CRT_bv.y > 0.1 && CRT_bv.y < 10) headY = CRT_bv.y; }
+    for (let i = 0; i < rots.length; i += 4) rots[i].rotation.set(rots[i + 1], rots[i + 2], rots[i + 3]);
+    g.updateMatrixWorld(true);
+  } catch (err) { /* keep the radius-based fallback */ }
+  hw += CRT_BODY_PAD;
+  front += CRT_BODY_PAD * 0.75; rear += CRT_BODY_PAD * 0.5;          // (gait bob / breathing move the ends a little)
+  if (front < hw) front = hw;
+  if (rear < hw) rear = hw;
+  e = { front, rear, hw, headY, midY };
+  CRT_BODY[species] = e;
+  return e;
+}
+
+// Half width of a door opening (read lazily: 70-building is evaluated after this module). An animal whose real half
+// width (CRT_BODY_PAD left out) is wider than this minus 1 cm does not fit through a doorway (alpha bear, mammoth).
+function CRT_doorHalf() {
+  if (CRT_door.half > 0) return CRT_door.half;
+  let h = 0.65;
+  try { const d = BLD_DEFS.doorframe.door; if (d && d[2] > 0.2 && d[2] < 3) h = d[2]; } catch (err) { /* default */ }
+  CRT_door.half = h;
+  return h;
+}
+
+// Does a structure cut the horizontal segment (ax, az) → (bx, bz) at height y? (G.building.raycast, default arguments)
+function CRT_segHit(b, ax, az, bx, bz, y) {
+  const dx = bx - ax, dz = bz - az, L = Math.sqrt(dx * dx + dz * dz);
+  if (L < 0.02) return false;
+  return b.raycast(ax, y, az, dx / L, 0, dz / L, L) < L;
 }
 
 // "+3 Holz, +2 Stein" builder for aggregated loot notifications.
@@ -241,7 +300,18 @@ class Creature {
     this.baseYaw = 0; this.avoid = 0; this.avoidSide = Math.random() < 0.5 ? 1 : -1;
     this.wantMove = false;
     this.collR = Math.min(def.radius * 0.6, 1.0);                         // against trees / rocks (forests stay passable)
-    this.bldR = def.radius > 1 ? Math.min(def.radius * 0.8, 1.7) : this.collR;  // against structures: big bodies do not sink into walls
+    this.bldR = def.radius > 1 ? Math.min(def.radius * 0.8, 1.7) : this.collR;  // (legacy: structures now meet the whole body)
+    this.bodyE = CRT_bodyExtents(def.id, this.model);                       // snout-to-tail extents (shared, unscaled)
+    this._bpiv = this.model.group.getObjectByName('body') || null;           // model's body pivot (attack lunge)
+    this._ayaw = NaN;                                                         // yaw at the last structure resolve
+    this._sep = false;                                                        // shoved by _separate this frame
+    this._bmax = 0;                                                           // _bodyCollide: largest push² of a pass
+    this.turnBlk = 0; this.turnBlkT = 0;                                      // a turn barred by timber: direction, time left
+    this.wedgeT = 0; this.wedgeDir = 1;                                       // barred both ways: step along the axis (s, ±1)
+    this.dwOn = false; this.dwSg = 1; this.dwT = 0;                           // passing an open doorway (_doorway): on, side, stuck time
+    this._dwNx = 0; this._dwNz = 1; this._dwLx = 0; this._dwLz = 0; this._dwAz = 1; this._dwX = 0; this._dwZ = 0;   // … its plane (_doorway)
+    this.fitsDoor = this._realHalf() <= CRT_doorHalf() - 0.01;               // can pass a doorway (setAlpha: again)
+    this.goalD = Infinity;                                                    // distance to where _go is heading (if known)
     this.stepAcc = 0;
     this.pd = 0;                        // distance to the player (refreshed every frame)
 
@@ -269,6 +339,11 @@ class Creature {
     this.sightBlk = false; this.sightT = 0;   // a structure stands between it and its target / for how long already
     this.hasGap = false; this.gapX = 0; this.gapZ = 0;   // … but from this spot it would see the target (way round / open door)
     this.lx = 0; this.lz = 0; this.pressT = 0; this.pressN = 0;   // … and it is pushing against it (position at the last think)
+    this.blkMax = 8; this.blkPh = 0; this.blkPhT = 0;   // blocked: give-up time, phase (0 search along / 1 gnaw), phase timer
+    this.gnawing = false; this.gnawCd = 0; this.wallD = 9; this.wallT = 0;   // gnawing at the timber; distance to it (refreshed)
+    this.fWay = 0; this.fWayT = 0;      // companion: 0 to its slot, 1 via a gap (door) to its master, 2 straight to its master
+    this.slotK = 1;                     // companion: its follow slot pulled in (inside a hut)
+    this.exitAt = -1; this.exitOk = false;   // _findExit: next allowed run (system clock), last answer
     this.shy = false;                   // wolf: the target stands in firelight → keep the distance
     this.holdBack = false;              // wolf: two pack mates are already at the prey's throat → wait for an opening
     this.lost = null; this.lostT = 0;   // companion: a target it could not get at (ignored for a while)
@@ -314,6 +389,7 @@ class Creature {
     this.rad = def.radius * this.scl;
     this.hgt = def.height * this.scl;
     this.atkR = def.attackRange + (this.rad - def.radius);
+    this.fitsDoor = this._realHalf() <= CRT_doorHalf() - 0.01;
     this.setLevel(this.level, fill);
   }
 
@@ -350,7 +426,13 @@ class Creature {
 
   // ── steering primitives ────────────────────────────────────────────────────────────────────
   _turnToward(yaw, rate, dt) {
-    const d = angleDiff(this.yaw, yaw), m = rate * dt;
+    let d = angleDiff(this.yaw, yaw);
+    const m = rate * dt;
+    // the short way round is barred by timber (see _structResolve): take the long way
+    if (this.turnBlkT > 0) {
+      this.turnBlkT -= dt;
+      if (d * this.turnBlk > 0 && (d > 0.5 || d < -0.5)) d += d > 0 ? -Math.PI * 2 : Math.PI * 2;
+    }
     this.yaw += d > m ? m : (d < -m ? -m : d);
     if (this.yaw > 50 || this.yaw < -50) this.yaw = angleDiff(0, this.yaw);
     return d;
@@ -370,8 +452,28 @@ class Creature {
   }
 
   // Finds a walkable heading near baseYaw; returns the yaw offset to apply (0 = straight ahead is fine).
+  // Near buildings a heading also has to be free of timber for a body length, for the body's full width (three
+  // knee-high rays: the centre line and both flanks; never further than the current goal), with finer offsets first:
+  // the animal lines itself up with a doorway and steers along a wall towards its end / an open door instead of
+  // grinding into it. If every heading meets timber (inside a hut) only the terrain counts — the collider slides it.
   _probe(baseYaw, wade) {
-    const p = this.pos, L = this.def.radius + 1.6 + this.speed * 0.4, gy = this.groundY, side = this.avoidSide;
+    const p = this.pos, L = this.def.radius + 1.6 + this.speed * 0.4, gy = this.groundY;
+    const sb = this._structNear();
+    let Ls = this.bodyE.front * this.scl + 0.6 + this.speed * 0.3;
+    if (this.goalD < Ls) Ls = this.goalD;
+    if (sb && Ls > 0.2) {
+      const side = this.avoidSide;
+      for (let i = 0; i < CRT_AVOID_B.length; i++) {
+        const off = CRT_AVOID_B[i];
+        let a = baseYaw + off * side;
+        if (!this._noGo(p.x + Math.sin(a) * L, p.z + Math.cos(a) * L, wade, gy, L) && this._bodyRayFree(a, Ls)) return off * side;
+        if (off > 0) {
+          a = baseYaw - off * side;
+          if (!this._noGo(p.x + Math.sin(a) * L, p.z + Math.cos(a) * L, wade, gy, L) && this._bodyRayFree(a, Ls)) { this.avoidSide = -side; return -off * side; }
+        }
+      }
+    }
+    const side = this.avoidSide;
     for (let i = 0; i < CRT_AVOID.length; i++) {
       const off = CRT_AVOID[i];
       let a = baseYaw + off * side;
@@ -384,9 +486,208 @@ class Creature {
     return Math.PI;
   }
 
+  // Is heading a free of structures for Ls metres along the centre line and both flanks (knee height)?
+  _bodyRayFree(a, Ls) {
+    const bl = G.building, p = this.pos, sx = Math.sin(a), sz = Math.cos(a), be = this.bodyE, s = this.scl;
+    const hy = p.y + clamp(this.hgt * 0.45, 0.7, 1.6);
+    if (bl.raycast(p.x, hy, p.z, sx, 0, sz, Ls) !== Infinity) return false;
+    const hw = be.hw * s, cr = Math.max(0.2, hw * 0.5), w = Math.max(hw, Math.max(hw - cr, hw * 0.55) + cr) * 0.95;
+    for (let k = -1; k <= 1; k += 2) {
+      if (bl.raycast(p.x - sz * w * k, hy, p.z + sx * w * k, sx, 0, sz, Ls) !== Infinity) return false;
+    }
+    return true;
+  }
+
+  // ── the whole body against structures ──────────────────────────────────────────────────────
+  // Is any built structure close enough to matter (spatial-hash cells under snout, centre and tail)? Cheap early-out.
+  _structNear() {
+    const b = G.building;
+    if (!b || typeof b.collide !== 'function' || typeof b.raycast !== 'function' || !b.pieces || !b.pieces.length) return false;
+    const h = b._hash;
+    if (!h || typeof h.get !== 'function' || typeof BLD_key !== 'function') return true;
+    const p = this.pos, be = this.bodyE, s = this.scl, fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const f = be.front * s + 0.5, r = be.rear * s + 0.5;
+    return !!(h.get(BLD_key(p.x, p.z)) || h.get(BLD_key(p.x + fx * f, p.z + fz * f)) || h.get(BLD_key(p.x - fx * r, p.z - fz * r)));
+  }
+
+  // Pushes the whole body — a row of circles of the body's half width from tail to snout tip — out of walls, window
+  // walls, closed doors, door frames, palisades, stations and deck flanks (G.building.collide). Every push moves the
+  // whole animal. Returns 0 (nothing touched), 1 (pushed clear) or 2 (still wedged: the last of 6 passes still had to
+  // push by more than 3 cm). The two ends get two extra "corner" circles (radius cr, cr ≥ 0.2: smaller probes count as
+  // points in collide) whose tips reach the full front / rear extent at a lateral offset cl — a head turned aside
+  // (idle look, snout swing) keeps its full reach, so the ends are squared off instead of round.
+  // Passing an open doorway (dwOn, see _doorway / _go) the body squeezes to the opening: the safety margin
+  // CRT_BODY_PAD may shrink away (never below the real half width) and the corners reach exactly the half width — a
+  // bear (real half width 0.62 m) fits the 1.3 m opening.
+  _bodyCollide() {
+    const be = this.bodyE, s = this.scl;
+    let hw = be.hw * s, sq = false;
+    if (this.dwOn) { const q = CRT_doorHalf() - 0.012; if (hw > q) { hw = Math.max(q, this._realHalf()); sq = true; } }
+    const a0 = hw - be.rear * s, len = be.front * s - hw - a0;
+    const cr = Math.max(0.2, hw * 0.5), cl = sq ? hw - cr : Math.max(hw - cr, hw * 0.55);
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const n = len > 1e-3 ? Math.ceil(len / (hw * 1.2)) : 0, st = n > 0 ? len / n : 0;
+    const af = be.front * s - cr, ar = cr - be.rear * s;
+    let res = 0;
+    for (let pass = 0; pass < 6; pass++) {
+      this._bmax = 0;
+      // snout corners first, then the row from snout to tail, then the rear corners
+      this._bodySample(af, cl, cr, fx, fz);
+      this._bodySample(af, -cl, cr, fx, fz);
+      for (let i = n; i >= 0; i--) this._bodySample(a0 + st * i, 0, hw, fx, fz);
+      this._bodySample(ar, cl, cr, fx, fz);
+      this._bodySample(ar, -cl, cr, fx, fz);
+      if (this._bmax === 0) return res;
+      res = 1;
+    }
+    return this._bmax > 0.0009 ? 2 : 1;
+  }
+
+  // One body circle at axial offset o / lateral offset l: pushed out → the whole animal moves (_bmax: largest push²).
+  _bodySample(o, l, r, fx, fz) {
+    const p = this.pos, q = CRT_bv, x = p.x + fx * o - fz * l, z = p.z + fz * o + fx * l;
+    q.set(x, p.y, z);
+    if (!G.building.collide(q, r)) return;
+    const dx = q.x - x, dz = q.z - z, m = dx * dx + dz * dz;
+    p.x += dx; p.z += dz;
+    if (m > this._bmax) this._bmax = m;
+  }
+
+  // Real half width of the body (scaled, without the safety margin CRT_BODY_PAD).
+  _realHalf() { return Math.max(0.05, this.bodyE.hw - CRT_BODY_PAD) * this.scl; }
+
+  // Full resolve after a move / turn (x0, z0, ya0: the pose at the start of the frame — clear of timber; ex, ez: where
+  // the step meant to end). If a turn on the spot wedged the body between two structures, the turn is undone and for a
+  // moment the animal turns the long way round instead (_turnToward) — through the room, not the wall.
+  // A push of more than CRT_POP that carried the body THROUGH the timber (a turn plus a step put one body circle past
+  // the middle of a wall, which then pushes it out on the far side — and every push moves the whole animal) is undone
+  // as well: back to the start pose, which was clear; the turn counts as barred.
+  _structResolve(x0, z0, ya0, ex, ez) {
+    const p = this.pos;
+    let r = this._bodyCollide();
+    if (r === 2 && ya0 === ya0 && this.yaw !== ya0) {
+      this._turnBarred(ya0, this.yaw);
+      this.yaw = ya0; this.yawVel = 0;
+      r = this._bodyCollide();
+    }
+    if (r > 0) {
+      const qx = p.x - ex, qz = p.z - ez;
+      if (qx * qx + qz * qz > CRT_POP * CRT_POP && this._crossed(x0, z0, ya0)) {
+        const rx = p.x, rz = p.z, ry = this.yaw;
+        p.x = x0; p.z = z0;
+        if (ya0 === ya0) this.yaw = ya0;
+        this._bodyCollide();
+        const mx = p.x - x0, mz = p.z - z0;
+        if (mx * mx + mz * mz < 0.01) {
+          if (ya0 === ya0 && ry !== ya0) this._turnBarred(ya0, ry);
+          this.speed = 0; this.kx = 0; this.kz = 0; this.yawVel = 0;
+        } else { p.x = rx; p.z = rz; this.yaw = ry; }     // the start pose was not clear either (a door shut on it …)
+      }
+    }
+    this._ayaw = this.yaw;
+    return r > 0;
+  }
+
+  // A turn from yaw a to yaw b met timber: for a moment the animal turns the long way round (_turnToward); barred both
+  // ways round (body across a corner): a few steps along its own axis first (wedge, see _go).
+  _turnBarred(a, b) {
+    const sg = angleDiff(a, b) > 0 ? 1 : -1;
+    if (this.turnBlkT > 0 && sg !== this.turnBlk) { this.wedgeT = 0.8; this.wedgeDir = this.speed < 0 ? -1 : 1; this.turnBlkT = 0; }
+    else { this.turnBlk = sg; this.turnBlkT = 1.2; }
+  }
+
+  // Did the body pass through a structure between the pose (x0, z0, ya0) and now? Rays at mid-body height from the old
+  // centre to the new one, and along the paths of the snout and of the tail.
+  _crossed(x0, z0, ya0) {
+    const b = G.building, p = this.pos, be = this.bodyE, s = this.scl;
+    const y = p.y + Math.min(be.midY * s, 2.0), hy = p.y + Math.min(be.headY * s, 2.4);
+    if (CRT_segHit(b, x0, z0, p.x, p.z, y)) return true;
+    const a = ya0 === ya0 ? ya0 : this.yaw, hw = be.hw * s, cr = Math.max(0.2, hw * 0.5);
+    const af = be.front * s - cr, ar = be.rear * s - cr;
+    const s0 = Math.sin(a), c0 = Math.cos(a), s1 = Math.sin(this.yaw), c1 = Math.cos(this.yaw);
+    if (CRT_segHit(b, x0 + s0 * af, z0 + c0 * af, p.x + s1 * af, p.z + c1 * af, hy)) return true;
+    return CRT_segHit(b, x0 - s0 * ar, z0 - c0 * ar, p.x - s1 * ar, p.z - c1 * ar, y);
+  }
+
+  // The open doorway the body passes through right now, or null: its body line (tail tip to snout tip — and, when
+  // `ahead` > 0, that much further on) crosses the plane of an open door frame within the opening (plus a little).
+  // Sets _dwNx/_dwNz (unit normal of the door plane), _dwLz (centre's signed distance from the plane along it), _dwLx
+  // (centre's lateral offset from the opening's middle), _dwAz (cosine between facing and normal), _dwX/_dwZ (middle).
+  _doorway(ahead) {
+    const b = G.building, h = b ? b._hash : null;
+    if (!h || typeof h.get !== 'function' || typeof BLD_key !== 'function') return null;
+    const p = this.pos, list = h.get(BLD_key(p.x, p.z));
+    if (!list) return null;
+    const be = this.bodyE, s = this.scl, fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), half = CRT_doorHalf();
+    for (let i = 0; i < list.length; i++) {
+      const q = list[i], def = q._def;
+      if (!def || !def.door || !(q._doorT >= 0.5)) continue;               // (a closed door is a wall)
+      const dy = p.y - q.pos.y;
+      if (dy > 1.2 || dy < -1.2) continue;
+      const c = q._c, sn = q._s, dx = p.x - q.pos.x, dz = p.z - q.pos.z;
+      const lx = dx * c - dz * sn, lz = dx * sn + dz * c;
+      if (lx > 2.2 || lx < -2.2 || lz > 3.5 || lz < -3.5) continue;
+      const ax = fx * c - fz * sn, az = fx * sn + fz * c;
+      const zf = lz + az * (be.front * s + ahead), zr = lz - az * be.rear * s;
+      let cx;
+      if ((zf > 0) !== (zr > 0)) {                                          // the body line crosses the plane: where?
+        const k = zf - zr;
+        const t = k > 1e-6 || k < -1e-6 ? -zr / k : 0.5;
+        cx = lx - ax * be.rear * s + ax * (be.front * s + ahead + be.rear * s) * t;
+      } else if (lz < 0.15 && lz > -0.15) cx = lx;                           // lying in the opening
+      else continue;
+      if (cx > half + 0.3 || cx < -half - 0.3) continue;
+      this._dwNx = sn; this._dwNz = c; this._dwLx = lx; this._dwLz = lz; this._dwAz = az;
+      this._dwX = q.pos.x; this._dwZ = q.pos.z;
+      return q;
+    }
+    return null;
+  }
+
+  // After model.update(): the attack lunge (and the flinch of 'hurt') slides the model's body pivot along its axis —
+  // with timber in front of the snout (behind the tail) it only goes as far as there is room. Three rays: snout tip
+  // at head height, both front corners at mid-body height. Only while the pivot is displaced and a structure is near.
+  _clampLunge() {
+    const bp = this._bpiv;
+    if (!bp) return;
+    const z = bp.position.z;
+    if (z < 0.004 && z > -0.004) return;
+    if (!this._structNear()) return;
+    const b = G.building, be = this.bodyE, s = this.scl, p = this.pos;
+    const dir = z > 0 ? 1 : -1, ux = Math.sin(this.yaw) * dir, uz = Math.cos(this.yaw) * dir;
+    const want = (z > 0 ? z : -z) * s, back = 0.06, maxT = want + back + 0.02;
+    const ext = (dir > 0 ? be.front : be.rear) * s, tip = ext - back;
+    let t = b.raycast(p.x + ux * tip, p.y + Math.min(dir > 0 ? be.headY * s : be.midY * s, 2.6), p.z + uz * tip, ux, 0, uz, maxT);
+    // the corner circles of _bodyCollide reach the full extent at the lateral offset cl
+    const hwS = be.hw * s, cr = Math.max(0.2, hwS * 0.5), cl = Math.max(hwS - cr, hwS * 0.55), my = p.y + Math.min(be.midY * s, 2.6);
+    for (let k = -1; k <= 1; k += 2) {
+      const ox = p.x + ux * tip + uz * cl * k, oz = p.z + uz * tip - ux * cl * k;
+      const u = b.raycast(ox, my, oz, ux, 0, uz, maxT);
+      if (u < t) t = u;
+    }
+    if (t === Infinity) return;
+    const allow = t - back - 0.01;
+    if (allow < want) bp.position.z = allow > 0 ? dir * allow / s : 0;
+  }
+
   // AI locomotion: turn towards a world direction (plus the current avoidance offset) and approach the wanted speed.
-  _go(dt, dirX, dirZ, want, full, wade) {
+  // goalD (optional): how far away the goal is — the structure look-ahead never reaches beyond it.
+  _go(dt, dirX, dirZ, want, full, wade, goalD = Infinity) {
     const def = this.def;
+    this.goalD = goalD;
+    if ((this.dwOn || want > 0.01) && this._doorGo(dt, dirX, dirZ, want, full, wade)) return;
+    if (this.wedgeT > 0) {
+      // wedged between structures (see _structResolve): no turning — a few steps along its own axis (forward, or
+      // back if that is barred too) until there is room to turn
+      this.wedgeT -= dt;
+      if (this.blocked) this.wedgeDir = -this.wedgeDir;
+      this.wantMove = want > 0.01;
+      this.speed = damp(this.speed, this.wantMove ? def.walkSpeed * 0.5 * this.wedgeDir : 0, 6, dt);
+      this.running = false;
+      this._advance(dt, wade, full);
+      if (this.wedgeT <= 0 && this.speed < 0) this.speed = 0;
+      return;
+    }
     let diff = 0;
     if (want > 0.01 && (dirX !== 0 || dirZ !== 0)) {
       this.baseYaw = Math.atan2(dirX, dirZ);
@@ -405,38 +706,75 @@ class Creature {
     this._advance(dt, wade, full);
   }
 
+  // Through an open doorway: once the body is in the opening (or its snout is about to enter it while the goal lies on
+  // the other side) the animal lines itself up with the doorway's axis — the nearer of the two directions, so the
+  // turn never sweeps the head or the tail into the frame — and walks straight along it towards the goal's side
+  // (backwards, if it faces the other way) until the whole body is through. dwOn also squeezes the collision body
+  // to the opening (_bodyCollide). Stuck for 1.5 s (barred, or the turn does not come free): the other way out.
+  // Returns true when it moved the animal this frame.
+  _doorGo(dt, dirX, dirZ, want, full, wade) {
+    const moving = want > 0.01 && (dirX !== 0 || dirZ !== 0);
+    if (!this._structNear()) { this.dwOn = false; return false; }
+    let q = this._doorway(0);
+    if (!q && moving) {
+      q = this._doorway(0.8);
+      if (q && (dirX * this._dwNx + dirZ * this._dwNz) * this._dwLz >= 0) q = null;   // the goal lies on its own side
+    }
+    if (!q) { this.dwOn = false; return false; }
+    const gs = moving ? (dirX * this._dwNx + dirZ * this._dwNz) / Math.sqrt(dirX * dirX + dirZ * dirZ) : 0;
+    if (!this.dwOn) { this.dwOn = true; this.dwT = 0; this.dwSg = moving ? (gs >= 0 ? 1 : -1) : (this._dwLz >= 0 ? 1 : -1); }
+    if (!moving) return false;                                  // standing in the doorway: the squeeze stays on
+    const def = this.def;
+    if (gs * this.dwSg < -0.7) { this.dwSg = -this.dwSg; this.dwT = 0; }   // the goal went over to the other side
+    const nx = this._dwNx, nz = this._dwNz, face = this._dwAz >= 0 ? 1 : -1, sp = this.dwSg * face;
+    // pure pursuit onto the axis (the door frame centres the body anyway); reversing: the tail leads
+    let fx = nx * this.dwSg * 1.5 - nz * this._dwLx * 0.5, fz = nz * this.dwSg * 1.5 + nx * this._dwLx * 0.5;
+    if (sp < 0) { fx = -fx; fz = -fz; }
+    this.turnBlkT = 0; this.wedgeT = 0; this.avoid = 0;
+    this.baseYaw = Math.atan2(fx, fz);
+    this.wantMove = true;
+    const y0 = this.yaw, diff = this._turnToward(this.baseYaw, def.turnSpeed, dt), ad = diff < 0 ? -diff : diff;
+    const top = Math.min(want, def.walkSpeed * (sp > 0 ? 1.1 : 0.6));
+    // not lined up yet: turn first (creeping along its own axis only while the turn will not come free)
+    const tgt = ad > 0.45 ? (this.dwT > 0.6 ? top * 0.35 : 0) : top * (1 - ad * 1.5);
+    this.speed = damp(this.speed, tgt * (sp < 0 ? -1 : 1), 6, dt);
+    this.running = false;
+    this._advance(dt, wade, full);
+    const turned = angleDiff(y0, this.yaw);
+    if (this.blocked || (ad > 0.45 && turned < 1e-4 && turned > -1e-4)) {
+      this.dwT += dt;
+      if (this.dwT > 1.5) { this.dwSg = -this.dwSg; this.dwT = 0; }
+    } else if (this.dwT > 0) this.dwT = Math.max(0, this.dwT - dt * 0.5);
+    return true;
+  }
+
   // Integrates position (forward speed + knockback), blocks at deep water / cliffs, collides, follows the ground.
   _advance(dt, wade, full) {
     const p = this.pos, w = G.world;
     let vx = this.kx, vz = this.kz;
     if (this.speed !== 0) { vx += Math.sin(this.yaw) * this.speed; vz += Math.cos(this.yaw) * this.speed; }
     this.blocked = false;
-    if (vx !== 0 || vz !== 0) {
+    const moving = vx !== 0 || vz !== 0;
+    // structures: only when one is near, and only if the body moved / turned (or it is a full update)
+    const ya0 = this._ayaw, ya1 = this.yaw;
+    const sN = (moving || full || ya1 !== ya0) && this._structNear();
+    const x0 = p.x, z0 = p.z;
+    let wx = 0, wz = 0, wr = 0;                            // the wanted step (for "blocked by timber")
+    let nx = x0, nz = z0;
+    if (moving) {
       const sx = vx * dt, sz = vz * dt, run = Math.sqrt(sx * sx + sz * sz);
+      wx = sx; wz = sz; wr = run;
       if (run > 1e-6) {
-        let nx = p.x + sx, nz = p.z + sz;
+        nx = x0 + sx; nz = z0 + sz;
         const gy = this.groundY;
         if (this._noGo(nx, nz, wade, gy, run)) {
           this.blocked = true;
-          if (!this._noGo(nx, p.z, wade, gy, run)) nz = p.z;
-          else if (!this._noGo(p.x, nz, wade, gy, run)) nx = p.x;
-          else { nx = p.x; nz = p.z; }
+          if (!this._noGo(nx, z0, wade, gy, run)) nz = z0;
+          else if (!this._noGo(x0, nz, wade, gy, run)) nx = x0;
+          else { nx = x0; nz = z0; }
           this.speed *= Math.max(0, 1 - 6 * dt);
           this.kx = 0; this.kz = 0;
         }
-        const slice = this.collR * 0.6;
-        if (full && run > slice) {
-          // A gallop / charge covers more than a wall's thickness per frame at low frame rates: go in slices and
-          // collide after each one, so nothing is skipped (the last slice is resolved by the collide below).
-          const n = Math.ceil(run / slice), ix = (nx - p.x) / n, iz = (nz - p.z) / n, b = G.building;
-          for (let i = 1; i < n; i++) {
-            p.x += ix; p.z += iz;
-            w.collide(p, this.collR);
-            if (b && typeof b.collide === 'function') b.collide(p, this.bldR);
-          }
-          nx = p.x + ix; nz = p.z + iz;
-        }
-        p.x = nx; p.z = nz;
       }
       if (this.kx !== 0 || this.kz !== 0) {
         const k = Math.exp(-5 * dt);
@@ -444,11 +782,38 @@ class Creature {
         if (this.kx * this.kx + this.kz * this.kz < 0.01) { this.kx = 0; this.kz = 0; }
       }
     }
-    if (full) {
-      w.collide(p, this.collR);
-      const b = G.building;
-      if (b && typeof b.collide === 'function') b.collide(p, this.bldR);
+    // A gallop / charge / knock-back covers more than a wall's thickness per frame at low frame rates, and a turn
+    // swings snout and tail by up to a metre: go in slices — translation and turn together, no body point moving more
+    // than `slice` per slice — and collide after each one, so nothing is skipped (the last slice is resolved below).
+    // Near structures always (far LOD steps of 0.3 s included), elsewhere only on full updates (trees and rocks).
+    const ex = nx, ez = nz;                                // where the step means to end (before any push)
+    {
+      const dx = nx - x0, dz = nz - z0, run = Math.sqrt(dx * dx + dz * dz);
+      const dyaw = sN && ya0 === ya0 ? angleDiff(ya0, ya1) : 0;
+      const be = this.bodyE, ext = (be.front > be.rear ? be.front : be.rear) * this.scl;
+      const sweep = run + (dyaw < 0 ? -dyaw : dyaw) * ext, slice = this.collR * 0.6;
+      const n = (sN || full) && sweep > slice ? Math.min(32, Math.ceil(sweep / slice)) : 1;
+      if (n > 1) {
+        const ix = dx / n, iz = dz / n, iy = dyaw / n;
+        for (let i = 1; i < n; i++) {
+          p.x += ix; p.z += iz;
+          if (iy !== 0) this.yaw = ya0 + iy * i;
+          if (full) w.collide(p, this.collR);
+          if (sN) this._bodyCollide();
+        }
+        this.yaw = ya1;
+        nx = p.x + ix; nz = p.z + iz;
+      }
+      p.x = nx; p.z = nz;
     }
+    if (full) w.collide(p, this.collR);
+    if (sN) {
+      if (this._structResolve(x0, z0, ya0, ex, ez) && wr > 1e-6) {
+        // timber took (nearly) all of the step: blocked — and a knock-back into the wall ends there
+        const prog = ((p.x - x0) * wx + (p.z - z0) * wz) / wr;
+        if (prog < wr * 0.3) { this.blocked = true; this.kx = 0; this.kz = 0; }
+      }
+    } else this._ayaw = this.yaw;
     let h = w.getHeight(p.x, p.z);
     // decks count as ground for every animal (wild and sleeping ones included: no wolf wading through the planks)
     const bl = G.building;
@@ -700,9 +1065,10 @@ class MountAndTamingSystem {
     this._fireHintT = 0;
     this._huntT = 0;                                // night: seconds until the nearest wolf pack comes looking
     this._clock = 0;                                // running game time (s)
-    this._gapDir = new Float32Array(128); this._gapN = 0; this._gapFor = null; this._gapAt = -1;
+    this._gapDir = new Float32Array(128); this._gapLen = new Float32Array(64); this._gapN = 0; this._gapFor = null; this._gapAt = -1;
     this._gapX = 0; this._gapY = 0; this._gapZ = 0;
     this._thrX = 0; this._thrZ = 0;
+    this._gx = 0; this._gz = 0;                     // result of _gapAhead()
     this._dmgOpts = { torpor: 0, source: null, knockback: 0, dirX: 0, dirZ: 0, float: true };
     this._nodeBuf = [];
     this._dropBuf = [];
@@ -1191,7 +1557,7 @@ class MountAndTamingSystem {
         this._thinkFight(c, tdt);
         // obstacle / water look-ahead for whatever direction it currently wants to go
         const wade = this._wade(c);
-        c.avoid = c.wantMove ? c._probe(c.baseYaw, wade) : 0;
+        c.avoid = c.wantMove && !c.gnawing ? c._probe(c.baseYaw, wade) : 0;
         // stuck? (wants to move but hardly does) → try the other way round / give the leg up
         if (c.wantMove && c.speed < 0.25 && c.blocked) {
           c.stuckT += tdt;
@@ -1207,6 +1573,7 @@ class MountAndTamingSystem {
     if (full) {
       this._footsteps(c, dt);
       c.model.update(dt, this._animState(c));
+      c._clampLunge();                                        // no bite lunge into timber
     }
     return false;
   }
@@ -1263,6 +1630,8 @@ class MountAndTamingSystem {
         const push = (rr - d) * k / d;
         ci.pos.x -= dx * push * wi; ci.pos.z -= dz * push * wi;
         cj.pos.x += dx * push * wj; cj.pos.z += dz * push * wj;
+        if (wi > 0) ci._sep = true;
+        if (wj > 0) cj._sep = true;
       }
       // the player on foot
       if (this._pOk && !this._pMount && !fi && !ci.rider && ci.pd < ri + CRT_PLAYER_R) {
@@ -1270,7 +1639,15 @@ class MountAndTamingSystem {
         if (d < 1e-3) { dx = Math.sin(ci.yaw); dz = Math.cos(ci.yaw); d = 1; }
         const push = (ri + CRT_PLAYER_R - d) * Math.min(1, 7 * dt / Math.sqrt(CRT_AI[ci.species].mass)) / d;
         ci.pos.x += dx * push; ci.pos.z += dz * push;
+        ci._sep = true;
       }
+    }
+    // nobody is shoved into a wall by a pack mate or the player
+    for (let i = 0; i < n; i++) {
+      const c = a[i];
+      if (!c._sep) continue;
+      c._sep = false;
+      if (c.alive && c._structNear()) c._bodyCollide();
     }
   }
 
@@ -1399,9 +1776,35 @@ class MountAndTamingSystem {
 
   _trad(t) { return t === 'player' ? this._pRad : t.rad; }
 
-  // Does a wall, palisade, closed door, deck or roof stand between the animal and its target (chest to chest)?
-  // Low furniture (chest, workbench, campfire) does not count. Nothing bites or gores through a structure.
-  _sightBlocked(c, t) { return this.structureBetween(c, t); }
+  // Does a wall, palisade, closed door, deck or roof stand between the animal and its target (see _lineBlocked)?
+  // Low furniture (chest, bed, workbench, campfire) does not count. Nothing bites or gores through a structure.
+  _sightBlocked(c, t) { return this._lineBlocked(c, t); }
+
+  // Melee gate (bite, claw, gore, charge, tusk — wild and tamed, at the windup and at the impact): blocked when a
+  // structure stands chest-to-chest between the two bodies (structureBetween), or on the line from the attacker's
+  // head to the target's body (G.building.raycast with the physics view: walls, window walls, door frames, closed
+  // doors, palisades, decks, roofs — free-standing pieces only from 2.2 m up, like structureBetween and the gap
+  // search: a wolf bites across a chest, a bed or a workbench), or when a static village structure is in the way
+  // (G.world.raycastStatic).
+  _lineBlocked(c, t) {
+    if (!c || !t) return false;
+    if (this.structureBetween(c, t)) return true;
+    const bl = G.building, w = G.world;
+    const hasB = !!bl && typeof bl.raycast === 'function' && !!bl.pieces && bl.pieces.length > 0;
+    const hasW = !!w && typeof w.raycastStatic === 'function';
+    if (!hasB && !hasW) return false;
+    const be = c.bodyE, s = c.scl, p = c.pos, hr = be.front * s * 0.8;
+    const ox = p.x + Math.sin(c.yaw) * hr, oy = p.y + Math.min(be.headY * s, 2.4), oz = p.z + Math.cos(c.yaw) * hr;
+    const B = t === 'player' ? this._pMount : t, tp = B ? B.pos : G.player.pos;
+    if (!tp) return false;
+    const dx = tp.x - ox, dy = tp.y + (B ? Math.min(B.hgt * 0.55, 1.2) : 1.0) - oy, dz = tp.z - oz;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(len > 0.25) || len > 40) return false;
+    const ux = dx / len, uy = dy / len, uz = dz / len;
+    if (hasB && bl.raycast(ox, oy, oz, ux, uy, uz, len, 0, 2.2) < len) return true;
+    if (hasW && w.raycastStatic(ox, oy, oz, ux, uy, uz, len) < len) return true;
+    return false;
+  }
 
   // Public (melee in both directions): is a solid structure between two bodies? a, b: 'player' | Creature.
   structureBetween(a, b) {
@@ -1417,9 +1820,10 @@ class MountAndTamingSystem {
     return bl.raycast(pa.x, oy, pa.z, dx / len, dy / len, dz / len, len, 0, 2.2) < len;
   }
 
-  // Ways to a target behind timber: rays from its chest in 64 directions; where one runs free for 12 m there is a gap
-  // (an open door, a missing wall, the end of a palisade) — and every point on such a ray sees the target.
-  // Fills _gapDir with the free unit directions (x, z interleaved); cached for ~0.3 s (it is nearly always the player).
+  // Ways to a target behind timber: rays from its chest in 64 directions; where one runs free for at least 2.5 m (up to
+  // 12 m) there is open space (an open door, a missing wall, the end of a palisade, the room around it) — and every
+  // point on such a ray sees the target. Fills _gapDir with the unit directions (x, z interleaved) and _gapLen with
+  // their free lengths; cached for ~0.3 s (it is nearly always the player).
   _gaps(t) {
     if (this._gapFor === t && this._clock - this._gapAt < 0.3) return this._gapN;
     const bl = G.building, B = t === 'player' ? this._pMount : t, p = B ? B.pos : G.player.pos, g = this._gapDir;
@@ -1427,14 +1831,16 @@ class MountAndTamingSystem {
     let n = 0;
     for (let i = 0; i < 64; i++) {
       const a = i * (Math.PI / 32), ux = Math.sin(a), uz = Math.cos(a);
-      if (bl.raycast(p.x, y, p.z, ux, 0, uz, 12, 0.25, 2.2) === Infinity) { g[n++] = ux; g[n++] = uz; }
+      const f = bl.raycast(p.x, y, p.z, ux, 0, uz, 12, 0.25, 2.2);
+      if (f >= 2.5) { this._gapLen[n >> 1] = f > 12 ? 12 : f; g[n++] = ux; g[n++] = uz; }
     }
     this._gapFor = t; this._gapAt = this._clock; this._gapN = n;
     this._gapX = p.x; this._gapY = y; this._gapZ = p.z;
     return n;
   }
 
-  // The nearest spot from which c would see its target t and which c can see itself (→ c.gapX / c.gapZ).
+  // The nearest spot from which c would see its target t and which c can see itself (→ c.gapX / c.gapZ). An animal too
+  // wide for a doorway (!c.fitsDoor) only counts openings its whole body fits through.
   _findGap(c, t) {
     const n = this._gaps(t);
     if (!n) return false;
@@ -1442,13 +1848,62 @@ class MountAndTamingSystem {
     const oy = p.y + Math.min(c.def.height * 0.55, 1.2), dy = ty - oy;
     let best = Infinity, found = false;
     for (let i = 0; i < n; i += 2) {
-      const ux = g[i], uz = g[i + 1];
-      const s = clamp((p.x - tx) * ux + (p.z - tz) * uz, 1.5, 12);
-      const qx = tx + ux * s, qz = tz + uz * s, dx = qx - p.x, dz = qz - p.z, d2 = dx * dx + dz * dz;
-      if (d2 >= best) continue;
-      const len = Math.sqrt(d2 + dy * dy);
-      if (len > 0.3 && bl.raycast(p.x, oy, p.z, dx / len, dy / len, dz / len, len, 0.1, 2.2) < len) continue;
-      best = d2; c.gapX = qx; c.gapZ = qz; found = true;
+      const ux = g[i], uz = g[i + 1], s0 = (p.x - tx) * ux + (p.z - tz) * uz, sm = this._gapLen[i >> 1] - 0.6;
+      // the point on the free ray abreast of c, else further out (seen round the corner of the hut from the side)
+      for (let k = 0; k < 4; k++) {
+        const s = clamp(s0 + k * 2.5, 1.5, sm);
+        if (k > 0 && s <= clamp(s0 + (k - 1) * 2.5, 1.5, sm)) break;
+        const qx = tx + ux * s, qz = tz + uz * s, dx = qx - p.x, dz = qz - p.z, d2 = dx * dx + dz * dz;
+        const cost = Math.sqrt(d2) + s;
+        if (cost >= best) break;
+        const len = Math.sqrt(d2 + dy * dy);
+        if (len > 0.3 && bl.raycast(p.x, oy, p.z, dx / len, dy / len, dz / len, len, 0.1, 2.2) < len) continue;
+        // too wide for a doorway (alpha bear, mammoth): the free ray needs room for its whole body
+        if (!c.fitsDoor && bl.raycast(tx, ty, tz, ux, 0, uz, s, c._realHalf(), 2.2) < s) break;
+        best = cost; c.gapX = qx; c.gapZ = qz; found = true;
+        break;
+      }
+    }
+    if (found) return true;
+    // (the reverse search costs ~100 rays: at most every 0.8 s per animal, the last answer — and spot — stand meanwhile)
+    if (this._clock < c.exitAt) return c.exitOk;
+    c.exitAt = this._clock + 0.8;
+    c.exitOk = this._findExit(c, tx, ty, tz);
+    return c.exitOk;
+  }
+
+  // Within 1 m of its gap spot: the next waypoint (→ this._gx / _gz) is 1.5 m further along the free line from the
+  // spot towards the target (tx, tz) — pure pursuit onto the line, through the opening. False while still further away.
+  _gapAhead(c, tx, tz) {
+    const hx = c.gapX - c.pos.x, hz = c.gapZ - c.pos.z;
+    if (hx * hx + hz * hz > 1) return false;
+    let ux = tx - c.gapX, uz = tz - c.gapZ;
+    const L = Math.sqrt(ux * ux + uz * uz);
+    if (L < 1e-3) { this._gx = tx; this._gz = tz; return true; }
+    const k = Math.min(1.5, L) / L;
+    this._gx = c.gapX + ux * k; this._gz = c.gapZ + uz * k;
+    return true;
+  }
+
+  // The other way round (c is the one shut in, e.g. a companion in a hut whose master stands outside, seen at a slant
+  // through the door): rays from c's chest in 32 directions; a spot on one of them from which the target is in sight.
+  _findExit(c, tx, ty, tz) {
+    const bl = G.building, p = c.pos, oy = p.y + Math.min(c.hgt * 0.55, 1.2), pad = c.fitsDoor ? 0.1 : c._realHalf();
+    let best = Infinity, found = false;
+    for (let i = 0; i < 32; i++) {
+      const a = i * (Math.PI / 16), ux = Math.sin(a), uz = Math.cos(a);
+      const f = bl.raycast(p.x, oy, p.z, ux, 0, uz, 10, 0.2, 2.2);
+      const fl = (f > 10 ? 10 : f) - 0.5;
+      if (fl < 1) continue;
+      for (let k = 0; k < 2; k++) {
+        const s = k ? fl * 0.55 : fl;
+        if (s < 0.8) break;
+        const qx = p.x + ux * s, qz = p.z + uz * s, dx = tx - qx, dy = ty - oy, dz = tz - qz;
+        const len = Math.sqrt(dx * dx + dy * dy + dz * dz), cost = s + len;
+        if (cost >= best) continue;
+        if (len > 0.3 && bl.raycast(qx, oy, qz, dx / len, dy / len, dz / len, len, pad, 2.2) < len) continue;
+        best = cost; c.gapX = qx; c.gapZ = qz; found = true;
+      }
     }
     return found;
   }
@@ -1514,6 +1969,7 @@ class MountAndTamingSystem {
   _dropTarget(c) {
     c.target = null;
     c.sub = '';
+    c.gnawing = false;
     c.chaseT = 0;
     if (!c.alive || c.state === 'unconscious') return;
     if (c.tamed) c.state = c.mode === 'stay' ? 'stay' : 'follow';
@@ -2018,33 +2474,51 @@ class MountAndTamingSystem {
     const def = c.def, tp = this._tpos(t);
     const dx = tp.x - c.pos.x, dz = tp.z - c.pos.z, d = Math.sqrt(dx * dx + dz * dz);
     const reach = c.atkR + this._trad(t) * 0.8;
-    c.chaseT += dt;
+    if (!c.sightBlk) c.chaseT += dt;           // (time spent at a wall is counted by sightT, with its own limit)
 
     if (c.species === 'boar' && (c.sub !== '' || !c.sightBlk) && this._boarCharge(c, dt, full, wade, dx, dz, d, reach)) return;
 
-    // A wall, a palisade or a closed door in the way: go round — along the obstacle in one direction, closing in —
-    // and lose interest when no gap turns up.
+    // A wall, a palisade or a closed door in the way: it stops at the outside of the timber and goes round — along
+    // the obstacle towards an opening (a gap / open door it can see, else along the timber in one direction); a wild
+    // animal that finds no way in gnaws and scratches at the wall for a while (cosmetic, no damage) and loses interest
+    // after CRT_BLOCK_GIVEUP seconds (a companion after 8 s).
     if (c.sightBlk && d > 0.01) {
+      if (c.sightT === 0) this._blkStart(c);
+      if (c.sightT > c.blkMax) { this._blkGiveUp(c, t, dt, full, wade); return; }
       if (c.hasGap) {
-        // it knows a way: the end of the palisade, an open door …
-        const gx = c.gapX - c.pos.x, gz = c.gapZ - c.pos.z;
-        c.sightT += dt * 0.25;
-        if (c.sightT <= 8 && gx * gx + gz * gz > 0.1) { c._go(dt, gx, gz, def.runSpeed * 0.8, full, wade); return; }
-      }
-      c.sightT += dt;
-      if (c.sightT > 8) {
-        c.sightT = 0;
-        if (c.tamed) { c.lost = t; c.lostT = 12; this._dropTarget(c); }
-        else { this._breakOff(c, t, true); if (c.state !== 'flee') c.calmT = rand(10, 16); }
-        c._go(dt, 0, 0, 0, full, wade);
+        // it knows a way: the end of the palisade, an open door … (the clock runs at half rate — at full rate while it
+        // makes no headway, pressing against the timber)
+        const gx = c.gapX - c.pos.x, gz = c.gapZ - c.pos.z, g2 = gx * gx + gz * gz;
+        c.sightT += c.blocked || c.pressT > 0 ? dt : dt * 0.5;
+        c.gnawing = false;
+        if (this._gapAhead(c, tp.x, tp.z)) { const hx = this._gx - c.pos.x, hz = this._gz - c.pos.z; c._go(dt, hx, hz, def.walkSpeed * 1.2, full, wade, Math.sqrt(hx * hx + hz * hz)); return; }
+        c._go(dt, gx, gz, def.runSpeed * 0.8, full, wade, Math.sqrt(g2));
         return;
       }
+      c.sightT += dt;
+      if (!c.tamed) {
+        c.blkPhT -= dt;
+        if (c.blkPhT <= 0) {
+          c.blkPh = c.blkPh ? 0 : 1;
+          c.blkPhT = c.blkPh ? rand(3.5, 5.5) : rand(3.5, 5);
+          if (!c.blkPh) c.circleDir = -c.circleDir;            // next search: the other way round
+          c.wallT = 0;
+        }
+        if (c.blkPh === 1) { this._gnaw(c, dt, full, wade, dx, dz, d); return; }
+      }
+      c.gnawing = false;
       // (pushing against the timber: no pull towards the target, slide along it instead)
       const k = c.pressT > 0 ? -0.2 : clamp((d - reach) * 0.4, 0, 1.2), s = c.circleDir;
       c._go(dt, -dz / d * s + dx / d * k, dx / d * s + dz / d * k, d > 8 ? def.runSpeed * 0.8 : def.walkSpeed * 1.5, full, wade);
       return;
     }
-    if (c.sightT > 0) c.sightT = Math.max(0, c.sightT - dt * 0.5);
+    c.gnawing = false;
+    if (c.blocked && c._structNear()) {
+      // a free line, but held up by timber all the same (the frame of a door, a corner): the clock runs on
+      if (c.sightT === 0) this._blkStart(c);
+      c.sightT += dt;
+      if (c.sightT > c.blkMax) { this._blkGiveUp(c, t, dt, full, wade); return; }
+    } else if (c.sightT > 0) c.sightT = Math.max(0, c.sightT - dt * 0.5);
 
     if (c.species === 'wolf' && d > 0.01) {
       const s = c.circleDir;
@@ -2069,6 +2543,7 @@ class MountAndTamingSystem {
         // a wolf pack takes turns: one bite at a time, a breath between them (a lone wolf is not slowed down)
         const pk = c.species === 'wolf' && !c.tamed ? c.pack : null;
         if (pk && pk.members.length > 1 && this._clock < pk.biteAt) c.attackCd = 0.45;
+        else if (this._lineBlocked(c, t)) { c.sightBlk = true; c.attackCd = 0.3; }   // no windup against timber
         else { if (pk) pk.biteAt = this._clock + 1.25; this._startAttack(c); }
       }
       return;
@@ -2079,7 +2554,59 @@ class MountAndTamingSystem {
       // pack members fan out and close in from the sides
       const a = Math.atan2(dx, dz) + c.flank * 0.55 * clamp((d - 3) / 10, 0, 1);
       c._go(dt, Math.sin(a), Math.cos(a), speed, full, wade);
-    } else c._go(dt, dx, dz, speed, full, wade);
+    } else c._go(dt, dx, dz, speed, full, wade, d);
+  }
+
+  // Blocked by timber: the clock starts (give-up time, first search phase before it gnaws).
+  _blkStart(c) {
+    c.blkMax = c.tamed ? 8 : rand(CRT_BLOCK_GIVEUP[0], CRT_BLOCK_GIVEUP[1]);
+    c.blkPh = 0; c.blkPhT = rand(CRT_BLOCK_GNAW[0], CRT_BLOCK_GNAW[1]);
+  }
+
+  // Blocked for too long: a companion forgets the target for a while, a wild animal loses interest (calm for 16-26 s).
+  _blkGiveUp(c, t, dt, full, wade) {
+    c.sightT = 0; c.gnawing = false;
+    if (c.tamed) { c.lost = t; c.lostT = 12; this._dropTarget(c); }
+    else { this._breakOff(c, t, true); if (c.state !== 'flee') c.calmT = rand(16, 26); }
+    c._go(dt, 0, 0, 0, full, wade);
+  }
+
+  // Blocked and no way in: walk up to the timber between itself and its target, then scratch / gnaw at it — attack
+  // animation towards the wall (the lunge is clamped by Creature._clampLunge), a dull scratching thud, a little dust.
+  // Purely cosmetic: structures take no damage.
+  _gnaw(c, dt, full, wade, dx, dz, d) {
+    const ux = dx / d, uz = dz / d, p = c.pos, be = c.bodyE, s = c.scl;
+    c.gnawing = true;
+    c.avoid = 0;
+    c.wallT -= dt;
+    if (c.wallT <= 0) {                                     // distance snout → timber towards the target (~4 Hz)
+      c.wallT = 0.25;
+      const bl = G.building, w = G.world, tip = be.front * s - 0.06, hy = p.y + Math.min(be.headY * s, 2.4);
+      const ox = p.x + ux * tip, oz = p.z + uz * tip;
+      let t = bl && typeof bl.raycast === 'function' ? bl.raycast(ox, hy, oz, ux, 0, uz, 4) : Infinity;
+      if (t === Infinity && w && typeof w.raycastStatic === 'function') t = w.raycastStatic(ox, hy, oz, ux, 0, uz, 4);
+      if (t === Infinity) t = bl && typeof bl.raycast === 'function' ? bl.raycast(ox, p.y + Math.min(be.midY * s, 2.4), oz, ux, 0, uz, 4) : Infinity;
+      c.wallD = t === Infinity ? 9 : t - 0.06;
+    }
+    const facing = Math.sin(c.yaw) * ux + Math.cos(c.yaw) * uz;
+    if (c.wallD > 0.16 && !(c.blocked && facing > 0.9)) {
+      // up to the wall (straight: no look-ahead deflection while it means to go there)
+      c._go(dt, ux, uz, c.def.walkSpeed * 0.9, full, wade);
+      return;
+    }
+    c._face(ux, uz, dt, 0.8);
+    c._go(dt, 0, 0, 0, full, wade);
+    c.gnawCd -= dt;
+    if (c.gnawCd > 0 || facing < 0.85) return;
+    const A = CRT_AI[c.species];
+    c.gnawCd = rand(0.95, 1.6);
+    c.model.play('attack', A.atkDur * 1.1);
+    const wd = Math.max(0, c.wallD) + be.front * s;
+    if (c.pd < 45) {
+      CRT_sound(Math.random() < 0.6 ? 'chop' : 'hit', p, 0.28, rand(0.5, 0.7));
+      if (c.voiceCd <= 0 && Math.random() < 0.35) { c.voiceCd = 3; CRT_sound(A.voice === 'deer' ? 'growl' : A.voice, p, 0.5, A.voicePitch * rand(0.95, 1.1)); }
+      this._burst(p.x + ux * wd, c.groundY - 0.05, p.z + uz * wd, 0.18, 3, 0.9, 0.2);
+    }
   }
 
   // Boar: paw the ground, then a straight, hard charge. Returns true while the charge logic owns the frame.
@@ -2089,7 +2616,10 @@ class MountAndTamingSystem {
       c.subT -= dt;
       c._face(dx, dz, dt, 1.6);
       c._go(dt, 0, 0, 0, full, wade);
-      if (c.subT <= 0) { c.sub = 'charge'; c.subT = 2.3; c.cyaw = Math.atan2(dx, dz); CRT_sound('boar', c.pos, 0.9, 0.82); }
+      if (c.subT <= 0) {
+        if (this._lineBlocked(c, c.target)) { c.sub = ''; c.sightBlk = true; c.chargeCd = rand(2, 3); return false; }   // timber in the way: no charge
+        c.sub = 'charge'; c.subT = 2.3; c.cyaw = Math.atan2(dx, dz); CRT_sound('boar', c.pos, 0.9, 0.82);
+      }
       return true;
     }
     if (c.sub === 'charge') {
@@ -2113,6 +2643,7 @@ class MountAndTamingSystem {
       return true;
     }
     if (c.chargeCd <= 0 && d > 5 && d < 17) {
+      if (this._lineBlocked(c, c.target)) { c.sightBlk = true; c.chargeCd = rand(1.5, 2.5); return false; }
       c.sub = 'windup'; c.subT = 0.75;
       c.model.play('hurt', 0.5);
       if (c.voiceCd <= 0) { c.voiceCd = 2; CRT_sound('boar', c.pos, 0.7, 1.1); }
@@ -2165,7 +2696,7 @@ class MountAndTamingSystem {
     if (d > c.atkR + this._trad(t) + 0.9) return false;
     const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
     if (d > 0.4 && (dx * fx + dz * fz) / d < 0.3) return false;
-    if (this._sightBlocked(c, t)) { c.sightBlk = true; return false; }   // the blow lands on timber, not on flesh
+    if (this._lineBlocked(c, t)) { c.sightBlk = true; return false; }    // the blow lands on timber, not on flesh
     const nx = d > 1e-3 ? dx / d : fx, nz = d > 1e-3 ? dz / d : fz;
     const dmg = c.dmgValue() * dmgMul;
     c.chaseT = 0;
@@ -2295,7 +2826,10 @@ class MountAndTamingSystem {
     // never straight behind, that is where the third-person camera sits.
     const idx = c.slot, j = idx & 3;
     const ang = this._pYaw + Math.PI + ((j & 1) ? -1 : 1) * (1.0 + (j >> 1) * 0.5);
-    const dist = 2.4 + def.radius * 1.5 + this._pRad + (idx >> 2) * 2.5;
+    const dist0 = 2.4 + def.radius * 1.5 + this._pRad + (idx >> 2) * 2.5;
+    // Inside / next to a hut: the slot moves in until it lies on the master's side of the timber (refreshed ~3 Hz).
+    if (c.fWayT - dt <= 0) c.slotK = this._slotRoom(c, ang, dist0);
+    const dist = dist0 * c.slotK;
     let sx = this._px + Math.sin(ang) * dist, sz = this._pz + Math.cos(ang) * dist;
     // … and wherever the camera is swung to, the slot and the animal keep clear of it
     const cam = G.camera, cx = cam ? cam.position.x : sx + 99, cz = cam ? cam.position.z : sz;
@@ -2305,15 +2839,56 @@ class MountAndTamingSystem {
       if (e < 1e-3) { ex = Math.sin(ang); ez = Math.cos(ang); e = 1; }
       sx += ex / e * (clear - e); sz += ez / e * (clear - e);
     }
-    const dx = sx - c.pos.x, dz = sz - c.pos.z, d = Math.sqrt(dx * dx + dz * dz);
+    // Timber between it and its master (he went into / out of a hut): through the door first. fWay 1 = to the spot
+    // in front of the opening from which the master can be seen, 2 = the master is in sight but the slot lies behind
+    // a wall → straight to him (it stops at his side).
+    c.fWayT -= dt;
+    if (c.fWayT <= 0) { c.fWayT = 0.3; c.fWay = this._followWay(c, sx, sz); }
+    let gx = sx, gz = sz, arrive = 0.9 + def.radius * 0.4, far = 3.4 + def.radius;
+    if (c.fWay === 1) {
+      gx = c.gapX; gz = c.gapZ; arrive = 0.3; far = 0.4;
+      // close to the spot: on along the free line towards the master (a point 1.5 m further on: it steers onto the line)
+      if (this._gapAhead(c, this._px, this._pz)) { gx = this._gx; gz = this._gz; arrive = 0.2; far = 0.3; }
+    }
+    else if (c.fWay === 2) { gx = this._px; gz = this._pz; arrive = c.rad + this._pRad + 0.7; far = arrive + 0.3; }
+    else if (c.fWay === 3) { gx = c.pos.x; gz = c.pos.z; c.moving = false; }
+    const dx = gx - c.pos.x, dz = gz - c.pos.z, d = Math.sqrt(dx * dx + dz * dz);
     ex = c.pos.x - cx; ez = c.pos.z - cz;
     const crowd = clear > 0 && ex * ex + ez * ez < (def.radius + 0.8) * (def.radius + 0.8);     // standing in the lens
-    if (c.moving) { if (d < (crowd ? 0.3 : 0.9 + def.radius * 0.4)) c.moving = false; }
-    else if (d > 3.4 + def.radius || (crowd && d > 0.3)) c.moving = true;
+    if (c.moving) { if (d < (crowd && !c.fWay ? 0.3 : arrive)) c.moving = false; }
+    else if (d > far || (crowd && !c.fWay && d > 0.3)) c.moving = true;
     // do not wade after a swimming / rowing master
-    if (c.moving && G.world.getHeight(sx, sz) < WATER_LEVEL - wade) c.moving = false;
-    if (c.moving) c._go(dt, dx, dz, clamp(d * 1.5, def.walkSpeed * 0.8, def.runSpeed), full, wade);
+    if (c.moving && G.world.getHeight(gx, gz) < WATER_LEVEL - wade) c.moving = false;
+    if (c.moving) c._go(dt, dx, dz, clamp(d * 1.5, def.walkSpeed * 0.8, def.runSpeed), full, wade, d);
     else { c._go(dt, 0, 0, 0, full, wade); this._idleGraze(c, dt); }
+  }
+
+  // Shrink factor for a companion's slot at distance dist in direction ang from the player: 1 unless timber stands
+  // between the player and the slot (body half width included); then the largest of a few shorter distances (min. a
+  // body's breadth beside him) that is clear.
+  _slotRoom(c, ang, dist) {
+    const bl = G.building;
+    if (!bl || typeof bl.raycast !== 'function' || !bl.pieces || !bl.pieces.length || !this._pOk || this._pBoat || c.pd > 40) return 1;
+    const P = G.player, ux = Math.sin(ang), uz = Math.cos(ang), y = this._py + 0.8, pad = c.bodyE.hw * c.scl;
+    const t = bl.raycast(this._px, y, this._pz, ux, 0, uz, dist + pad);
+    if (t === Infinity) return 1;
+    const dMin = c.rad + this._pRad + 0.35;
+    const d = t - pad - 0.1;
+    if (!P || d <= dMin) return dMin / dist;
+    return d / dist;
+  }
+
+  // Which way a following companion takes (see _actTamed): 0 slot, 1 via a gap (c.gapX/Z), 2 straight to the master,
+  // 3 wait (too wide for the doorway between them).
+  _followWay(c, sx, sz) {
+    const bl = G.building;
+    if (!bl || typeof bl.raycast !== 'function' || !bl.pieces || !bl.pieces.length || !this._pOk || this._pBoat || c.pd > 40) return 0;
+    // (no way through for an animal too wide for the door: it waits where it is — 3 — instead of pushing at the wall)
+    if (this.structureBetween(c, 'player')) return this._findGap(c, 'player') ? 1 : (c.fitsDoor ? 0 : 3);
+    const p = c.pos, dx = sx - p.x, dz = sz - p.z, len = Math.sqrt(dx * dx + dz * dz);
+    if (len < 0.3) return 0;
+    const hy = p.y + clamp(c.hgt * 0.45, 0.7, 1.6);
+    return bl.raycast(p.x, hy, p.z, dx / len, 0, dz / len, len + c.bodyE.front * c.scl) < len + c.bodyE.front * c.scl ? 2 : 0;
   }
 
   _idleGraze(c, dt) {
@@ -2334,8 +2909,9 @@ class MountAndTamingSystem {
       c.pos.set(x, h, z);
       c.groundY = h;
       c.speed = 0; c.kx = 0; c.kz = 0; c.air = 0; c.airV = 0;
-      c.yaw = this._pYaw;
+      c.yaw = this._pYaw; c._ayaw = NaN;
       c.moving = false; c.target = null; c.sub = ''; c.forage = null;
+      if (c._structNear()) c._bodyCollide();                  // (not into the wall of a hut)
       c.pd = r;
       return true;
     }
@@ -2933,7 +3509,7 @@ class MountAndTamingSystem {
       if (t === c || t.tamed || !t.alive || t.state === 'unconscious') continue;
       const dx = t.pos.x - p.x, dz = t.pos.z - p.z, d = Math.sqrt(dx * dx + dz * dz);
       if (d > 14 + t.def.radius) continue;
-      if (d < 5.5 + t.def.radius) {
+      if (d < 5.5 + t.def.radius && !this._lineBlocked(c, t)) {      // (the roar is heard through walls, the blow is not)
         o.torpor = 0; o.source = c; o.knockback = 4; o.dirX = dx; o.dirZ = dz;
         this.damage(t, dmg, o);
       }
@@ -2971,6 +3547,7 @@ class MountAndTamingSystem {
       if (t === c || t.tamed || !t.alive || t.state === 'unconscious') continue;
       const dx = t.pos.x - p.x, dz = t.pos.z - p.z, d = Math.sqrt(dx * dx + dz * dz);
       if (d > R + t.def.radius) continue;
+      if (this.structureBetween(c, t)) continue;                     // behind a wall / palisade: sheltered from the blast
       const fall = 1 - 0.55 * clamp(d / R, 0, 1);
       o.torpor = 0; o.source = c; o.knockback = 16 * fall;
       if (d > 1e-3) { o.dirX = dx; o.dirZ = dz; } else { o.dirX = Math.sin(c.yaw); o.dirZ = Math.cos(c.yaw); }

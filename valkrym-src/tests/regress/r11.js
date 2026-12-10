@@ -66,11 +66,12 @@ G.debug.give('stone_axe', 1); hotbarSelect('stone_axe');
   ok('#15 right Ctrl rolls (and left Ctrl still does)', R.rollRightCtrl.rolled && R.rollLeftCtrl.rolled, [R.rollRightCtrl, R.rollLeftCtrl]);
   { keep(); G.debug.tp(cx, cz + 3.6); step(2); P.camYaw = Math.PI; P.yaw = Math.PI; P._rollCd = 0; G.loop.step(0.05); keyDown('KeyW'); keyDown('KeyC'); G.loop.step(0.05); keyUp('KeyC'); for (let i = 0; i < 24; i++) G.loop.step(0.05); keyUp('KeyW'); R.rollDoor20 = +(P.pos.z - (cz + 2)).toFixed(2); ok('#8 roll at 20 fps does not pass a closed door', R.rollDoor20 > 0.3, R.rollDoor20); }
   // #1/#3/#4: camera inside the closed hut, not outside the wall
-  door.open = false; step(2);
+  door.open = false; B.cutawayAuto = false; step(2);   // this check is about the full-height hut (cutaway view: tests/gameplay/g3.js)
   G.debug.tp(cx, cz); step(3); P.camYaw = Math.PI; P.camPitch = 0.2; adv(1.5);
   { const c = G.camera.position; R.camHut = { dx: +(c.x - cx).toFixed(2), dz: +(c.z - cz).toFixed(2), dist: +P.camDist.toFixed(2) };
     ok('#1 camera stays inside the closed hut', Math.abs(c.x - cx) < 1.9 && Math.abs(c.z - cz) < 1.9, R.camHut); }
   await shot('r11-camera-in-hut');
+  B.cutawayAuto = true;
   // #23: bed in front, open door right behind → prompt follows the view
   door.open = true; door._doorT = 1; step(2);
   G.debug.tp(cx, cz + 0.7); step(3); P.camYaw = Math.PI; P.camPitch = 0.3; adv(0.5);

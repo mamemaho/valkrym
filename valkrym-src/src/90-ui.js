@@ -91,6 +91,7 @@ const UI_CONTROLS = [
   ['<kbd>Tab</kbd> / <kbd>I</kbd>', 'Inventar · Handwerk · Engramme'],
   ['<kbd>B</kbd>', 'Baumodus'],
   ['<kbd>R</kbd> · <kbd>Mausrad</kbd> / <kbd>←</kbd><kbd>→</kbd> · <kbd>X</kbd>', 'Bauteil drehen · wechseln · abreißen'],
+  ['<kbd>V</kbd>', 'Schnittansicht: Dach & Wände eigener Gebäude aus-/einblenden'],
   ['<kbd>F</kbd>', 'Gefährten: Folgen / Bleiben / Aggressiv'],
   ['<kbd>Mausrad</kbd>', 'Kamera-Zoom'],
   ['<kbd>M</kbd>', 'Ton an / aus'],

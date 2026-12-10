@@ -59,12 +59,12 @@ const A = []; const ok = (name, cond, info) => { A.push({ name, ok: !!cond, info
   // run covers play, not the death screen
   const res = await page.evaluate(async () => {
     const G = window.VALKRYM, P = G.player; const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
-    const W = G.world; const t0 = W.day + W.time; let deaths = 0, sim = 0, chunks = 0; const bad = []; const causes = [];
+    const W = G.world; const t0 = W.day + W.time, s0 = G.loop.time; let deaths = 0, sim = 0, chunks = 0; const bad = []; const causes = [];
     const keys = ['KeyW', 'KeyA', 'KeyD', 'ShiftLeft', 'Space'];
     const ev = (type, code) => window.dispatchEvent(new KeyboardEvent(type, { code, key: code === 'Space' ? ' ' : code, bubbles: true, cancelable: true }));
     const cv = document.querySelector('#game canvas');
     const mouse = (type) => cv.dispatchEvent(new MouseEvent(type, { button: 0, bubbles: true, cancelable: true, clientX: 640, clientY: 360 }));
-    const played = () => (W.day + W.time - t0) * 480;                     // seconds of un-paused simulation (DAY_LENGTH = 480)
+    const played = () => G.loop.time - s0;                                // seconds of simulation (the world clock runs at a variable rate since v3)
     G.debug.give('torch', 1); G.debug.give('stone_axe', 1);
     // a wandering viking who stays on land: every 10 s a new heading whose next 30 m are dry, sprint now and then,
     // a jump and a swing per leg, torch in the fist at night, idle every fifth leg
@@ -89,7 +89,7 @@ const A = []; const ok = (name, cond, info) => { A.push({ name, ok: !!cond, info
     return { sim: Math.round(sim), chunks, deaths, causes, bad, loopErrors: (G.loop.errors || []).map((e) => e.system + ': ' + e.message), elapsedDays: +(G.world.day + G.world.time - t0).toFixed(3), time: G.world.timeString(), started: G.state.started, paused: G.state.paused, menuOpen: G.state.menuOpen, creatures: G.creatures.list.length, frames: G.loop.frameCount,
       leak: (domText.match(/undefined|NaN|\[object |Infinity|null\b|TODO|FIXME|debug/gi) || []).slice(0, 10), pos: [P.pos.x, P.pos.y, P.pos.z].map((v) => +v.toFixed(1)) };
   });
-  ok('10 simulated minutes of un-paused play ran (≥ 600 s on the world clock = 1.25 in-game days)', res.sim >= 600 && res.elapsedDays >= 1.25 && res.elapsedDays < 1.30, res);
+  ok('10 simulated minutes of play ran (≥ 600 s; from 07:12 the slow day clock covers ~0.3 in-game days)', res.sim >= 600 && res.elapsedDays >= 0.25 && res.elapsedDays < 0.45, res);
   ok('G.loop.errors is empty', res.loopErrors.length === 0, res.loopErrors);
   ok('no NaN in player / camera position', res.bad.length === 0, res.bad);
   ok('game still running, no stuck menu / pause', res.started && !res.menuOpen && (!res.paused || res.deaths > 0), res);

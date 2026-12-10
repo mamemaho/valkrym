@@ -32,6 +32,19 @@ const BLD_HASH_MARGIN = 3.4;
 const BLD_LIGHTS = 6;
 const BLD_STATIC_MAX = 16;               // village fires taken from G.world.village.fires (the contract promises ≤ 10)
 const BLD_BODY_H = 1.85;                 // height of a walking body for vertical collision tests
+// cutaway view (roofs hidden, walls shown knee-high while the player is inside one of his buildings)
+const BLD_CUT_H = 0.45;                  // visual wall height while cut (m above the deck)
+const BLD_CUT_T = 0.35;                  // duration of the fold down / back up (s)
+const BLD_CUT_LEAVE = 0.4;               // grace time outside the building before the view closes again (door threshold)
+const BLD_CUT_OUT = 2;                   // … but at once when the player is farther than this from the building
+const BLD_CUT_NEAR = 15;                 // V outside: opens the nearest own building within this distance
+const BLD_CUT_FAR = 30;                  // … until V again or the player is farther away than this
+const BLD_CUT_S = BLD_CUT_H / BLD_WALL_H; // wall height factor of a cut wall
+const BLD_CUT_ROOF_T = 0.22;             // a roof settles back onto the rising walls in this time (s) …
+const BLD_CUT_ROOF_LIFT = 0.6;           // … dropping from this far above its place (m) …
+const BLD_CUT_ROOF_K = 0.3;              // … starting when the walls are this close to full height (fold progress k)
+const BLD_CUT_ARM_PAD = 0.35;            // clearance of the camera arm when testing whether a building would block it
+const BLD_CUT_KNEE_PAD = 0.15;           // camera clearance above a cut knee wall (view raycast; the lens near plane is 0.25 m)
 
 // Per-material texture tile size in metres (default 1.3)
 const BLD_UV_TILE = { thatch: 1.7, stone: 0.9, rock: 1.1, hide: 1.1, fur: 0.9, leather: 0.8, iron: 0.6, ironDark: 0.6,
@@ -1066,6 +1079,20 @@ class BuildingSystem {
     this._failT = -10;
     this._failMsg = '';
     this._promptOn = false;
+    // cutaway view (see updateCutaway). Buildings = connected foundations + their walls / roofs, cached in _comps.
+    this.cutawayAuto = true;             // automatic cutaway when the player walks into an own building (V still works when false)
+    this._comps = [];
+    this._compDirty = true;
+    this._cutIn = null;                  // a foundation of the building the player is inside (with hysteresis) or null
+    this._cutLeave = 0;                  // grace time left before "inside" ends
+    this._cutFull = null;                // foundation key: V forced the full view of this building (until the player leaves it)
+    this._cutOpen = null;                // foundation key: V opened this building from outside (until V again / > 30 m)
+    this._cutHold = null;                // foundation key: the player left this cut building, but it stays open while it would
+                                         // block the camera arm (no lens pop, no roof sweeping through the camera)
+    this._cutRan = false;                // updateCutaway already ran in this simulation step
+    this._cutState = { inside: false, active: false, hold: false, k: 0, pieces: 0 };
+    this._armO = new THREE.Vector3();    // scratch: camera arm (see _cutArmBlocked)
+    this._armD = new THREE.Vector3();
     for (let i = 0; i < BLD_LIGHTS; i++) this._near.push(null);
   }
 
@@ -1178,6 +1205,12 @@ class BuildingSystem {
     p._dead = false;
     p._keys = null;
     p._pop = -1;
+    p._comp = null;                      // building (cutaway component) this piece belongs to
+    if (def.kind === 'wall' || def.kind === 'roof') {
+      p._cut = 0;                        // walls: cutaway progress 0 (full) … 1 (cut); roofs: 1 = hidden, else 0
+      p._cs = 1;                         // walls: current visual height factor
+      p._ry = 0;                         // roofs: lift while settling back onto the walls (m)
+    }
     if (id === 'chest') {
       p.inv = new Inventory(16, p);
       p._lid = null; p._lidT = 0; p._lidOpen = false; p._lidHold = 0;
@@ -1212,6 +1245,7 @@ class BuildingSystem {
     if (def.station) this._stations.push(p);
     if (id === 'bed') this._beds.push({ x, z });
     if (def.kind !== 'roof') this._hashAdd(p);
+    if (def.kind === 'foundation' || def.kind === 'wall' || def.kind === 'roof') this._compDirty = true;
     return p;
   }
 
@@ -1273,6 +1307,8 @@ class BuildingSystem {
   _removePiece(p) {
     if (!p || p._dead) return;
     p._dead = true;
+    if (p._comp) this._compDirty = true;
+    p._comp = null;
     const rm = (arr) => { const i = arr.indexOf(p); if (i >= 0) arr.splice(i, 1); };
     rm(this.pieces); rm(this._found); rm(this._walls); rm(this._roofs); rm(this._fires); rm(this._inters); rm(this._stations); rm(this._anims); rm(this._pops);
     if (p.id === 'bed') this._rebuildBeds();
@@ -1374,8 +1410,12 @@ class BuildingSystem {
       if (p.mesh && p.mesh.parent) p.mesh.parent.remove(p.mesh);
       p.mesh = null;
       p._keys = null;
+      p._comp = null;
     }
     this.pieces.length = 0;
+    this._comps.length = 0;
+    this._compDirty = true;
+    this._cutIn = null; this._cutFull = null; this._cutOpen = null; this._cutHold = null; this._cutLeave = 0;
     this._found.length = 0; this._walls.length = 0; this._roofs.length = 0; this._fires.length = 0;
     for (let i = 0; i < this._staticN; i++) this._fires.push(this._static[i]);      // the village fires are not ours to clear
     this._inters.length = 0; this._stations.length = 0; this._anims.length = 0; this._pops.length = 0; this._beds.length = 0;
@@ -2102,6 +2142,10 @@ class BuildingSystem {
     if (!this._ready) return;
     if (!(dt > 0)) dt = 0;
     this._time += dt;
+    // the player normally runs the cutaway right before its camera (same-step view); if it did not, it happens here.
+    // Either way the flag is cleared for the next step.
+    if (!this._cutRan) this.updateCutaway(dt);
+    this._cutRan = false;
     if (this._cycleCd > 0) this._cycleCd -= dt;
     const inp = G.input, pl = G.player;
     if (this.active && pl && (pl.dead || pl.mount || pl.boat)) this.exit();
@@ -2134,6 +2178,331 @@ class BuildingSystem {
     if (this._pops.length) this._updatePops(dt);
     if (this._anims.length) this._updateAnims(dt);
     this._updateFires(dt);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // cutaway view: inside an own building its roofs disappear and its walls fold down to knee height (visual only –
+  // collide() and the default raycast() keep the full walls). V toggles it manually.
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Runs once per simulation step (a second call in the same step is a no-op): V key, inside detection, animation.
+  // The player calls it right before its camera, so the camera sees this step's wall heights.
+  updateCutaway(dt) {
+    if (this._cutRan || !this._ready) return;
+    this._cutRan = true;
+    if (!(dt > 0)) dt = 0;
+    if (this._compDirty) this._buildComps();
+    const inp = G.input, pl = G.player, st = G.state;
+    if (inp && inp.gameplay() && inp.pressed('KeyV')) this.toggleCutaway();
+
+    // where is the player? (riding counts like walking: the animal's feet; in a boat / dead / before the start: nowhere)
+    const ok = !!(st.started && pl && pl.pos && !pl.dead && !pl.boat);
+    const src = ok ? (pl.mount && pl.mount.pos ? pl.mount.pos : pl.pos) : null;
+    const comps = this._comps;
+    if (!comps.length) { this._cutIn = null; this._cutFull = null; this._cutOpen = null; this._cutHold = null; return; }
+    const f = src ? this._cutProbe(src.x, src.y, src.z) : null;
+    let cur = this._cutIn;
+    if (cur && (cur._dead || !cur._comp)) cur = this._cutIn = null;
+    if (f) {
+      // enter at once (also straight from one building into the next)
+      if (cur && cur._comp !== f._comp) this._cutLeft(cur);
+      this._cutIn = f;
+      this._cutLeave = BLD_CUT_LEAVE;
+    } else if (cur) {
+      this._cutLeave -= dt;
+      if (!src || this._cutLeave <= 0 || this._compDist(cur._comp, src.x, src.z) > BLD_CUT_OUT) this._cutLeft(cur);
+    }
+    // a building opened from outside closes again far away
+    const open = this._cutOpen;
+    if (open && (open._dead || !open._comp || (src && this._compDist(open._comp, src.x, src.z) > BLD_CUT_FAR))) this._cutOpen = null;
+    if (this._cutFull && (this._cutFull._dead || !this._cutFull._comp)) this._cutFull = null;
+    // a building the player just left stays open while its full walls / roof would stand in the camera arm
+    const hold = this._cutHold;
+    if (hold && (hold._dead || !hold._comp || hold._comp === (this._cutIn && this._cutIn._comp) || !this._cutArmBlocked(hold._comp))) this._cutHold = null;
+
+    // targets + animation (only buildings that are moving are touched). Walls fold over BLD_CUT_T; roofs vanish at once
+    // when the fold starts (they never sweep through the room / the camera) and settle back from above while the walls
+    // finish rising (the roof stays above the wall tops all the way).
+    const step = dt / BLD_CUT_T, rstep = dt / BLD_CUT_ROOF_T;
+    for (let i = 0; i < comps.length; i++) {
+      const c = comps[i], want = this._cutWant(c) ? 1 : 0;
+      c.target = want;
+      if (want === 1) {
+        if (c.k === 1 && c.rv === 0) continue;
+        c.rv = 0;
+        c.k = Math.min(1, c.k + step);
+      } else {
+        if (c.k === 0 && c.rv === 1) continue;
+        if (c.k > 0) c.k = Math.max(0, c.k - step);
+        if (c.k <= BLD_CUT_ROOF_K) c.rv = Math.min(1, c.rv + rstep);
+      }
+      this._cutApply(c);
+    }
+  }
+
+  // Would the full-height walls / roofs of building c stand in the camera arm (pivot → desired lens position)?
+  _cutArmBlocked(c) {
+    const pl = G.player;
+    if (!pl || typeof pl.cameraArm !== 'function') return false;
+    const len = pl.cameraArm(this._armO, this._armD);
+    if (!(len > 0)) return false;
+    const o = this._armO, d = this._armD, L = c.walls, R = c.roofs;
+    for (let pass = 0; pass < 2; pass++) {
+      const list = pass ? R : L;
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (p._dead) continue;
+        const dx = p.pos.x - o.x, dz = p.pos.z - o.z, r = len + p._def.br + 1;
+        if (dx * dx + dz * dz > r * r) continue;
+        if (this._rayPiece(p, o.x, o.y, o.z, d.x, d.y, d.z, len, BLD_CUT_ARM_PAD, false) <= len) return true;
+      }
+    }
+    return false;
+  }
+
+  // Should this building be cut right now?
+  _cutWant(c) {
+    if (this.active) return false;                                  // build mode: the player must see what he builds
+    const pl = G.player;
+    if (!pl || pl.dead || !G.state.started) return false;
+    if (this._cutFull && this._cutFull._comp === c) return false;
+    if (this._cutOpen && this._cutOpen._comp === c) return true;
+    if (this._cutHold && this._cutHold._comp === c) return true;
+    return this.cutawayAuto && !!this._cutIn && this._cutIn._comp === c;
+  }
+
+  _cutLeft(f) {
+    const c = f._comp;
+    if (this._cutFull && this._cutFull._comp === c) this._cutFull = null;
+    // was it open (or opening)? keep it so while the camera arm still crosses it (checked every step in updateCutaway)
+    else if (c && c.target === 1 && !(this._cutOpen && this._cutOpen._comp === c)) this._cutHold = f;
+    this._cutIn = null;
+    this._cutLeave = 0;
+  }
+
+  // Foundation of an enclosed building cell the feet at (x, y, z) stand on (deck top − 0.3 … + 1.5 m), or null.
+  // Enclosed = a roof covers the cell or at least 2 of its 4 edges carry walls.
+  _cutProbe(x, y, z) {
+    if (!this._found.length) return null;
+    const list = this._hash.get(BLD_key(x, z));
+    if (!list) return null;
+    let best = null;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (p._def.kind !== 'foundation' || !p._comp) continue;
+      const top = p.pos.y;
+      if (y < top - 0.3 || y > top + 1.5) continue;
+      const dx = x - p.pos.x, dz = z - p.pos.z;
+      const lx = dx * p._c - dz * p._s, lz = dx * p._s + dz * p._c;
+      if (lx > 2.02 || lx < -2.02 || lz > 2.02 || lz < -2.02) continue;
+      if (!p._roof && p._nw < 2) continue;
+      if (!best || top > best.pos.y) best = p;
+    }
+    return best;
+  }
+
+  // Horizontal distance from (x, z) to the nearest deck of a building (0 on a deck).
+  _compDist(c, x, z) {
+    const F = c.found;
+    let best = Infinity;
+    for (let i = 0; i < F.length; i++) {
+      const p = F[i], dx = x - p.pos.x, dz = z - p.pos.z;
+      let lx = dx * p._c - dz * p._s, lz = dx * p._s + dz * p._c;
+      lx = (lx < 0 ? -lx : lx) - BLD_HALF; lz = (lz < 0 ? -lz : lz) - BLD_HALF;
+      if (lx < 0) lx = 0;
+      if (lz < 0) lz = 0;
+      const d = lx * lx + lz * lz;
+      if (d < best) best = d;
+    }
+    return Math.sqrt(best);
+  }
+
+  // Applies a building's cut progress to its walls (door leaves are children and follow) and roofs.
+  // c.k: wall fold 0 (full) … 1 (knee-high); c.rv: roof 0 (hidden) … 1 (in place; between: settling from above).
+  _cutApply(c) {
+    const k = c.k, e = k * k * (3 - 2 * k);
+    const cs = 1 - e * (1 - BLD_CUT_S);
+    const W = c.walls, R = c.roofs;
+    for (let i = 0; i < W.length; i++) {
+      const p = W[i];
+      p._cut = k; p._cs = cs;
+      if (p._pop < 0) this._xform(p, 1, 1);
+    }
+    const rv = c.rv, hidden = rv <= 0, u = 1 - rv, ry = hidden ? 0 : BLD_CUT_ROOF_LIFT * u * u;
+    for (let i = 0; i < R.length; i++) {
+      const p = R[i];
+      p._cut = hidden ? 1 : 0; p._ry = ry;
+      if (p.mesh) p.mesh.visible = !hidden;                         // hidden: not drawn, no sun shadow
+      if (p._pop < 0) this._xform(p, 1, 1);
+    }
+  }
+
+  // Groups the foundations into buildings (edge neighbours ≈ 4 m apart, decks within 1.5 m) and hangs the walls on their
+  // edges and the roofs over / next to their cells on them. Runs after place / demolish / load (allocates; rare).
+  _buildComps() {
+    this._compDirty = false;
+    const F = this._found, W = this._walls, R = this._roofs, comps = this._comps, stack = this._stack;
+    comps.length = 0;
+    for (let i = 0; i < F.length; i++) { const f = F[i]; f._comp = null; f._roof = null; f._nw = 0; }
+    for (let i = 0; i < W.length; i++) W[i]._comp = null;
+    for (let i = 0; i < R.length; i++) R[i]._comp = null;
+    for (let i = 0; i < F.length; i++) {
+      const f0 = F[i];
+      if (f0._comp) continue;
+      const c = { found: [f0], walls: [], roofs: [], k: 0, rv: 1, target: 0 };
+      f0._comp = c;
+      comps.push(c);
+      stack.length = 0;
+      stack.push(f0);
+      while (stack.length) {
+        const a = stack.pop();
+        for (let j = 0; j < F.length; j++) {
+          const b = F[j];
+          if (b._comp) continue;
+          const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, dy = b.pos.y - a.pos.y;
+          if (dy > 1.5 || dy < -1.5 || Math.abs(dx * dx + dz * dz - 16) > 2.5) continue;
+          b._comp = c; c.found.push(b); stack.push(b);
+        }
+      }
+    }
+    // walls on a deck edge (inner walls count for both cells)
+    for (let i = 0; i < W.length; i++) {
+      const w = W[i];
+      for (let j = 0; j < F.length; j++) {
+        const f = F[j], dy = w.pos.y - f.pos.y;
+        if (dy > 0.6 || dy < -0.6) continue;
+        const dx = w.pos.x - f.pos.x, dz = w.pos.z - f.pos.z;
+        if (Math.abs(dx * dx + dz * dz - 4) > 0.5) continue;
+        f._nw++;
+        if (!w._comp) { w._comp = f._comp; f._comp.walls.push(w); }
+      }
+    }
+    // roofs: over a cell of the building, else carried by its walls, else by a neighbouring roof of it
+    for (let i = 0; i < R.length; i++) {
+      const r = R[i], ry = r.pos.y - BLD_WALL_H;
+      for (let j = 0; j < F.length; j++) {
+        const f = F[j];
+        if (Math.abs(f.pos.x - r.pos.x) < 0.35 && Math.abs(f.pos.z - r.pos.z) < 0.35 && Math.abs(f.pos.y - ry) < 0.6) {
+          f._roof = r;
+          if (!r._comp) { r._comp = f._comp; f._comp.roofs.push(r); }
+        }
+      }
+    }
+    for (let pass = 0; pass < R.length; pass++) {
+      let changed = false;
+      for (let i = 0; i < R.length; i++) {
+        const r = R[i];
+        if (r._comp) continue;
+        let c = null;
+        for (let j = 0; j < W.length && !c; j++) {
+          const w = W[j];
+          if (!w._comp || Math.abs(w.pos.y - (r.pos.y - BLD_WALL_H)) > 0.6) continue;
+          const dx = w.pos.x - r.pos.x, dz = w.pos.z - r.pos.z;
+          if (Math.abs(dx * dx + dz * dz - 4) < 0.5) c = w._comp;
+        }
+        for (let j = 0; j < R.length && !c; j++) {
+          const q = R[j];
+          if (!q._comp || Math.abs(q.pos.y - r.pos.y) > 0.6) continue;
+          const dx = q.pos.x - r.pos.x, dz = q.pos.z - r.pos.z;
+          if (Math.abs(dx * dx + dz * dz - 16) < 2.5) c = q._comp;
+        }
+        if (c) { r._comp = c; c.roofs.push(r); changed = true; }
+      }
+      if (!changed) break;
+    }
+    // keep the progress of pieces that were already folded (rebuild while cut) and bring newcomers in line
+    for (let i = 0; i < comps.length; i++) {
+      const c = comps[i];
+      let k = 0, rv = 1;
+      for (let j = 0; j < c.walls.length; j++) if (c.walls[j]._cut > k) k = c.walls[j]._cut;
+      for (let j = 0; j < c.roofs.length; j++) {
+        const r = c.roofs[j];
+        if (r._cut > 0) rv = 0;
+        else if (r._ry > 0) { const v = 1 - Math.sqrt(r._ry / BLD_CUT_ROOF_LIFT); if (v < rv) rv = v; }
+      }
+      if (k > BLD_CUT_ROOF_K) rv = 0;                               // walls still folded: roofs stay hidden
+      c.k = k; c.rv = rv;
+      if (k > 0 || rv < 1) this._cutApply(c);
+    }
+    // pieces that left every building (orphans) stand at full height
+    for (let i = 0; i < W.length; i++) if (!W[i]._comp && W[i]._cut > 0) this._cutReset(W[i]);
+    for (let i = 0; i < R.length; i++) if (!R[i]._comp && (R[i]._cut > 0 || R[i]._ry > 0)) this._cutReset(R[i]);
+  }
+
+  _cutReset(p) {
+    p._cut = 0; p._cs = 1; p._ry = 0;
+    if (p.mesh) p.mesh.visible = true;
+    if (p._pop < 0) this._xform(p, 1, 1);
+  }
+
+  // V: inside a building → full view ⇄ cutaway for it; outside → opens the nearest own building within 15 m / closes it.
+  // Returns true when a building is cut afterwards.
+  toggleCutaway() {
+    if (!this._ready) return false;
+    if (this._compDirty) this._buildComps();
+    if (this.active) { BLD_notify('Im Baumodus zeigen Gebäude immer Dach und Wände', 'info'); return false; }
+    const pl = G.player;
+    if (!pl || !pl.pos || pl.dead) return false;
+    const held = this._cutHold && this._cutHold._comp ? this._cutHold : null;
+    this._cutHold = null;                                          // an explicit choice ends the camera hold
+    const in0 = this._cutIn && !this._cutIn._dead ? this._cutIn : null;
+    if (held && !(in0 && in0._comp) && !(this._cutOpen && this._cutOpen._comp === held._comp)) {
+      // just walked out and the building is still open for the camera: V closes it
+      BLD_notify('Schnittansicht aus – volle Ansicht', 'info');
+      if (G.audio) G.audio.play('ui', { volume: 0.4, pitch: 0.9 });
+      return false;
+    }
+    if (in0 && in0._comp) {
+      const c = in0._comp;
+      if (this._cutWant(c)) {
+        // opened by V (automatic mode off): closing it is enough; the automatic cut needs the full-view override
+        if (this._cutOpen && this._cutOpen._comp === c) {
+          this._cutOpen = null;
+          if (this.cutawayAuto) this._cutFull = in0;
+        } else this._cutFull = in0;
+        BLD_notify('Schnittansicht aus – volle Ansicht', 'info');
+        if (G.audio) G.audio.play('ui', { volume: 0.4, pitch: 0.9 });
+        return false;
+      }
+      this._cutFull = null;
+      if (!this.cutawayAuto) this._cutOpen = in0;
+      BLD_notify('Schnittansicht: Dach und Wände ausgeblendet', 'info');
+      if (G.audio) G.audio.play('ui', { volume: 0.4, pitch: 1.1 });
+      return true;
+    }
+    if (this._cutOpen) {
+      this._cutOpen = null;
+      BLD_notify('Schnittansicht aus – volle Ansicht', 'info');
+      if (G.audio) G.audio.play('ui', { volume: 0.4, pitch: 0.9 });
+      return false;
+    }
+    const src = pl.mount && pl.mount.pos ? pl.mount.pos : pl.pos;
+    let best = null, bd = BLD_CUT_NEAR;
+    for (let i = 0; i < this._comps.length; i++) {
+      const c = this._comps[i];
+      if (!c.walls.length && !c.roofs.length) continue;              // a bare deck has nothing to cut
+      const d = this._compDist(c, src.x, src.z);
+      if (d <= bd) { bd = d; best = c; }
+    }
+    if (!best) { BLD_notify('Kein eigenes Gebäude in der Nähe', 'info'); return false; }
+    this._cutOpen = best.found[0];
+    if (this._cutFull && this._cutFull._comp === best) this._cutFull = null;
+    BLD_notify('Schnittansicht: Dach und Wände ausgeblendet', 'info');
+    if (G.audio) G.audio.play('ui', { volume: 0.4, pitch: 1.1 });
+    return true;
+  }
+
+  // Read-only snapshot of the cutaway (one reused object): inside = the player counts as inside a building,
+  // active = some building is (being) cut, k = progress of the building the player is in / opened, pieces = its piece count.
+  cutawayState() {
+    const s = this._cutState, f = this._cutIn && this._cutIn._comp ? this._cutIn : (this._cutOpen && this._cutOpen._comp ? this._cutOpen : null);
+    s.inside = !!(this._cutIn && this._cutIn._comp);
+    let any = false;
+    for (let i = 0; i < this._comps.length; i++) if (this._comps[i].k > 0 || this._comps[i].rv < 1 || this._comps[i].target > 0) { any = true; break; }
+    s.active = any;
+    s.hold = !!(this._cutHold && this._cutHold._comp);
+    s.k = f ? f._comp.k : 0;
+    s.pieces = f ? f._comp.found.length + f._comp.walls.length + f._comp.roofs.length : 0;
+    return s;
   }
 
   _updateGhost(dt) {
@@ -2195,16 +2564,27 @@ class BuildingSystem {
       const p = pops[i];
       p._pop += dt / 0.24;
       if (p._pop >= 1 || !p.mesh) {
-        if (p.mesh) { p.mesh.scale.set(1, 1, 1); p.mesh.updateMatrix(); }
         p._pop = -1;
+        this._xform(p, 1, 1);
         pops.splice(i, 1);
         continue;
       }
       const t = p._pop, e = 1 - (1 - t) * (1 - t);
       const sc = 0.9 + 0.1 * e + 0.05 * Math.sin(t * Math.PI);
-      p.mesh.scale.set(sc, 0.94 + 0.06 * e + 0.04 * Math.sin(t * Math.PI), sc);
-      p.mesh.updateMatrix();
+      this._xform(p, sc, 0.94 + 0.06 * e + 0.04 * Math.sin(t * Math.PI));
     }
+  }
+
+  // Writes a piece's transform: placement pop (sx, sy) combined with its cutaway state (walls: vertical scale anchored
+  // on the deck; roofs: lift while settling back onto the walls).
+  _xform(p, sx, sy) {
+    const m = p.mesh;
+    if (!m) return;
+    if (p._def.kind === 'roof') {
+      m.position.y = p.pos.y + (p._ry > 0 ? p._ry : 0);
+      m.scale.set(sx, sy, sx);
+    } else m.scale.set(sx, sy * (p._cs !== undefined ? p._cs : 1), sx);
+    m.updateMatrix();
   }
 
   _updateAnims(dt) {
@@ -2445,68 +2825,91 @@ class BuildingSystem {
   // door frames, closed doors, palisades, deck slabs, roof slopes with their gable / back panels, and free-standing
   // solid pieces that are at least `minH` tall. (ox, oy, oz) = origin, (dx, dy, dz) = unit direction; `pad` keeps
   // that much clearance around every surface. Returns the distance (0 … maxT) or Infinity.
-  raycast(ox, oy, oz, dx, dy, dz, maxT, pad = 0, minH = 0) {
+  // view = true (camera only): what is SEEN counts – roofs of a building in cutaway view are ignored, its walls / door
+  // frames / door leaves only count up to their current visual height. The default (physics: arrows, line of sight)
+  // always tests the full pieces.
+  raycast(ox, oy, oz, dx, dy, dz, maxT, pad = 0, minH = 0, view = false) {
     const list = this.pieces;
     if (!list.length || !(maxT > 0)) return Infinity;
     if (!(pad > 0)) pad = 0;
     const mx = ox + dx * maxT * 0.5, mz = oz + dz * maxT * 0.5, half = maxT * 0.5 + pad + 0.6;
-    const k = BLD_ROOF_RISE / BLD_CELL, nrm = Math.sqrt(1 + k * k);
     let best = Infinity;
     for (let i = 0; i < list.length; i++) {
-      const p = list[i], def = p._def, reach = half + def.br, kind = def.kind;
-      let qx = p.pos.x - mx, qz = p.pos.z - mz;
+      const p = list[i], def = p._def, reach = half + def.br;
+      const qx = p.pos.x - mx, qz = p.pos.z - mz;
       if (qx > reach || qx < -reach || qz > reach || qz < -reach) continue;
-      if (kind === 'free' && (!def.solid || def.y1 < minH)) continue;
-      const s = p._s, c = p._c, lim = best < maxT ? best : maxT;
-      qx = ox - p.pos.x; qz = oz - p.pos.z;
-      const lx = qx * c - qz * s, lz = qx * s + qz * c, ly = oy - p.pos.y;
-      const ax = dx * c - dz * s, az = dx * s + dz * c;
-      let t = Infinity, u;
-      if (kind === 'foundation') {
-        t = BLD_rayBox(lx, ly, lz, ax, dy, az, 0, 0, BLD_HALF, BLD_HALF, -BLD_DECK_T, 0, pad, lim);
-      } else if (kind === 'roof') {
-        // the slope is the plane y = k · (2 − z) over the cell (+ 0.5 m eave overhang), about 0.16 m of thatch
-        const f0 = ly - k * (BLD_HALF - lz), f1 = dy + k * az, af = f0 < 0 ? -f0 : f0;
-        let w = (pad > 0.08 ? pad : 0.08) * nrm;
-        if (af <= w) w = 0.08 * nrm;                                // starts inside the padding: test the real thatch
-        if (af <= w) t = 0;
-        else if (f0 * f1 < 0) t = (af - w) / (f1 < 0 ? -f1 : f1);
-        if (t <= lim) {
-          const hx = lx + ax * t, hz = lz + az * t;
-          if (hx < -BLD_HALF - pad || hx > BLD_HALF + pad || hz < -BLD_HALF - pad || hz > BLD_HALF + 0.5 + pad) t = Infinity;
-        } else t = Infinity;
-        // gable triangles and the back panel, where they are shown (see _refreshRoofs)
-        for (let g = 0; g < 3; g++) {
-          const m = g === 0 ? p._gR : (g === 1 ? p._gL : p._gB);
-          if (!m || !m.visible) continue;
-          u = g === 2 ? BLD_rayBox(lx, ly, lz, ax, dy, az, 0, -1.94, BLD_HALF, 0.04, 0, BLD_ROOF_RISE, pad, lim)
-            : BLD_rayBox(lx, ly, lz, ax, dy, az, g === 0 ? 1.94 : -1.94, 0, 0.04, BLD_HALF, 0, BLD_ROOF_RISE, pad, lim);
-          if (u < t && (g === 2 || ly + dy * u <= k * (BLD_HALF - (lz + az * u)) + pad + 0.1)) t = u;
-        }
-      } else {
-        if (def.circle) t = BLD_rayBox(lx, ly, lz, ax, dy, az, 0, 0, def.circle * 0.85, def.circle * 0.85, def.y0, def.y1, pad, lim);
-        const boxes = def.boxes;
-        if (boxes) {
-          for (let j = 0; j < boxes.length; j++) {
-            const b = boxes[j];
-            u = BLD_rayBox(lx, ly, lz, ax, dy, az, b[0], b[1], b[2], b[3], def.y0, def.y1, pad, lim);
-            if (u < t) t = u;
-          }
-        }
-        if (def.door) {
-          // the lintel above the 2.2 m opening, and the leaf while it is closed
-          const b = def.door;
-          u = BLD_rayBox(lx, ly, lz, ax, dy, az, b[0], b[1], b[2], def.hz, 2.2, def.y1, pad, lim);
-          if (u < t) t = u;
-          if (p._doorT < 0.5) {
-            u = BLD_rayBox(lx, ly, lz, ax, dy, az, b[0], b[1], b[2], b[3], def.y0, 2.2, pad, lim);
-            if (u < t) t = u;
-          }
-        }
-      }
+      if (def.kind === 'free' && (!def.solid || def.y1 < minH)) continue;
+      const t = this._rayPiece(p, ox, oy, oz, dx, dy, dz, best < maxT ? best : maxT, pad, view);
       if (t < best) best = t;
     }
     return best <= maxT ? best : Infinity;
+  }
+
+  // One piece of raycast(): distance along the ray to its (padded) surfaces, or Infinity beyond lim.
+  // view: a hidden roof is skipped; the walls of a building that is (being) cut count at knee height with less clearance
+  // (they are folding down anyway – the lens must not be caught by a wall that is on its way down), walls that are
+  // rising again at their current height.
+  _rayPiece(p, ox, oy, oz, dx, dy, dz, lim, pad, view) {
+    const def = p._def, kind = def.kind;
+    let ys = 1;
+    if (view) {
+      if (kind === 'roof') { if (p._cut > 0) return Infinity; }
+      else if (kind === 'wall') {
+        if (p._comp && p._comp.target === 1) { ys = BLD_CUT_S; if (pad > BLD_CUT_KNEE_PAD) pad = BLD_CUT_KNEE_PAD; }
+        else if (p._cut > 0) ys = p._cs;
+      }
+    }
+    const k = BLD_ROOF_RISE / BLD_CELL;
+    const s = p._s, c = p._c;
+    const qx = ox - p.pos.x, qz = oz - p.pos.z;
+    const lx = qx * c - qz * s, lz = qx * s + qz * c, ly = oy - p.pos.y;
+    const ax = dx * c - dz * s, az = dx * s + dz * c;
+    let t = Infinity, u;
+    if (kind === 'foundation') {
+      t = BLD_rayBox(lx, ly, lz, ax, dy, az, 0, 0, BLD_HALF, BLD_HALF, -BLD_DECK_T, 0, pad, lim);
+    } else if (kind === 'roof') {
+      // the slope is the plane y = k · (2 − z) over the cell (+ 0.5 m eave overhang), about 0.16 m of thatch
+      const nrm = Math.sqrt(1 + k * k);
+      const f0 = ly - k * (BLD_HALF - lz), f1 = dy + k * az, af = f0 < 0 ? -f0 : f0;
+      let w = (pad > 0.08 ? pad : 0.08) * nrm;
+      if (af <= w) w = 0.08 * nrm;                                  // starts inside the padding: test the real thatch
+      if (af <= w) t = 0;
+      else if (f0 * f1 < 0) t = (af - w) / (f1 < 0 ? -f1 : f1);
+      if (t <= lim) {
+        const hx = lx + ax * t, hz = lz + az * t;
+        if (hx < -BLD_HALF - pad || hx > BLD_HALF + pad || hz < -BLD_HALF - pad || hz > BLD_HALF + 0.5 + pad) t = Infinity;
+      } else t = Infinity;
+      // gable triangles and the back panel, where they are shown (see _refreshRoofs)
+      for (let g = 0; g < 3; g++) {
+        const m = g === 0 ? p._gR : (g === 1 ? p._gL : p._gB);
+        if (!m || !m.visible) continue;
+        u = g === 2 ? BLD_rayBox(lx, ly, lz, ax, dy, az, 0, -1.94, BLD_HALF, 0.04, 0, BLD_ROOF_RISE, pad, lim)
+          : BLD_rayBox(lx, ly, lz, ax, dy, az, g === 0 ? 1.94 : -1.94, 0, 0.04, BLD_HALF, 0, BLD_ROOF_RISE, pad, lim);
+        if (u < t && (g === 2 || ly + dy * u <= k * (BLD_HALF - (lz + az * u)) + pad + 0.1)) t = u;
+      }
+    } else {
+      const y0 = def.y0 * ys, y1 = def.y1 * ys, yd = 2.2 * ys;
+      if (def.circle) t = BLD_rayBox(lx, ly, lz, ax, dy, az, 0, 0, def.circle * 0.85, def.circle * 0.85, y0, y1, pad, lim);
+      const boxes = def.boxes;
+      if (boxes) {
+        for (let j = 0; j < boxes.length; j++) {
+          const b = boxes[j];
+          u = BLD_rayBox(lx, ly, lz, ax, dy, az, b[0], b[1], b[2], b[3], y0, y1, pad, lim);
+          if (u < t) t = u;
+        }
+      }
+      if (def.door) {
+        // the lintel above the 2.2 m opening, and the leaf while it is closed
+        const b = def.door;
+        u = BLD_rayBox(lx, ly, lz, ax, dy, az, b[0], b[1], b[2], def.hz, yd, y1, pad, lim);
+        if (u < t) t = u;
+        if (p._doorT < 0.5) {
+          u = BLD_rayBox(lx, ly, lz, ax, dy, az, b[0], b[1], b[2], b[3], y0, yd, pad, lim);
+          if (u < t) t = u;
+        }
+      }
+    }
+    return t <= lim ? t : Infinity;
   }
 
   // Stations within r of pos. Returns one reused Set (read it immediately).
