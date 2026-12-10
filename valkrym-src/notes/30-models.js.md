@@ -128,3 +128,50 @@ Assumptions:
   `opts.shields[0]` also paints the top strake. Default sail red / cream.
 - Pier: origin = centre of the land end, deck top at y = 0 (place the group at the wanted deck height, e.g. sea level
   + 1.2); posts reach 4.7 m below the deck.
+
+## v4 – Rune altar, elemental looks, frost tint, summon fx (CONTRACT §21.7)
+
+New API (all pure, no scene / G access, no THREE lights, no per-frame allocations in any `update`):
+
+- `Models.createRuneAltar({ variant: 'village' | 'piece' })` → prop handle `{ group, solids, blockers, anchors, update,
+  variant, runeMaterials }`; `Models.createVillageProp('altar')` = the village variant.
+  - Village: ≈ 4.6 m octagonal 3-step platform, 3.6 m rune monolith, offering table, ember bowl, four rune posts with
+    crystal caps. `solids [{x:0, z:0, r:2.0}]`; one invisible `shadowProxy` casts the shadow (do not hide it).
+  - Piece (building): the same geometry under a non-uniform scale (x/z 0.59, y 0.667 → ≈ 2.6 m wide, 2.4 m high),
+    `solids [{x:0, z:0, r:1.15}]` (matches BLD_DEFS.rune_altar.circle), NO shadow proxy — its own meshes cast.
+  - `blockers` (tag 'altar'): monolith + offering slab. Anchors: `fx` (ritual centre, top of the platform), `top`
+    (monolith tip), `front` (+Z, where the player stands), `bowl` (ember bowl). `front`/`bowl` are extras.
+  - `update(dt, t, { flare 0..1, near })`: rune glow pulse 0.8 ± 0.2, `flare` lerps the glow to 2.5 and grows the flames
+    (pass the ritual progress / a short 1→0 decay). `runeMaterials` = the per-instance glow materials (blue runes,
+    orange runes, crystal caps) — glow is per altar, geometry is shared via MDL_GEO.
+  - Contains additive sprites (`isSprite`, `userData.mdlFx`, raycast disabled) and one flame mesh. Ghosts: hide sprites,
+    give meshes the ghost material (70-building's `_makeAltarGhost` already does exactly this).
+- `Models.elementalLook(model, 'fire' | 'frost' | 'thunder' | 'shadow' | null)` → `{ elem, update(dt, t, {speed, running,
+  ridden}), dispose() }`. Works on models from `Models.createCreature` (needs `userData.mdlSpecies` and the cached
+  'cr:' geometries). Fire→horse (charred body with ember veins, mane / tail / hoof flames), frost→bear (white-blue fur,
+  ice spikes, runes, breath), thunder→mammoth (storm-grey fur, glowing tusks, lightning brands, crackling bolts),
+  shadow→wolf (dusky violet fur, smoke + wisps, glowing eyes). Other pairings get a generic glow dressing.
+  Same element twice → the same handle; another element replaces it; `null` / unknown restores the plain look and
+  returns a no-op handle. Materials are cached per element + part (MDL_ELEM_ARRS); only a few per-instance sprite
+  materials, released by `dispose()`. `ridden` damps the mane flames / wisps around the rider.
+  The fire look uses an emissiveMap → one shader compile the first time it appears (at the ritual).
+- `Models.tintCreature(model, 'frost' | null)`: every mesh material → cached tinted clone (WeakMap; colour lerped 45 %
+  to 0x9fd8ff, emissive 50 % to 0x1c4e70); MeshBasic / Sprite materials and fx / shadowProxy meshes untouched; `null`
+  restores (`userData.mdlPreTint`). Applying an elemental look clears a frost tint first; disposing a look drops a tint
+  that was set over it.
+- `Models.createSummonFx()` → `{ group, active, play(x, y, z, size, colorHex, variant), update(dt) → bool }`. Add `group`
+  to the scene ONCE, it lives in world space. Variants: 'summon' 1.6 s (rune circle + light column + sparks), 'ritual'
+  3.0 s (taller column, slower, more runes), 'dismiss' 1.1 s (everything collapses inwards). `size` = circle radius
+  (default 1.5, clamped ≤ 12). The circle sits 0.12 m above y, depth-tested with polygonOffset (no clipping on
+  gentle slopes). `update` returns false and hides the group once finished; calling it only while `active` is fine.
+  Warm-up: a new fx renders once invisibly small (shader compile up front) and hides itself on that first frame.
+- `MDL_RIDE.wolf` rider pose (lower seat, knees forward) so the Schatten-Fenrir can be ridden.
+
+Internals: `MDL_Builder.disc(r, seg, x, y, z, t0)` (flat cap facing +Y, planar UVs); `MDL_mesh` stores
+`geometry.userData.mdlKey` / `mdlMats`; creature groups store `userData.mdlSpecies` / `mdlAbs`; fx textures are
+canvas-painted once and cached (MDL_FXT).
+
+Deviations: extra anchors `front` / `bowl`, extra fields `variant` / `runeMaterials`, `dispose()` on the look handle,
+the piece is a scaled copy without shadow proxy, the look returns a frozen no-op handle instead of null.
+
+v4 fix round: `MDL_RIDE.wolf = [0.46, -1.3, 2.0, -0.36]` — knees drawn up; with the old pose the rider's feet hung down to the shadow wolf's paws.

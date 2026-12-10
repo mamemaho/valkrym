@@ -94,3 +94,64 @@ Assumptions: the palisade is (close to) a circle of `village.radius`; `gates[i]`
 follows the model convention (forward = (sin yaw, cos yaw)); treasures are plain objects with `pos.x/z` and `opened`.
 "Within range" for chests = the visible map radius (same rule as runestones) — they stand next to runestones, which are
 shown at that range anyway.
+
+## v4 – fog of war + world map (CONTRACT §21.4)
+
+All names as in the contract: `MAP_FOG_N = 256`, `MAP_FOG_R = 60`, field `fog` (Uint8Array 8192), `revealAt`, `isRevealed`,
+`exploredShare`, `serialize`, `deserialize`, `drawWorldMap`, `worldMapPois`, `worldMapHit`. New top-level names are `MAP_*` only.
+
+**Fog**
+- Bit layout: cell (i, j) with i = ⌊(x + 550) / 4.297⌋, j = ⌊(z + 550) / 4.297⌋; bit index `j·256 + i`, byte `idx >> 3`, bit `idx & 7` (LSB first).
+  `revealAt` reveals every cell whose centre is within r of the point (the cell under the point always), returns the number of new cells,
+  writes the alpha byte of the cell into the 256² fog ImageData if it exists (no allocation). `isRevealed` = false outside the chart / NaN.
+- `update(dt)` reveals a 60 m disc around `G.player.pos` every 0.25 s, only while `G.state.started` (the title screen reveals nothing);
+  `'playerTeleported'` makes the next frame reveal at once. Runs while a modal is open; the corner minimap itself skips its redraw while
+  `G.state.menuOpen` (no fog on the corner minimap).
+- Land mask: taken from the base chart's terrain node grid (no extra terrain sampling; `MAP_buildBase(world, N, aux)` now fills
+  `aux = { H, B, BN }`). A cell is land if any of the 4 nodes around its centre is above the shore line.
+  `exploredShare()` = revealed land cells / land cells, computed from the bitsets on every call (popcount table, ≈ 8 k ops) — so it is
+  correct even if somebody writes `fog` directly.
+- `serialize()` → `{ v: 1, n: 256, fog: base64 }` (10 924 chars). `deserialize(d)`: clears, decodes only `n === 256` + 8192 bytes (bad base64,
+  other `n`, missing section → empty), then reveals 60 m around the player, `G.world.spawnPoint` and `G.world.village`.
+- Extensions: `revealAll()` (→ 1, for `G.debug.revealAll()`), `clearFog()`.
+
+**World map** (`drawWorldMap(canvas)`)
+- Backing store = CSS size × DPR (DPR ≤ 3, both edges ≤ 2048), only written when it changes. A canvas without layout (`clientWidth 0`) is
+  drawn at its current backing size and POI `cx/cy` are then backing px.
+- Three cached layers, rebuilt only on size change (and the sheet when the base chart changes): (1) torn parchment sheet (seamless
+  384² procedural tile, stains, mead rings, folds, burnt edge, drop shadow) with the chart printed on it (`this.base` recoloured once for
+  parchment — sea → ink-wash blue-green, land a little sepia; read back once through a `willReadFrequently` canvas — plus the paper grain
+  multiplied over it); (2) fog: `rgba(34,26,16,0.88)` with paper mottling, masked by the 256² fog image blurred 1.3 px (`ctx.filter`, if
+  available) and upscaled smoothly — recomposited only when the fog bytes changed (FNV hash per draw); (3) frame: double ink border with a
+  rune band (futhark glyphs of valkrym / nordmeer / fjordland / sagaheim / kattegat), corner knots, a graticule tick every 100 m, compass rose
+  (N in red, letters N / O / S / W) in the north-eastern sea, scale bar „0 … 100 m“ in the south-western sea, sea name „Nordmeer“.
+  Wide canvases get a title „VALKRYM · Insel im Nordmeer“ and a longship vignette in the left margin and a rune seal (valknut) in the right one;
+  tall canvases get title above and the ship below the chart.
+- Per draw: region labels „Kattegat-Bucht“ (sea style, in the bay south of the moored ships), „Strand der Ankunft“ (beside `spawnPoint`),
+  „Nordtundra“ (centroid of the tundra north of the centre) — their alpha is 0.3 + 0.7 × the explored share around them (they come out of
+  the fog as you explore). Then the POIs. Cost after the first call: ≈ 0.1 ms (cached) / a few ms when the fog changed; first call ≈ 12 ms.
+- POIs (draw order bottom → top): runestones (read or revealed only), own `rune_altar` pieces, beds / home bed, boats (not the one the player
+  sits in), tamed creatures (companions green, elementals `ELEMENTALS[species].css` with a ring), village badge (always) + village altar,
+  rumour skull (always), player. The village altar lies inside the badge at normal sizes: it is drawn on the badge's rim along its true
+  bearing, and its POI `cx/cy` is where it is drawn.
+- `worldMapPois()` returns the array built by the last draw (a new array per draw; `[]` before the first). Entries
+  `{ kind, id, x, z, label, travel, cx, cy }`; ids: `'player'`, `'village'`, `'altar:village'`, `'altar:<piece uid>'`, `'bed:<i>'` (kind `bed` or
+  `home`), `'boat:<boat id>'`, `'creature:<id>'`, `'runestone:<id>'`, `'rumor'`. Labels: „Du“, „Kattegat-Außenposten“, „Runen-Opferaltar“, „Bett“,
+  „Zuhause (Bett)“, „Karve“, `displayName()` of the creature, „Runenstein“, „Gerücht: Alpha-<def.name>“. Travel: village → copy of
+  `village.travel` (fallback village centre), beds → `{ x, z, yaw: 0 }`; everything else `null`.
+- `worldMapHit(canvas, cssX, cssY)`: nearest POI within 14 CSS px; a travel POI within range wins over a nearer non-travel one; else null.
+- Init: the parchment tile and the recoloured chart are prepared in `init()` (loading screen; total minimap init still ≈ 175 ms).
+
+**Needs from others**: UI should give `#worldmap-canvas` an explicit CSS width/height (the backing store follows it) and redraw after
+resizes; `G.debug.revealAll()` (loop) can call `G.minimap.revealAll()`; the loop calls `deserialize(data.minimap)` also when the section is
+missing (it does: `deserialize(undefined)` → empty fog + surroundings).
+
+v4 fix round: boats on the world map use `MAP_shipGlyph` (the legend's brown karve with a cream sail, upright) instead of the blue
+minimap hull. Small POIs (runestones, altars, beds/home, boats, companions/elementals) that would sit under the player arrow
+(< `MAP_WM_NUDGE` 18 px × g) move out to a ring around it along their true bearing and fan out so they never stack; their `cx/cy`
+is the drawn position (as for the village altar on the badge rim), `x/z` stay the world position.
+
+v4 final fix round: „Strand der Ankunft“ is anchored at spawn + 36 m (was + 20 m: the first letter sat under the player arrow on a fresh
+saga). POIs may carry `hr` (CSS px, their drawn radius): the village badge `(MAP_VIL_R·1.55·g + 1.5)/ratio`, the rumour skull
+`9.5·1.3·g/ratio`; `worldMapHit` uses `max(MAP_WM_HIT, hr)` per POI, so the whole badge rim reacts on large windows. The first draw at a new
+size (≈ 40 ms at DPR 2 / 1920×1080, rebuilding the under/over layers) is left as a one-off hitch: steady-state redraws are 4–6 ms.

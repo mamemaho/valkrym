@@ -37,16 +37,26 @@ const LOOP_INIT_LABEL = {
 const LOOP_FRAME_ORDER = ['player', 'craft', 'creatures', 'boats', 'combat', 'building', 'world', 'audio', 'ui', 'minimap'];
 
 // save sections; 'inv' is the player inventory G.inv, everything else is G[key]
-const LOOP_SAVE_KEYS = ['player', 'inv', 'craft', 'world', 'creatures', 'building', 'boats', 'audio'];
+// v4 (§21.13): 'minimap' (fog of war) at the end
+const LOOP_SAVE_KEYS = ['player', 'inv', 'craft', 'world', 'creatures', 'building', 'boats', 'audio', 'minimap'];
 // Restore order: settings and world first, then the character sheet and bag, then everything the player stands on or
 // sits in (floors, hulls), then the player himself and finally the animals (the wild repopulates around his new position).
 // v2 wallet: `craft` MUST stay in front of every Inventory holder (inv, building = chests, creatures = packs).
 // craft.deserialize() sets the purse to the saved amount; a currency stack that an inventory still carries (a save
 // written without a wallet) is paid in on top by Inventory.deserialize (§19.2). The other way round the purse would be
 // overwritten after the sweep and that money would be lost.
-const LOOP_LOAD_ORDER = ['audio', 'world', 'craft', 'inv', 'building', 'boats', 'player', 'creatures'];
+// v4: the fog of war ('minimap') comes last: its deserialize reveals a disc around the RESTORED player position.
+const LOOP_LOAD_ORDER = ['audio', 'world', 'craft', 'inv', 'building', 'boats', 'player', 'creatures', 'minimap'];
 
 const LOOP_SILENT = { silent: true };
+
+// v4 (§21.2): save slots. Fallbacks only matter for a build whose core has no SaveFormat (yet).
+const LOOP_SLOT_KEYS = ['valkrym_slot_1', 'valkrym_slot_2', 'valkrym_slot_3'];
+const LOOP_SETTINGS_KEY = 'valkrym_settings_v1';
+// v4 fix round: the autosave as it was right before a load / import / new saga replaced it (one level of undo;
+// offered in the pause slots view as „Stand vor dem letzten Laden“). Never inside a save, never exported.
+const LOOP_PREV_KEY = 'valkrym_save_prev';
+const LOOP_SENS_MIN = 0.3, LOOP_SENS_MAX = 2.5;
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // small helpers
@@ -105,6 +115,67 @@ function LOOP_storage() {
 }
 
 function LOOP_system(key) { return key === 'inv' ? G.inv : G[key]; }
+
+// ── v4 – save slots / files / settings (contract §21.2) ──────────────────────────────────────
+function LOOP_hasFormat() { return typeof SaveFormat !== 'undefined' && SaveFormat && typeof SaveFormat === 'object'; }
+
+// A slot index (number or numeric string, e.g. a data-slot attribute) in min..3, or -1.
+function LOOP_slotIndex(i, min) {
+  if (i === undefined || i === null || i === '') return -1;
+  const n = +i;
+  const max = LOOP_hasFormat() && SaveFormat.SLOTS > 0 ? SaveFormat.SLOTS : LOOP_SLOT_KEYS.length;
+  return n === Math.floor(n) && n >= min && n <= max ? n : -1;
+}
+
+// Storage key of slot i (0 = the autosave SAVE_KEY, 1..3 = manual slots), or null.
+function LOOP_slotKey(i) {
+  if (LOOP_hasFormat() && typeof SaveFormat.slotKey === 'function') {
+    try { return SaveFormat.slotKey(i) || null; } catch (err) { return null; }
+  }
+  if (i === 0) return SAVE_KEY;
+  return i >= 1 && i <= LOOP_SLOT_KEYS.length ? LOOP_SLOT_KEYS[i - 1] : null;
+}
+
+function LOOP_settingsKey() {
+  return LOOP_hasFormat() && typeof SaveFormat.SETTINGS_KEY === 'string' ? SaveFormat.SETTINGS_KEY : LOOP_SETTINGS_KEY;
+}
+
+function LOOP_getItem(key) {
+  if (!key) return null;
+  try { const ls = LOOP_storage(); return ls ? ls.getItem(key) : null; }
+  catch (err) { return null; }
+}
+
+// true when the browser storage took the value
+function LOOP_setItem(key, value) {
+  if (!key) return false;
+  try { const ls = LOOP_storage(); if (!ls) return false; ls.setItem(key, value); return true; }
+  catch (err) { return false; }
+}
+
+// The lenient storage check (pre-v4 _read): a plain object carrying at least one of the big sections.
+function LOOP_parseStored(raw) {
+  if (typeof raw !== 'string' || raw.length < 2) return null;
+  let data = null;
+  try { data = JSON.parse(raw); }
+  catch (err) { return null; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  if (data.player === undefined && data.inv === undefined && data.craft === undefined && data.world === undefined) return null;
+  return data;
+}
+
+// Strict check of a stored save (SaveFormat.validate, as for a file import) → '' when fine, else the German reason.
+// Without SaveFormat (older core) everything the lenient check accepted passes.
+function LOOP_strictReason(data) {
+  if (!data) return 'Die Datei enthält keinen VALKRYM-Spielstand.';
+  if (!LOOP_hasFormat() || typeof SaveFormat.validate !== 'function') return '';
+  let r = null;
+  try { r = SaveFormat.validate(data); } catch (err) { r = null; }
+  return r && r.ok ? '' : String((r && r.reason) || 'Der Spielstand ist beschädigt.');
+}
+
+// Display name of a slot in notifications: 'Slot 2'
+function LOOP_slotName(i) { return 'Slot ' + i; }
 
 // ── v2 – Kattegat-Außenposten (contract §19) ─────────────────────────────────────────────────
 // Everything here tolerates a build in which the village / the wallet does not exist (yet): no village → null.
@@ -290,6 +361,9 @@ class SaveSystem {
     this._warned = false;
     this._unloadTimer = 0;                // pending "the player stayed after the leave-page dialog" check
     this._bound = false;
+    this._failed = 0;                     // sections whose deserialize threw during the last _apply()
+    // v4 (§21.2): per-machine settings (never inside a save); filled from storage by applySettings()
+    this.settings = { v: 1, sens: 1, volume: 0.8, muted: false };
   }
 
   // Page plumbing (called by GameLoop.init): save when the page goes away, ask before an accidental Ctrl+W.
@@ -322,27 +396,28 @@ class SaveSystem {
     });
   }
 
-  _readRaw() {
+  // Raw JSON of slot i (0 = autosave, default). Slot 0 falls back to the in-memory copy `_mem` (session fallback when
+  // the browser storage is unavailable); after a refused write `_mem` is the newer one and wins.
+  _readRaw(slot) {
+    const i = slot === undefined ? 0 : slot;
+    const key = LOOP_slotKey(i);
+    if (!key) return null;
     let raw = null;
-    try { const ls = LOOP_storage(); if (ls) raw = ls.getItem(SAVE_KEY); }
-    catch (err) { raw = null; }
-    if (typeof raw !== 'string' || raw.length < 2) raw = this._mem;
+    if (i === 0 && !this.persistent && typeof this._mem === 'string' && this._mem.length >= 2) return this._mem;
+    raw = LOOP_getItem(key);
+    if (i === 0 && (typeof raw !== 'string' || raw.length < 2)) raw = this._mem;
     return typeof raw === 'string' && raw.length >= 2 ? raw : null;
   }
 
-  _read() {
-    const raw = this._readRaw();
+  // Parsed save of slot i with the lenient check (a plain object carrying at least one of the big sections — otherwise
+  // it is something else stored under our key), or null.
+  _read(slot) {
+    const raw = this._readRaw(slot);
     if (!raw) return null;
-    let data = null;
-    try { data = JSON.parse(raw); }
-    catch (err) { this.lastError = err; return null; }
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-    // a save has to carry at least one of the big sections, otherwise it is something else stored under our key
-    if (data.player === undefined && data.inv === undefined && data.craft === undefined && data.world === undefined) return null;
-    return data;
+    return LOOP_parseStored(raw);
   }
 
-  hasSave() { return this._read() !== null; }
+  hasSave() { return this._read(0) !== null; }
 
   // Short summary of the stored saga (for menus): { t, play, level, day } or null.
   info() {
@@ -356,12 +431,106 @@ class SaveSystem {
     };
   }
 
-  // Sound settings live in the save; apply them at boot so the title screen already respects "mute".
+  // Boot (GameLoop.init): sound settings of the autosave first (legacy: they used to live in the save only), then the
+  // per-machine settings record overrides the sound and sets the mouse sensitivity. The title screen therefore
+  // already respects "mute". Returns true when anything was applied.
   applySettings() {
-    const d = this._read(), a = G.audio;
-    if (!d || !a || typeof a.deserialize !== 'function') return false;
-    try { a.deserialize(d.audio); return true; }
-    catch (err) { console.error('[Save] could not apply the sound settings:', err); return false; }
+    const a = G.audio;
+    let any = false;
+    const d = this._read(0);
+    if (d && a && typeof a.deserialize === 'function') {
+      try { a.deserialize(d.audio); any = true; }
+      catch (err) { console.error('[Save] could not apply the sound settings:', err); }
+    }
+    const rec = this._readSettings();
+    const s = this.settings;
+    if (rec) {
+      if (LOOP_fin(rec.sens)) s.sens = clamp(rec.sens, LOOP_SENS_MIN, LOOP_SENS_MAX);
+      if (LOOP_fin(rec.volume)) s.volume = clamp(rec.volume, 0, 1);
+      if (typeof rec.muted === 'boolean') s.muted = rec.muted;
+      if (a && typeof a.deserialize === 'function') {
+        const snd = {};
+        if (LOOP_fin(rec.volume)) snd.volume = s.volume;
+        if (typeof rec.muted === 'boolean') snd.muted = s.muted;
+        try { a.deserialize(snd); any = true; }
+        catch (err) { console.error('[Save] could not apply the sound settings:', err); }
+      }
+    } else if (a) {
+      // no record yet: mirror what the sound engine uses now (autosave values or its defaults)
+      if (LOOP_fin(a.volume)) s.volume = clamp(a.volume, 0, 1);
+      if (typeof a.muted === 'boolean') s.muted = a.muted;
+    }
+    if (G.input) { G.input.sensitivity = clamp(LOOP_num(s.sens, 1) || 1, LOOP_SENS_MIN, LOOP_SENS_MAX); any = true; }
+    return any;
+  }
+
+  // Volume / mute of the stored settings record (if any) over whatever a save's audio section just set.
+  _reapplySound() {
+    const a = G.audio, rec = this._readSettings();
+    if (!rec || !a || typeof a.deserialize !== 'function') return;
+    const snd = {};
+    let any = false;
+    if (LOOP_fin(rec.volume)) { snd.volume = clamp(rec.volume, 0, 1); any = true; }
+    if (typeof rec.muted === 'boolean') { snd.muted = rec.muted; any = true; }
+    if (!any) return;
+    try { a.deserialize(snd); }
+    catch (err) { console.error('[Save] could not apply the sound settings:', err); }
+  }
+
+  // The stored settings record (plain object) or null.
+  _readSettings() {
+    const raw = LOOP_getItem(LOOP_settingsKey());
+    if (typeof raw !== 'string' || raw.length < 2) return null;
+    let rec = null;
+    try { rec = JSON.parse(raw); } catch (err) { return null; }
+    return rec && typeof rec === 'object' && !Array.isArray(rec) ? rec : null;
+  }
+
+  // Writes the per-machine settings record { v:1, sens, volume, muted } (from G.input / G.audio). Returns true when
+  // the browser storage took it (the values are kept in this.settings either way).
+  storeSettings() {
+    const s = this.settings, a = G.audio, inp = G.input;
+    if (inp) s.sens = clamp(LOOP_num(inp.sensitivity, 1) || 1, LOOP_SENS_MIN, LOOP_SENS_MAX);
+    if (a) {
+      if (LOOP_fin(a.volume)) s.volume = clamp(a.volume, 0, 1);
+      s.muted = !!a.muted;
+    }
+    s.v = 1;
+    let json = '';
+    try { json = JSON.stringify({ v: 1, sens: s.sens, volume: s.volume, muted: s.muted }); }
+    catch (err) { return false; }
+    return LOOP_setItem(LOOP_settingsKey(), json);
+  }
+
+  // The save object { v:1, t, play, [LOOP_SAVE_KEYS]: serialize() } of the running game, or null when a system's
+  // serialize() threw (logged).
+  _collect() {
+    let key = '';
+    try {
+      const data = { v: 1, t: Date.now(), play: Math.round(this.playTime) };
+      for (let i = 0; i < LOOP_SAVE_KEYS.length; i++) {
+        key = LOOP_SAVE_KEYS[i];
+        const sys = LOOP_system(key);
+        data[key] = sys && typeof sys.serialize === 'function' ? sys.serialize() : null;
+      }
+      return data;
+    } catch (err) {
+      this.lastError = err;
+      console.error('[Save] could not collect the game state (' + key + '):', err);
+      return null;
+    }
+  }
+
+  // _collect() as JSON, or null (logged).
+  _collectJSON() {
+    const data = this._collect();
+    if (!data) return null;
+    try { return JSON.stringify(data); }
+    catch (err) {
+      this.lastError = err;
+      console.error('[Save] could not collect the game state (JSON):', err);
+      return null;
+    }
   }
 
   // Collects every system's state and writes it. opts.silent suppresses the "Spiel gespeichert" line.
@@ -370,19 +539,8 @@ class SaveSystem {
     const st = G.state;
     // Nothing to save before the saga runs — and a fresh title-screen state must never overwrite an existing save.
     if (!st.ready || !st.started || this.loading) return false;
-    let json = null, key = '';
-    try {
-      const data = { v: 1, t: Date.now(), play: Math.round(this.playTime) };
-      for (let i = 0; i < LOOP_SAVE_KEYS.length; i++) {
-        key = LOOP_SAVE_KEYS[i];
-        const sys = LOOP_system(key);
-        data[key] = sys && typeof sys.serialize === 'function' ? sys.serialize() : null;
-      }
-      key = 'JSON';
-      json = JSON.stringify(data);
-    } catch (err) {
-      this.lastError = err;
-      console.error('[Save] could not collect the game state (' + key + '):', err);
+    const json = this._collectJSON();
+    if (json === null) {
       if (!silent) LOOP_notify('Speichern fehlgeschlagen', 'warn');
       return false;
     }
@@ -394,6 +552,11 @@ class SaveSystem {
       if (ls) { ls.setItem(SAVE_KEY, json); ok = true; }
     } catch (err) {
       this.lastError = err;                       // quota exceeded / storage disabled / private mode
+    }
+    // the undo copy must never cost the autosave its place: drop it and try once more
+    if (!ok && LOOP_getItem(LOOP_PREV_KEY) !== null) {
+      try { const ls = LOOP_storage(); if (ls) { ls.removeItem(LOOP_PREV_KEY); ls.setItem(SAVE_KEY, json); ok = true; } }
+      catch (err) { this.lastError = err; }
     }
     if (ok) {
       this.persistent = true;
@@ -409,16 +572,20 @@ class SaveSystem {
     return ok;
   }
 
-  // Applies the stored saga to every system, then emits 'loaded'. Returns false if there is nothing (valid) to load.
-  load(opts) {
-    const silent = !!(opts && opts.silent);
-    if (!G.state.ready || this.loading) return false;
-    const data = this._read();
-    if (!data) return false;
+  // Applies a save object to every system (LOOP_LOAD_ORDER; 'audio' left out with opts.skipAudio), then emits
+  // 'loaded'. An open modal panel (inventory, chest, map …) is closed FIRST: it may hold references to things the
+  // load replaces. Returns true (a section whose deserialize throws is logged and skipped; this._failed counts them).
+  _apply(data, opts) {
+    const silent = !!(opts && opts.silent), skipAudio = !!(opts && opts.skipAudio);
+    const ui = G.ui;
+    if (ui && ui.modal && typeof ui.closeMenus === 'function') {
+      try { ui.closeMenus(); } catch (err) { console.error('[Save] closing the menus failed:', err); }
+    }
     this.loading = true;
     let failed = 0;
     for (let i = 0; i < LOOP_LOAD_ORDER.length; i++) {
       const key = LOOP_LOAD_ORDER[i];
+      if (skipAudio && key === 'audio') continue;
       const sys = LOOP_system(key);
       if (!sys || typeof sys.deserialize !== 'function') continue;
       try { sys.deserialize(data[key]); }
@@ -429,6 +596,10 @@ class SaveSystem {
       }
     }
     this.loading = false;
+    this._failed = failed;
+    // v4 (integration): the per-machine settings record stays authoritative for the sound — a mute / volume chosen on
+    // the title screen (stored at once) must survive „Saga fortsetzen“, which restores the autosave's audio section.
+    if (!skipAudio) this._reapplySound();
     // `v` stays 1 (§19.10): a pre-village save is recognised by its craft section, which has no purse yet
     this.preV2 = !(data.craft && typeof data.craft === 'object' && data.craft.silver !== undefined);
     this.playTime = Math.max(0, LOOP_num(data.play, 0));
@@ -437,6 +608,193 @@ class SaveSystem {
     G.events.emit('loaded', data);
     if (!silent) LOOP_notify(failed ? 'Spielstand geladen (teilweise beschädigt)' : 'Spielstand geladen', failed ? 'warn' : 'info');
     return true;
+  }
+
+  // Applies a stored saga (opts.slot 0..3, default 0 = autosave), then emits 'loaded'. Slot 0 restores the sound
+  // settings of the save as before; slots 1..3 keep the current ones. Returns false if there is nothing (valid) to load.
+  load(opts) {
+    const silent = !!(opts && opts.silent);
+    if (!G.state.ready || this.loading) return false;
+    const slot = opts && opts.slot !== undefined && opts.slot !== null ? LOOP_slotIndex(opts.slot, 0) : 0;
+    if (slot < 0) return false;
+    const data = this._read(slot);
+    if (!data) return false;
+    // a manual slot must pass the strict check (a damaged one must not become the autosave as a blank saga)
+    if (slot > 0) {
+      const why = LOOP_strictReason(data);
+      if (why) { if (!silent || G.state.started) LOOP_notify(LOOP_slotName(slot) + ' ist beschädigt: ' + why, 'warn'); return false; }
+    }
+    if (G.state.started) this.backupAuto();            // the running game (newer than the autosave) can be restored
+    return this._apply(data, { silent, skipAudio: slot > 0 });
+  }
+
+  // ── v4 fix round: one level of undo for everything that replaces the autosave ───────────────────
+  // Copies the current saga to LOOP_PREV_KEY: the running game (it may be newer than the stored autosave) or, on the
+  // title screen, the stored autosave. Returns true when the copy was stored. Never throws, never notifies.
+  backupAuto() {
+    let raw = null;
+    if (G.state.ready && G.state.started && !this.loading) raw = this._collectJSON();
+    else raw = this._readRaw(0);
+    if (typeof raw !== 'string' || !LOOP_parseStored(raw)) return false;
+    return LOOP_setItem(LOOP_PREV_KEY, raw);
+  }
+
+  // Summary of the undo copy (as slotInfo) or null.
+  prevInfo() {
+    const d = LOOP_parseStored(LOOP_getItem(LOOP_PREV_KEY));
+    if (!d) return null;
+    let sum = null;
+    if (LOOP_hasFormat() && typeof SaveFormat.summary === 'function') {
+      try { sum = SaveFormat.summary(d); } catch (err) { sum = null; }
+    }
+    if (!sum) return null;
+    const why = LOOP_strictReason(d);
+    if (why) sum.bad = why;
+    return sum;
+  }
+
+  // Swaps the running game with the undo copy (only while the saga runs): the copy is applied and becomes the
+  // autosave, the state it replaced becomes the new undo copy. Returns true on success.
+  restorePrev() {
+    const st = G.state;
+    if (!st.ready || !st.started || this.loading) return false;
+    const data = LOOP_parseStored(LOOP_getItem(LOOP_PREV_KEY));
+    if (!data) { LOOP_notify('Kein früherer Stand vorhanden', 'warn'); return false; }
+    const why = LOOP_strictReason(data);
+    if (why) { LOOP_notify('Der frühere Stand ist beschädigt: ' + why, 'warn'); return false; }
+    const cur = this._collectJSON();
+    this._apply(data, { silent: true, skipAudio: true });
+    this.save(LOOP_SILENT);
+    if (cur) LOOP_setItem(LOOP_PREV_KEY, cur);
+    if (this._failed) LOOP_notify('Früherer Stand wiederhergestellt (teilweise beschädigt)', 'warn');
+    else LOOP_notify('Früherer Stand wiederhergestellt', 'info');
+    return true;
+  }
+
+  // ── v4: slots 1..3 (manual, never written automatically) + slot 0 (the autosave) ──────────────
+  // SaveFormat.summary of the save stored in slot i (0..3): { day, level, silver, gold, t, play } | null
+  slotInfo(i) {
+    const n = LOOP_slotIndex(i, 0);
+    if (n < 0) return null;
+    const d = this._read(n);
+    if (!d) return null;
+    if (LOOP_hasFormat() && typeof SaveFormat.summary === 'function') {
+      let sum = null;
+      try { sum = SaveFormat.summary(d); } catch (err) { sum = null; }
+      // v4 fix round: a slot that fails the strict check is listed as damaged (sum.bad = reason) and cannot be loaded
+      if (sum) { const why = LOOP_strictReason(d); if (why) sum.bad = why; }
+      return sum;
+    }
+    const c = d.craft && typeof d.craft === 'object' ? d.craft : null, w = d.world && typeof d.world === 'object' ? d.world : null;
+    const silver = Math.max(0, Math.floor(LOOP_num(c && c.silver, 0)));
+    return { day: Math.max(1, Math.floor(LOOP_num(w && w.day, 1))), level: Math.max(1, Math.floor(LOOP_num(c && c.level, 1))),
+      silver, gold: Math.floor(silver / 100), t: LOOP_num(d.t, 0), play: Math.max(0, LOOP_num(d.play, 0)) };
+  }
+
+  // Writes the running game into slot i (1..3). Same guards as save(). Returns true when the storage took it.
+  saveSlot(i) {
+    const n = LOOP_slotIndex(i, 1);
+    if (n < 1) return false;
+    const st = G.state;
+    if (!st.ready || !st.started || this.loading) return false;
+    const json = this._collectJSON();
+    const ok = json !== null && LOOP_setItem(LOOP_slotKey(n), json);
+    if (ok) LOOP_notify('In ' + LOOP_slotName(n) + ' gespeichert', 'info');
+    else LOOP_notify('Speichern fehlgeschlagen', 'warn');
+    return ok;
+  }
+
+  // Loads slot i (0..3). While the saga runs the autosave is rewritten right away (it now holds the loaded state).
+  loadSlot(i) {
+    const n = LOOP_slotIndex(i, 0);
+    if (n < 0) return false;
+    if (!G.state.ready || this.loading) return false;
+    const data = this._read(n);
+    if (!data) {
+      LOOP_notify(n === 0 ? 'Keine automatische Sicherung vorhanden' : LOOP_slotName(n) + ' ist leer', 'warn');
+      return false;
+    }
+    const why = LOOP_strictReason(data);
+    if (why) {                                         // refused with the reason, nothing applied, autosave untouched
+      LOOP_notify((n === 0 ? 'Die automatische Sicherung' : LOOP_slotName(n)) + ' ist beschädigt: ' + why, 'warn');
+      return false;
+    }
+    if (G.state.started) this.backupAuto();
+    this._apply(data, { silent: true, skipAudio: n > 0 });
+    if (G.state.started) this.save(LOOP_SILENT);
+    const base = n === 0 ? 'Spielstand geladen' : LOOP_slotName(n) + ' geladen';
+    if (this._failed) LOOP_notify(base + ' (teilweise beschädigt)', 'warn');
+    else LOOP_notify(base, 'info');
+    return true;
+  }
+
+  // Empties slot i (1..3 only; the autosave is cleared via clear()).
+  deleteSlot(i) {
+    const n = LOOP_slotIndex(i, 1);
+    if (n < 1) return false;
+    const key = LOOP_slotKey(n);
+    if (LOOP_getItem(key) === null) { LOOP_notify(LOOP_slotName(n) + ' ist leer', 'warn'); return false; }
+    let ok = false;
+    try { const ls = LOOP_storage(); if (ls) { ls.removeItem(key); ok = true; } }
+    catch (err) { this.lastError = err; ok = false; }
+    if (ok) LOOP_notify(LOOP_slotName(n) + ' gelöscht', 'info');
+    else LOOP_notify('Löschen fehlgeschlagen', 'warn');
+    return ok;
+  }
+
+  // ── v4: JSON files ───────────────────────────────────────────────────────────────────────────
+  // The export file text: the wrapped running game (or, on the title screen, the stored autosave). null = nothing.
+  exportText() {
+    const st = G.state;
+    let data = null;
+    if (st.ready && st.started && !this.loading) data = this._collect();
+    else if (!st.started) data = this._read(0);
+    if (!data) return null;
+    try {
+      const wrapped = LOOP_hasFormat() && typeof SaveFormat.wrap === 'function' ? SaveFormat.wrap(data)
+        : { format: 'valkrym-save', version: 1, exported: new Date().toISOString(), game: 'VALKRYM', data };
+      return JSON.stringify(wrapped);
+    } catch (err) {
+      this.lastError = err;
+      console.error('[Save] could not export the game state:', err);
+      return null;
+    }
+  }
+
+  // Imports a save file's text. Invalid → { ok:false, reason } and NOTHING is touched. In the running game the save
+  // is applied (sound settings kept) and becomes the autosave → { ok:true }; on the title screen it is written to the
+  // autosave → { ok:true, pending:true } (the UI then starts with G.loop.start({ load:true })).
+  importText(text) {
+    if (!LOOP_hasFormat() || typeof SaveFormat.parse !== 'function') {
+      return { ok: false, reason: 'Der Import ist in dieser Version nicht verfügbar.', pending: false };
+    }
+    let r = null;
+    try { r = SaveFormat.parse(text); } catch (err) { r = null; }
+    if (!r || !r.ok || !r.data || typeof r.data !== 'object') {
+      return { ok: false, reason: r && r.reason ? r.reason : 'Die Datei enthält keinen VALKRYM-Spielstand.', pending: false };
+    }
+    const st = G.state;
+    if (!st.ready || this.loading) return { ok: false, reason: 'Das Spiel lädt noch – bitte einen Moment warten.', pending: false };
+    const data = r.data;
+    if (st.started) {
+      this.backupAuto();
+      this._apply(data, { silent: true, skipAudio: true });
+      this.save(LOOP_SILENT);
+      if (this._failed) LOOP_notify('Spielstand aus Datei geladen (teilweise beschädigt)', 'warn');
+      else LOOP_notify('Spielstand aus Datei geladen', 'info');
+      return { ok: true, reason: '', pending: false };
+    }
+    let json = null;
+    try { json = JSON.stringify(data); }
+    catch (err) { return { ok: false, reason: 'Die Datei ist kein gültiger Spielstand (JSON fehlerhaft).', pending: false }; }
+    // the sound is per machine (§21.2): pin this machine's volume / mute in the settings record first, so the file's
+    // audio section (applied by the slot-0 load that follows) is overridden now and at every later boot
+    this.storeSettings();
+    this.backupAuto();                            // the replaced autosave stays restorable
+    this._mem = json;
+    if (LOOP_setItem(SAVE_KEY, json)) this.persistent = true;
+    else this.persistent = false;                 // _readRaw(0) then prefers the in-memory copy → start({load:true}) works
+    return { ok: true, reason: '', pending: true };
   }
 
   clear() {
@@ -724,14 +1082,21 @@ class GameLoop {
     const st = G.state;
     if (!st.ready || st.started) return false;
     const wantLoad = !!(opts && opts.load);
+    // v4 (§21.2): which save to continue — 0 = autosave (default), 1..3 = a manual slot
+    let slot = opts && opts.slot !== undefined && opts.slot !== null ? LOOP_slotIndex(opts.slot, 0) : 0;
+    if (slot < 0) slot = 0;
 
     // sound: must happen inside the user gesture
     try { if (G.audio && typeof G.audio.init === 'function') G.audio.init(); }
     catch (err) { console.error('[Loop] audio init failed:', err); }
 
     let loaded = false;
-    if (wantLoad) {
-      try { loaded = !!G.save.load(LOOP_SILENT); }
+    // a manual slot replaces the autosave right after the start, a new saga at its first autosave: keep the old one restorable
+    if ((!wantLoad || slot > 0) && G.save && typeof G.save.backupAuto === 'function') {
+      try { G.save.backupAuto(); } catch (err) { console.error('[Loop] backing up the autosave failed:', err); }
+    }
+    if (wantLoad && G.save) {
+      try { loaded = !!G.save.load({ silent: true, slot }); }
       catch (err) { console.error('[Loop] loading the saga failed:', err); loaded = false; }
     }
     if (!loaded && G.save) G.save.playTime = 0;
@@ -739,6 +1104,10 @@ class GameLoop {
     st.paused = false;
     st.menuOpen = false;
     st.started = true;
+    // a saga continued from a manual slot becomes the autosave right away
+    if (loaded && slot > 0 && G.save && typeof G.save.save === 'function') {
+      try { G.save.save(LOOP_SILENT); } catch (err) { console.error('[Loop] saving the loaded slot failed:', err); }
+    }
     if (G.input && typeof G.input.reset === 'function') G.input.reset();
     G.ui.hideStartScreen();
     G.input.requestLock();
@@ -757,7 +1126,7 @@ class GameLoop {
       try { when = w && typeof w.timeString === 'function' ? ' · ' + w.timeString() : ''; } catch (err) { when = ''; }
       h.push({ t: 0.5, sound: 'horn', volume: 0.5 });
       h.push({ t: 1.0, text: 'Willkommen zurück, Wikinger' + when, kind: 'level' });
-      h.push({ t: 6.5, text: '[Tab] Inventar & Handwerk · [B] Bauen · [Esc] Pause & Speichern', kind: 'info' });
+      h.push({ t: 6.5, text: '[Tab] Inventar & Handwerk · [B] Bauen · [M] Karte · [Esc] Pause & Speichern', kind: 'info' });
       // Kattegat: news for a saga from before the village existed; a short reminder while it is still unexplored
       const s = G.save, c = G.craft;
       if (s && s.preV2) {
@@ -1147,6 +1516,60 @@ class GameLoop {
         if (G.creatures) { out.creatures = G.creatures.list.length; out.tamed = G.creatures.tamedList().length; }
         if (G.building) out.pieces = G.building.pieces.length;
         if (G.boats) out.boats = G.boats.list.length;
+        return out;
+      },
+
+      // ── v4 (contract §21.13) ──────────────────────────────────────────────────────────────────
+      // A tamed level-5 animal of an ELEMENTALS species (horse | bear | mammoth | wolf) near the player, bound into its
+      // elemental form without tribute and summoned (another summoned elemental is dismissed first). Returns the
+      // Creature or null (unknown species / no elementals in this build).
+      elemental(species = 'horse', dx = 4, dz = 0) {
+        const cr = G.creatures, p = G.player;
+        if (!cr || typeof cr.spawn !== 'function' || !p || !p.pos) return null;
+        if (typeof ELEMENTALS === 'undefined' || !ELEMENTALS || typeof CREATURE_DEFS === 'undefined') return null;
+        const F = ELEMENTALS[species];
+        if (!F || !F.id || !CREATURE_DEFS[species]) return null;
+        const c = cr.spawn(species, p.pos.x + LOOP_num(+dx, 4), p.pos.z + LOOP_num(+dz, 0), { tamed: true, level: 5 });
+        if (!c) return null;
+        if (typeof cr.summonedElemental === 'function' && typeof cr.dismissElemental === 'function') {
+          const cur = cr.summonedElemental();
+          if (cur && cur !== c) cr.dismissElemental(cur);
+        }
+        if (typeof c.setElem === 'function') c.setElem(F.id, false);
+        else c.elem = F.id;
+        if (LOOP_fin(c.maxHp)) c.hp = c.maxHp;
+        G.events.emit('elementalsChanged');
+        G.events.emit('creaturesChanged');
+        return c;
+      },
+
+      // Teleports 3.5 m in front of the village rune altar (within its [E] reach), facing it. Returns the position or
+      // null (no altar in this build).
+      altar() {
+        const v = LOOP_village(), p = G.player;
+        const a = v ? LOOP_point(v.altar) : null;
+        if (!a || !p || !p.pos) return null;
+        const yaw = LOOP_num(a.yaw, 0);
+        const at = G.debug.tp(a.x + Math.sin(yaw) * 3.5, a.z + Math.cos(yaw) * 3.5);
+        const dx = a.x - p.pos.x, dz = a.z - p.pos.z;
+        if (dx * dx + dz * dz > 1e-6) { const f = Math.atan2(dx, dz); p.yaw = f; p.camYaw = f; }
+        return at;
+      },
+
+      // Reveals the whole chart (fog of war). Returns the explored share 0..1 (null: no fog in this build).
+      revealAll() {
+        const m = G.minimap;
+        if (!m) return null;
+        if (typeof m.revealAll === 'function') m.revealAll();
+        else if (typeof m.revealAt === 'function') m.revealAt(0, 0, WORLD_SIZE);   // a disc that covers the whole ±550 m chart
+        else return null;
+        return typeof m.exploredShare === 'function' ? m.exploredShare() : 1;
+      },
+
+      // [slotInfo(0), slotInfo(1), slotInfo(2), slotInfo(3)] (summary | null each)
+      slots() {
+        const s = G.save, out = [];
+        for (let i = 0; i <= 3; i++) out.push(s && typeof s.slotInfo === 'function' ? s.slotInfo(i) : null);
         return out;
       },
 

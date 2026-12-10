@@ -116,3 +116,32 @@ Written by the integrator: the world owner was interrupted before writing its no
 - Test: `tests/gameplay/g1.js` (full simulated cycle, shares, isNight ≥ 210 s, no jumps, HUD clock, a real bed placed in
   build mode and used with [E], tavern sleep through the innkeeper dialog button, huge single steps / whole-cycle skip,
   save/load, noon + night screenshots).
+
+## v4 – Runen-Opferaltar im Dorf, Schnellreise-Ziel (CONTRACT §21.4 / §21.5)
+- **Constants** (`WLD_ALTAR`, `WLD_VTRAVEL`, both relative to the square `WLD_VX/VZ`): altar at rel (−4.5, +14.5), `rot` 2.84,
+  footprint `r` 2.2; travel spot at rel (16, −3.2). Final values, verified in game (scratch scenario, private build):
+  - `village.altar = { x: −104.5, y: 2.8, z: 383.5, yaw: 2.84, r: 2.2 }` (front faces the quest stone, Δ < 0.05 rad). Candidate A of the
+    contract was kept: the centre is 5.9 m from the painted main road (road edge ≥ 2.0 m from the footprint), 15.2 m from the stone
+    (well clear of the 5.6 m ring path), ≈ 2.1 m of free ground to the well (rel (−7.7, 9.9)). A 3 m ring around the altar centre is
+    completely free (no `collide` push at any of 32 bearings), so the player can walk all around it.
+  - `village.travel = { x: −84, z: 365.8, yaw: −1.3734 }` (= `atan2(−16, 3.2)`, facing the quest stone). `world.collide` and
+    `building.collide` do not push there (r 0.5), and nothing pushes on rings of 1 m and 2 m around it. Ground = plateau height,
+    not water. `G.player.fastTravel(travel)` lands exactly there.
+  - Routes walked with W (no blocking): outside → land gate → travel spot → quest stone → harbour gate → altar front → side →
+    back of the altar; harbour gate → west yard (diagonal past the altar) → tavern front → innkeeper; west yard → harbour gate.
+    Existing `v1`/`v2` scenarios and `smoke` still pass.
+- **Build** (`_buildVillage`, right after the quest stone): `Models.createVillageProp('altar')`; if that returns an empty prop (older
+  model fragment) and `Models.createRuneAltar` exists, `createRuneAltar({ variant: 'village' })`. Wrapped in try/catch. The prop stays
+  its own object in the village group (NOT merged — its glow / flare may animate materials or visibility), like the quest stone.
+  Its `solids` go through `_addSolid` (r ≤ 2.4), its `blockers` into `raycastStatic` (blockers tagged `sail` are skipped as before).
+  Fallback when the model has no solids (or the no-Models harness branch): one solid circle r 2.0 at the centre.
+- **Interaction** kind 8 in the village block of `getInteractable`: `d² < 12.6` (contract: `< 12.25`; a hair more so a spot placed
+  at exactly 3.5 m by `G.debug.altar()` still counts), |Δy| < 3 / 2 m, `dist = max(0, d − 2.2)`, label
+  `„[E] Runen-Opferaltar – Seelen-Ritual“`, pre-bound `this._actAltar` → `G.ui.openRitual({ x, y, z, kind: 'village' })` (a fresh
+  object per press). Without `openRitual`: notify „Die Runen des Altars glimmen, doch das Ritual ruht noch.“ (info). Measured: the
+  solid stops the player at ≈ 2.4 m from the centre (dist ≈ 0.2), no prompt at 4.2 m; the quest stone prompt is unchanged.
+- **Animation** (`_updateVillage`, ≤ 150 m block): `altar.update(dt, t, state)` with the reused `this._altarState = { flare, near }`;
+  `near` = player within 12 m (xz). `'ritualDone'` (listener added in `init()`) with `x/z` within 3 m of the altar sets `flare = 1`;
+  it decays linearly to 0 over 3 s (decay runs every frame, also beyond 150 m). Bad payloads are ignored. `deserialize` resets flare.
+  Not a village fire (`village.fires` unchanged, 10 entries).
+- **Ground**: a worn spot (r 3.6) under the altar and a narrow footpath from the stone ring to its front in the village ground decal.

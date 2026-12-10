@@ -47,10 +47,39 @@ const CMB_MOUNT = {
   bear: { dmgMult: 1.2, reach: 2.2, arc: 1.15, maxHits: 3, knock: 6, stamina: 18, cooldown: 1.35, dur: 0.9, impact: 0.5,
     nodeDmg: 42, yieldMult: 1.25, maxNodes: 3, branches: false, shake: 0.28, voice: 'growl', voiceP: 0.4, pitch: 0.8 },
   mammoth: { dmgMult: 1.1, reach: 3.6, arc: 1.45, maxHits: 8, knock: 11, stamina: 26, cooldown: 2.0, dur: 1.1, impact: 0.52,
-    nodeDmg: 500, yieldMult: 2.6, maxNodes: 10, branches: true, shake: 0.5, voice: 'trumpet', voiceP: 0.22, pitch: 0.55 }
+    nodeDmg: 500, yieldMult: 2.6, maxNodes: 10, branches: true, shake: 0.5, voice: 'trumpet', voiceP: 0.22, pitch: 0.55 },
+  // v4 (§21.8): wolves are rideable as elementals (Schatten-Fenrir) — a quick single bite; remaining fields = CMB_MOUNT_DEFAULT
+  wolf: { dmgMult: 1.6, reach: 1.6, arc: 0.9, maxHits: 1, knock: 4, stamina: 10, cooldown: 0.8, dur: 0, impact: 0.5,
+    nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.12, voice: null, voiceP: 0, pitch: 1 }
 };
 const CMB_MOUNT_DEFAULT = { dmgMult: 1, reach: 1.4, arc: 0.8, maxHits: 1, knock: 3, stamina: 10, cooldown: 1.2, dur: 0, impact: 0.5,
   nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.12, voice: null, voiceP: 0, pitch: 1 };
+
+// ── v4 (§21.8): elemental companions ─────────────────────────────────────────────────────────
+const CMB_COMBAT_HURT = 8;              // inCombat(): hurt less than this many seconds ago
+const CMB_COMBAT_R2 = 40 * 40;          // inCombat(): hunters within 40 m
+const CMB_SHADOW_CRIT = 0.35;           // fallbacks when ELEMENTALS / Creature.form() are missing
+const CMB_SHADOW_CRIT_MULT = 2.2;
+const CMB_CRIT_TEXT = '#b48cff';
+const CMB_FROST_K = 0.6;
+const CMB_FROST_T = 4;
+const CMB_EMBER_N = 24;                 // ring of ember patches
+const CMB_EMBER_STEP = 0.6;             // a patch every 0.6 m of the running fire horse
+const CMB_EMBER_LIFE = 2.5;
+const CMB_EMBER_R = 1.1;                // + the victim's radius
+const CMB_EMBER_DPS = 8;
+const CMB_EMBER_BURN_T = 3;
+const CMB_EMBER_TICK = 0.2;             // burn test interval (s)
+const CMB_EMBER_SFX_GAP = 0.8;
+const CMB_THUNDER_MULT = 2.2;
+const CMB_THUNDER_KNOCK = 18;
+const CMB_RING_T = 0.45;                // shockwave ring: 0 → radius in 0.45 s
+const CMB_RINGS = 2;
+const CMB_BOLTS = 8;
+const CMB_BOLT_PTS = 10;
+const CMB_BOLT_LIFE = 0.2;
+const CMB_PAL_BOLT = [0xcfe8ff, 0xffffff, 0x9fd4ff, 0xe8f4ff];
+const CMB_PAL_SHADOW = [0xb48cff, 0x8a5cff, 0xd8c4ff];
 
 // particle palettes
 const CMB_PAL_WOOD = [0xb98a54, 0x8a6238, 0xd2a86e, 0x5d4024, 0xa07444];
@@ -167,6 +196,38 @@ function CMB_rad(c) {
 function CMB_hgt(c, fallback) {
   const h = c.hgt > 0 ? c.hgt : c.def.height;
   return h > 0 ? h : fallback;
+}
+
+// Elemental form of a creature (§21.6): Creature.form() when present, else the core table; null for ordinary animals.
+function CMB_form(c) {
+  if (!c || typeof c !== 'object' || !c.elem) return null;
+  if (typeof c.form === 'function') { const f = c.form(); if (f) return f; }
+  if (typeof ELEMENTALS !== 'undefined' && ELEMENTALS) {
+    const f = ELEMENTALS[c.species];
+    if (f && f.id === c.elem) return f;
+  }
+  return null;
+}
+
+// Soft additive glow textures for the v4 effects (created once in init()).
+function CMB_glowTexture(ring) {
+  return makeCanvasTexture(128, 128, (ctx, w, h) => {
+    const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    if (ring) {
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(0.7, 'rgba(255,255,255,0)');
+      g.addColorStop(0.86, 'rgba(255,255,255,0.55)');
+      g.addColorStop(0.93, 'rgba(255,255,255,1)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+    } else {
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(0.35, 'rgba(255,255,255,0.6)');
+      g.addColorStop(0.7, 'rgba(255,255,255,0.15)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  });
 }
 
 function CMB_isWoodNode(type) { return type === 'tree' || type === 'apple_tree'; }
@@ -333,11 +394,38 @@ class CombatSystem {
     this._hitBuf = [];
     this._scoreBuf = new Float32Array(48);
 
+    // v4 (§21.8) — reused option objects (no allocation per hit)
+    this._mOpts = { torpor: 0, source: null, knockback: 0, dirX: 0, dirZ: 0, float: false };
+    this._tOpts = { torpor: 0, source: null, knockback: 0, dirX: 0, dirZ: 0, float: false };
+    this._slowOpts = { k: CMB_FROST_K, t: CMB_FROST_T };
+    this._burnOpts = { dps: CMB_EMBER_DPS, t: CMB_EMBER_BURN_T, src: null };
+    this._noRes = { killed: false, knockedOut: false, amount: 0, crit: false };
+    this._pRes = { killed: false, knockedOut: false, amount: 0, crit: false };
+    // ember trail of the summoned fire horse: ring of patches { x, y, z, t, life, r, em }
+    this._emb = [];
+    for (let i = 0; i < CMB_EMBER_N; i++) this._emb.push({ x: 0, y: 0, z: 0, t: 0, life: CMB_EMBER_LIFE, r: CMB_EMBER_R, em: 0, vs: 1 });
+    this._embNext = 0;
+    this._embAlive = 0;
+    this._embHas = false;              // a last drop point exists (horse kept running)
+    this._embLX = 0; this._embLZ = 0;
+    this._embTick = 0;
+    this._embSfxT = -100;
+    this._embSrc = null;               // the horse that laid the trail (burn source)
+    this._embDps = CMB_EMBER_DPS; this._embBurnT = CMB_EMBER_BURN_T; this._embR = CMB_EMBER_R;
+    this._burnFxT = 0;                 // ember sparks on burning creatures
+    // lightning shockwave fx (pooled; meshes created in init)
+    this._rings = [];                  // { mesh, flash, t, r }
+    this._bolts = [];                  // { line, pos (Float32Array), attr, mat, t, life, flick, ax..bz, amp }
+    this._boltNext = 0;
+    this._boltTgt = new Float32Array(CMB_BOLTS * 3);
+
     // created in init()
     this._root = null;
     this._chips = null;
     this._sparks = null;
     this._puffs = null;
+    this._embers = null;               // v4: rising ember sparks
+    this._embMesh = null;              // v4: glowing ground patches (InstancedMesh)
     this._ready = false;
   }
 
@@ -373,13 +461,17 @@ class CombatSystem {
     const sparkGeo = new THREE.OctahedronGeometry(1, 0);
     sparkGeo.scale(0.24, 0.24, 1);
     const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this._sparks = new CMB_ParticlePool(64, sparkGeo, sparkMat, 1, 9, 1.6, false);
+    this._sparks = new CMB_ParticlePool(96, sparkGeo, sparkMat, 1, 9, 1.6, false);
 
     const puffGeo = new THREE.IcosahedronGeometry(1, 1);
     const puffMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.42, depthWrite: false });
     this._puffs = new CMB_ParticlePool(40, puffGeo, puffMat, 2, -0.6, 2.6, false);
 
-    root.add(this._chips.mesh, this._sparks.mesh, this._puffs.mesh);
+    // v4: embers rise (negative gravity) from the fire horse's trail and from burning animals
+    this._embers = new CMB_ParticlePool(80, sparkGeo, sparkMat, 1, -2.2, 1.3, false);
+
+    root.add(this._chips.mesh, this._sparks.mesh, this._puffs.mesh, this._embers.mesh);
+    this._initElementalFx(root);
     G.scene.add(root);
 
     G.events.on('loaded', () => this.reset());
@@ -395,8 +487,90 @@ class CombatSystem {
     this._mPend = false; this._mMount = null; this._mCfg = null; this._mQueue = null;
     for (let i = 0; i < this.arrows.length; i++) this._freeArrow(this.arrows[i]);
     if (this._chips) { this._chips.clear(); this._sparks.clear(); this._puffs.clear(); }
+    if (this._embers) this._embers.clear();
     this._dropN = 0; this._dropTimer = 0; this._dropAge = 0;
     this.lastHit = null;
+    this._clearElementalFx();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v4 (§21.8): elemental fx objects — all created once here, pooled, additive (no lights)
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _initElementalFx(root) {
+    const glowTex = CMB_glowTexture(false), ringTex = CMB_glowTexture(true);
+    glowTex.wrapS = glowTex.wrapT = THREE.ClampToEdgeWrapping;
+    ringTex.wrapS = ringTex.wrapT = THREE.ClampToEdgeWrapping;
+    const flat = new THREE.PlaneGeometry(2, 2);
+    flat.rotateX(-Math.PI / 2);
+
+    // ember patches: one InstancedMesh, colour per instance fades the glow (additive → black = invisible)
+    const embMat = new THREE.MeshBasicMaterial({ map: glowTex, color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, fog: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const em = new THREE.InstancedMesh(flat, embMat, CMB_EMBER_N);
+    em.name = 'combat:embers';
+    em.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    em.frustumCulled = false;
+    em.castShadow = false; em.receiveShadow = false;
+    em.renderOrder = 3;
+    CMB_m4.makeScale(0, 0, 0);
+    CMB_col.setHex(0x000000);
+    for (let i = 0; i < CMB_EMBER_N; i++) { em.setMatrixAt(i, CMB_m4); em.setColorAt(i, CMB_col); }
+    em.instanceMatrix.needsUpdate = true;
+    if (em.instanceColor) em.instanceColor.needsUpdate = true;
+    em.visible = false;
+    root.add(em);
+    this._embMesh = em;
+
+    // shockwave rings + ground flash (two of each, in case two blasts overlap)
+    for (let i = 0; i < CMB_RINGS; i++) {
+      const rm = new THREE.MeshBasicMaterial({ map: ringTex, color: 0xcfe8ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+        depthWrite: false, fog: false, toneMapped: false, side: THREE.DoubleSide });
+      const ring = new THREE.Mesh(flat, rm);
+      ring.name = 'combat:shockRing';
+      ring.visible = false; ring.frustumCulled = false; ring.renderOrder = 4;
+      const fm = new THREE.MeshBasicMaterial({ map: glowTex, color: 0x9fd4ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+        depthWrite: false, fog: false, toneMapped: false, side: THREE.DoubleSide });
+      const flash = new THREE.Mesh(flat, fm);
+      flash.name = 'combat:shockFlash';
+      flash.visible = false; flash.frustumCulled = false; flash.renderOrder = 4;
+      root.add(ring, flash);
+      this._rings.push({ mesh: ring, flash, t: -1, r: 10 });
+    }
+
+    // jagged lightning bolts: two strands per bolt (main path + a slightly offset twin) as line segments, so the 1 px
+    // WebGL lines read as a bolt even in daylight
+    for (let i = 0; i < CMB_BOLTS; i++) {
+      const pos = new Float32Array((CMB_BOLT_PTS - 1) * 4 * 3);
+      const geo = new THREE.BufferGeometry();
+      const attr = new THREE.BufferAttribute(pos, 3);
+      attr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('position', attr);
+      const mat = new THREE.LineBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+        depthWrite: false, fog: false, toneMapped: false });
+      const line = new THREE.LineSegments(geo, mat);
+      line.name = 'combat:bolt';
+      line.visible = false; line.frustumCulled = false; line.renderOrder = 5;
+      root.add(line);
+      this._bolts.push({ line, pos, attr, mat, t: 0, life: CMB_BOLT_LIFE, flick: 0, ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, amp: 0.3 });
+    }
+  }
+
+  _clearElementalFx() {
+    const e = this._emb;
+    for (let i = 0; i < e.length; i++) { e[i].t = 0; e[i].em = 0; }
+    this._embAlive = 0; this._embHas = false; this._embSrc = null; this._embTick = 0;
+    if (this._embMesh) {
+      const m = this._embMesh;
+      CMB_m4.makeScale(0, 0, 0);
+      for (let i = 0; i < CMB_EMBER_N; i++) m.setMatrixAt(i, CMB_m4);
+      m.instanceMatrix.needsUpdate = true;
+      m.visible = false;
+    }
+    for (let i = 0; i < this._rings.length; i++) {
+      const r = this._rings[i];
+      r.t = -1; r.mesh.visible = false; r.flash.visible = false;
+    }
+    for (let i = 0; i < this._bolts.length; i++) { const b = this._bolts[i]; b.t = 0; b.line.visible = false; }
   }
 
   _cancelPending() {
@@ -440,6 +614,10 @@ class CombatSystem {
       this._chips.update(dt);
       this._sparks.update(dt);
       this._puffs.update(dt);
+      this._updateEmberTrail(dt);
+      this._updateBurnFx(dt);
+      this._embers.update(dt);
+      this._updateThunderFx(dt);
     }
 
     if (this._dropN > 0) {
@@ -1348,7 +1526,7 @@ class CombatSystem {
     if (!def) return;
     const yaw = m.yaw || 0, fx = Math.sin(yaw), fz = Math.cos(yaw);
     const mx = m.pos.x, my = m.pos.y, mz = m.pos.z;
-    const mr = def.radius > 0 ? def.radius : 0.7;
+    const mr = m.rad > 0 ? m.rad : (def.radius > 0 ? def.radius : 0.7);     // v4: a Schatten-Fenrir is 1.35× larger
     const range = mr + cfg.reach;
     const base = CMB_num(typeof m.dmgValue === 'function' ? m.dmgValue() : def.dmg, def.dmg || 10) * cfg.dmgMult;
     let hits = 0;
@@ -1387,10 +1565,16 @@ class CombatSystem {
       const dmg = base * (0.92 + Math.random() * 0.16);
       const r = CMB_rad(c);
       const hx = c.pos.x - dx * r * 0.7, hy = c.pos.y + CMB_hgt(c, 1.4) * 0.55, hz = c.pos.z - dz * r * 0.7;
-      const res = G.creatures.damage(c, dmg, { torpor: 0, source: m, knockback: cfg.knock, dirX: dx, dirZ: dz });
+      let res;
+      if (m.elem) {
+        // v4: elemental mounts strike through elementalStrike (shadow crits, frost slows); it shows its own crit number
+        const o = this._mOpts;
+        o.torpor = 0; o.source = m; o.knockback = cfg.knock; o.dirX = dx; o.dirZ = dz; o.float = false;
+        res = this.elementalStrike(m, c, dmg, o);
+      } else res = G.creatures.damage(c, dmg, { torpor: 0, source: m, knockback: cfg.knock, dirX: dx, dirZ: dz });
       CMB_sfx('hit', 1, clamp(1.05 - mr * 0.2, 0.55, 1) * (0.94 + Math.random() * 0.12), hx, hy, hz);
       this._burstHit(hx, hy, hz, dx, dz, c.def, false, clamp(dmg / 25, 0.5, 2));
-      this._floatDamage(c, dmg, 0, false, res);
+      this._floatDamage(c, res && res.crit ? 0 : dmg, 0, false, res);
       hits++;
     }
     buf.length = 0;
@@ -1445,6 +1629,413 @@ class CombatSystem {
         if (felled > 0) CMB_sfx('stomp', 0.5, 1.1, cx, my, cz);
       }
     } else if (rider) CMB_shake(cfg.shake * 0.25);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v4 (§21.4, §21.8): combat state + elemental hit effects
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // True while the player was hurt less than 8 s ago or a wild, conscious creature hunts the player (or the player's
+  // mount) within 40 m. Blocks fast travel. No allocation.
+  inCombat() {
+    const p = G.player;
+    if (!p || !p.pos) return false;
+    if (typeof p.timeSinceHurt === 'function') {
+      const t = p.timeSinceHurt();
+      if (typeof t === 'number' && t < CMB_COMBAT_HURT) return true;
+    }
+    const list = G.creatures && G.creatures.list;
+    if (!list) return false;
+    const mount = p.mount || null, px = p.pos.x, pz = p.pos.z;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c || c.alive === false || c.tamed || c.state === 'unconscious' || !c.pos) continue;
+      if (c.state !== 'chase' && c.state !== 'attack') continue;
+      const t = c.target;
+      if (t !== 'player' && (mount === null || t !== mount)) continue;
+      const dx = c.pos.x - px, dz = c.pos.z - pz;
+      if (dx * dx + dz * dz <= CMB_COMBAT_R2) return true;
+    }
+    return false;
+  }
+
+  // A blow of an elemental (mount attack or creature AI strike). Shadow: 35 % crit × 2.2 (violet „Kritisch! <n>“).
+  // Frost: slows a surviving target (k 0.6, 4 s) + ice burst, „Frost“, sound 'frost'. Returns the damage result + `crit`.
+  elementalStrike(src, target, dmg, opts) {
+    const cs = G.creatures;
+    dmg = CMB_num(dmg, 0);
+    if (dmg < 0) dmg = 0;
+    const elem = src && typeof src === 'object' ? src.elem : null;
+    const form = CMB_form(src);
+    let crit = false;
+    if (elem === 'shadow' || (form && form.crit > 0)) {
+      const chance = form && form.crit > 0 ? form.crit : CMB_SHADOW_CRIT;
+      const mult = form && form.critMult > 1 ? form.critMult : CMB_SHADOW_CRIT_MULT;
+      if (Math.random() < chance) { dmg *= mult; crit = true; }
+    }
+
+    // defensive: an elemental never targets the player, but never throw if it does
+    if (target === 'player') {
+      const r = this._pRes;
+      r.killed = false; r.knockedOut = false; r.crit = crit;
+      r.amount = this.damagePlayer(dmg, src);
+      return r;
+    }
+    if (!target || typeof target !== 'object' || !target.pos || !cs || typeof cs.damage !== 'function') {
+      const r = this._noRes;
+      r.killed = false; r.knockedOut = false; r.amount = 0; r.crit = false;
+      return r;
+    }
+
+    // a crit shows its own big number → keep creatures from printing a second one for this hit
+    const muted = crit && opts && opts.float === true;
+    if (muted) opts.float = false;
+    let res = cs.damage(target, dmg, opts);
+    if (muted) opts.float = true;
+    if (!res || typeof res !== 'object') { res = this._noRes; res.killed = false; res.knockedOut = false; res.amount = dmg; }
+    res.crit = crit;
+
+    // hit point on the target, direction of the blow
+    const sp = src && src.pos ? src.pos : null;
+    let dx = sp ? target.pos.x - sp.x : 0, dz = sp ? target.pos.z - sp.z : 1;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d > 1e-4) { dx /= d; dz /= d; } else { dx = 0; dz = 1; }
+    const hasDef = !!target.def;
+    const r = hasDef ? CMB_rad(target) : 0.6;
+    const ko = target.state === 'unconscious';
+    const hx = target.pos.x - dx * r * 0.7, hz = target.pos.z - dz * r * 0.7;
+    const hy = target.pos.y + (ko ? r * 0.7 : (hasDef ? CMB_hgt(target, 1.4) * 0.55 : 0.8));
+    const top = target.pos.y + (ko ? r * 1.4 : (hasDef ? CMB_hgt(target, 1.4) : 1.4)) + 0.25;
+
+    if (crit) {
+      const shown = Math.round(typeof res.amount === 'number' && res.amount === res.amount ? res.amount : dmg);
+      if (shown >= 1) CMB_float(target.pos.x + (Math.random() - 0.5) * 0.4, top, target.pos.z + (Math.random() - 0.5) * 0.4, 'Kritisch! ' + shown, CMB_CRIT_TEXT);
+      if (this._ready) this._burstSparks(hx, hy, hz, -dx, -dz, 9, CMB_PAL_SHADOW, 3.2);
+      if (G.player && G.player.mount === src) CMB_shake(0.12);
+    }
+    if (elem === 'frost' && target.alive !== false && target.state !== 'dead' && !target.tamed) {
+      const fr = form && form.frost ? form.frost : null;
+      const so = this._slowOpts;
+      so.k = fr && fr.k > 0 ? fr.k : CMB_FROST_K;
+      so.t = fr && fr.t > 0 ? fr.t : CMB_FROST_T;
+      if (typeof cs.applyStatus === 'function') cs.applyStatus(target, 'slow', so);
+      if (this._ready) this._burstFrost(hx, hy, hz, dx, dz, clamp(dmg / 25, 0.5, 2));
+      CMB_float(target.pos.x, top + 0.42, target.pos.z, 'Frost', CMB_FROST_TEXT);
+      CMB_sfx('frost', 0.8, 0.95 + Math.random() * 0.1, hx, hy, hz);
+    }
+    return res;
+  }
+
+  // Thunder mammoth stomp (§21.8): every alive, conscious, wild creature within `radius` and not sheltered by structures
+  // takes src.dmgValue() × 2.2 × (1 − 0.5·d/radius) and knockback 18 × the same falloff. Never the player or tamed
+  // animals. Ring, bolts, sparks, shake, thunder. Returns the number of creatures hit.
+  lightningShockwave(src, x, y, z, radius) {
+    const s = src && typeof src === 'object' ? src : null;
+    const sp = s && s.pos ? s.pos : null;
+    x = CMB_num(x, sp ? sp.x : 0); y = CMB_num(y, sp ? sp.y : 0); z = CMB_num(z, sp ? sp.z : 0);
+    const form = CMB_form(s), th = form && form.thunder ? form.thunder : null;
+    let R = CMB_num(radius, th && th.radius > 0 ? th.radius : 10);
+    if (!(R > 0.5)) R = 10;
+    const mult = th && th.dmgMult > 0 ? th.dmgMult : CMB_THUNDER_MULT;
+    const knock = th && th.knock > 0 ? th.knock : CMB_THUNDER_KNOCK;
+    const dv = s ? (typeof s.dmgValue === 'function' ? s.dmgValue() : (s.def ? s.def.dmg : 0)) : 0;
+    const base = Math.max(0, CMB_num(dv, 0)) * mult;
+    const cs = G.creatures;
+    const list = cs && cs.list;
+    const canDmg = !!(cs && typeof cs.damage === 'function');
+    const sb = cs && typeof cs.structureBetween === 'function' && s ? cs : null;
+    const tgt = this._boltTgt;
+    let hits = 0, nb = 0;
+    if (list && canDmg) {
+      const o = this._tOpts;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c === s || c.tamed || c.alive === false || c.state === 'dead' || c.state === 'unconscious' || !c.pos || !c.def) continue;
+        let dx = c.pos.x - x, dz = c.pos.z - z;
+        const d = Math.sqrt(dx * dx + dz * dz);
+        const r = CMB_rad(c);
+        if (d - r > R) continue;
+        const dy = c.pos.y - y;
+        if (dy > 6 || dy < -6) continue;
+        if (sb && sb.structureBetween(s, c)) continue;              // sheltered behind a wall / palisade
+        const fall = 1 - 0.5 * clamp(d / R, 0, 1);
+        if (d > 1e-3) { dx /= d; dz /= d; } else { const yw = s ? (s.yaw || 0) : 0; dx = Math.sin(yw); dz = Math.cos(yw); }
+        o.torpor = 0; o.source = s; o.knockback = knock * fall; o.dirX = dx; o.dirZ = dz; o.float = false;
+        const dmg = base * fall;
+        const res = cs.damage(c, dmg, o);
+        const shown = res && typeof res.amount === 'number' && res.amount === res.amount ? res.amount : dmg;
+        this._floatDamage(c, shown, 0, false, res);
+        const hy = c.pos.y + CMB_hgt(c, 1.4) * 0.55;
+        if (this._ready) this._burstSparks(c.pos.x, hy, c.pos.z, dx, dz, 4, CMB_PAL_BOLT, 3.5);
+        if (nb < CMB_BOLTS - 2) { tgt[nb * 3] = c.pos.x; tgt[nb * 3 + 1] = hy; tgt[nb * 3 + 2] = c.pos.z; nb++; }
+        hits++;
+      }
+    }
+    const p = G.player;
+    if (hits > 0 && p && s && p.mount === s && G.craft && typeof G.craft.addSkillXP === 'function') G.craft.addSkillXP('beastmaster', 2 * hits);
+
+    // ── fx ──
+    if (this._ready) this._thunderFx(x, y, z, R, nb);
+    CMB_sfx('thunder', 1, 0.95 + Math.random() * 0.1, x, y + 1, z);
+    if (p && p.pos) {
+      if (s && p.mount === s) CMB_shake(0.6);
+      else {
+        const dx = p.pos.x - x, dz = p.pos.z - z;
+        CMB_shake(0.6 * clamp(1 - Math.sqrt(dx * dx + dz * dz) / 45, 0, 1));
+      }
+    }
+    return hits;
+  }
+
+  // Ring + ground flash + bolts (sky strike, one to each of the first `nb` victims, the rest crawling over the ground)
+  // + a radial spark burst.
+  _thunderFx(x, y, z, R, nb) {
+    let ring = this._rings[0];
+    for (let i = 0; i < this._rings.length; i++) {
+      const r = this._rings[i];
+      if (r.t < 0) { ring = r; break; }
+      if (r.t > ring.t) ring = r;                                   // all busy → reuse the oldest
+    }
+    if (ring) {
+      let gy = y;
+      const w = G.world;
+      if (w && typeof w.getHeight === 'function') { const h = w.getHeight(x, z); if (h === h && h > gy - 3 && h < gy + 3) gy = Math.max(gy, h); }
+      ring.t = 0; ring.r = R;
+      ring.mesh.position.set(x, gy + 0.3, z);
+      ring.flash.position.set(x, gy + 0.25, z);
+      ring.mesh.scale.set(0.01, 1, 0.01);
+      ring.flash.scale.set(R * 0.55, 1, R * 0.55);
+      ring.mesh.material.opacity = 1; ring.flash.material.opacity = 0.9;
+      ring.mesh.visible = true; ring.flash.visible = true;
+    }
+    const tgt = this._boltTgt;
+    let k = 0;
+    // two bolts out of the sky onto the beast
+    for (let i = 0; i < 2; i++, k++) {
+      this._fireBolt(x + (Math.random() - 0.5) * 3, y + 15 + Math.random() * 4, z + (Math.random() - 0.5) * 3,
+        x + (Math.random() - 0.5) * 0.8, y + 2.4, z + (Math.random() - 0.5) * 0.8, 0.9);
+    }
+    // from the tusks into every victim
+    for (let i = 0; i < nb && k < CMB_BOLTS; i++, k++) {
+      this._fireBolt(x, y + 2.2, z, tgt[i * 3], tgt[i * 3 + 1], tgt[i * 3 + 2], 0.45);
+    }
+    // the rest crawls over the ground towards the ring
+    const w = G.world;
+    for (; k < CMB_BOLTS; k++) {
+      const a = Math.random() * 6.283, d = R * (0.55 + Math.random() * 0.45);
+      const ex = x + Math.sin(a) * d, ez = z + Math.cos(a) * d;
+      let ey = y + 0.3;
+      if (w && typeof w.getHeight === 'function') { const h = w.getHeight(ex, ez); if (h === h && h > y - 6 && h < y + 6) ey = h + 0.3; }
+      this._fireBolt(x, y + 0.5, z, ex, ey, ez, 0.35);
+    }
+    // radial spark burst
+    const pool = this._sparks;
+    for (let i = 0; i < 26; i++) {
+      const a = Math.random() * 6.283, v = 5 + Math.random() * 7;
+      pool.spawn(x, y + 0.6 + Math.random() * 1.6, z, Math.sin(a) * v, 1.5 + Math.random() * 4.5, Math.cos(a) * v,
+        0.07 + Math.random() * 0.06, 0.3 + Math.random() * 0.35, CMB_PAL_BOLT[(Math.random() * CMB_PAL_BOLT.length) | 0], 0);
+    }
+    this._burstPuffs(x, y + 0.4, z, 4, CMB_PAL_DUST, 0.6, 3);
+  }
+
+  _fireBolt(ax, ay, az, bx, by, bz, ampK) {
+    const bolts = this._bolts;
+    if (!bolts.length) return;
+    const b = bolts[this._boltNext];
+    this._boltNext = (this._boltNext + 1) % bolts.length;
+    b.ax = ax; b.ay = ay; b.az = az; b.bx = bx; b.by = by; b.bz = bz;
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    b.amp = Math.max(0.2, Math.sqrt(dx * dx + dy * dy + dz * dz) * 0.07 * ampK * 2);
+    b.life = CMB_BOLT_LIFE * (0.9 + Math.random() * 0.4);
+    b.t = b.life;
+    b.flick = 0;
+    b.line.visible = true;
+    b.mat.opacity = 1;
+    this._jagBolt(b);
+    // a few glowing sparks along the path give the thin line some body
+    const pool = this._sparks;
+    if (pool) {
+      for (let i = 0; i < 4; i++) {
+        const t = 0.25 + Math.random() * 0.75;
+        pool.spawn(ax + dx * t, ay + dy * t, az + dz * t, (Math.random() - 0.5) * 3, Math.random() * 2.5, (Math.random() - 0.5) * 3,
+          0.06 + Math.random() * 0.05, 0.18 + Math.random() * 0.2, CMB_PAL_BOLT[(Math.random() * CMB_PAL_BOLT.length) | 0], 0);
+      }
+    }
+  }
+
+  // New jagged path between the end points (zero offset at both ends). Written as segment pairs: strand A = the path,
+  // strand B = the path shifted by a few centimetres with its own small jitter (a thicker, forked look).
+  _jagBolt(b) {
+    const pos = b.pos, n = CMB_BOLT_PTS, half = (n - 1) * 6;
+    const ox = (Math.random() - 0.5) * 0.16, oy = 0.05 + Math.random() * 0.06, oz = (Math.random() - 0.5) * 0.16;
+    let px = b.ax, py = b.ay, pz = b.az, qx = b.ax, qy = b.ay, qz = b.az;
+    for (let i = 1; i < n; i++) {
+      const t = i / (n - 1), j = i === n - 1 ? 0 : Math.sin(t * Math.PI) * b.amp;
+      const x = b.ax + (b.bx - b.ax) * t + (Math.random() - 0.5) * 2 * j;
+      const y = b.ay + (b.by - b.ay) * t + (Math.random() - 0.5) * 2 * j;
+      const z = b.az + (b.bz - b.az) * t + (Math.random() - 0.5) * 2 * j;
+      const s = i === n - 1 ? 0 : 1, jj = j * 0.12;
+      const x2 = x + (ox + (Math.random() - 0.5) * jj) * s, y2 = y + (oy + (Math.random() - 0.5) * jj) * s, z2 = z + (oz + (Math.random() - 0.5) * jj) * s;
+      const o = (i - 1) * 6;
+      pos[o] = px; pos[o + 1] = py; pos[o + 2] = pz; pos[o + 3] = x; pos[o + 4] = y; pos[o + 5] = z;
+      pos[half + o] = qx; pos[half + o + 1] = qy; pos[half + o + 2] = qz; pos[half + o + 3] = x2; pos[half + o + 4] = y2; pos[half + o + 5] = z2;
+      px = x; py = y; pz = z; qx = x2; qy = y2; qz = z2;
+    }
+    b.attr.needsUpdate = true;
+  }
+
+  _updateThunderFx(dt) {
+    const rings = this._rings;
+    for (let i = 0; i < rings.length; i++) {
+      const r = rings[i];
+      if (r.t < 0) continue;
+      r.t += dt;
+      const k = r.t / CMB_RING_T;
+      if (k >= 1) { r.t = -1; r.mesh.visible = false; r.flash.visible = false; continue; }
+      const e = 1 - (1 - k) * (1 - k);                              // ease-out expansion
+      const s = Math.max(0.01, r.r * e);
+      r.mesh.scale.set(s, 1, s);
+      r.mesh.material.opacity = 1 - k * k;
+      const f = 1 - k * 1.7;
+      if (f > 0) r.flash.material.opacity = 0.9 * f; else r.flash.visible = false;
+    }
+    const bolts = this._bolts;
+    for (let i = 0; i < bolts.length; i++) {
+      const b = bolts[i];
+      if (b.t <= 0) continue;
+      b.t -= dt;
+      if (b.t <= 0) { b.t = 0; b.line.visible = false; continue; }
+      b.flick -= dt;
+      if (b.flick <= 0) {
+        b.flick = 0.03 + Math.random() * 0.03;
+        this._jagBolt(b);
+        b.mat.opacity = (0.45 + Math.random() * 0.55) * Math.sqrt(b.t / b.life);
+      }
+    }
+  }
+
+  // ── ember trail of the summoned, running fire horse ──────────────────────────────────────────
+  _updateEmberTrail(dt) {
+    const cs = G.creatures;
+    const c = cs && typeof cs.summonedElemental === 'function' ? cs.summonedElemental() : null;
+    const on = !!(c && c.elem === 'fire' && c.alive !== false && c.state !== 'dead' && c.state !== 'unconscious' && c.running && c.pos);
+    if (on) {
+      const f = CMB_form(c), em = f && f.ember ? f.ember : null;
+      this._embSrc = c;
+      this._embDps = em && em.dps > 0 ? em.dps : CMB_EMBER_DPS;
+      this._embBurnT = em && em.t > 0 ? em.t : CMB_EMBER_BURN_T;
+      this._embR = em && em.r > 0 ? em.r : CMB_EMBER_R;
+      const life = em && em.life > 0 ? em.life : CMB_EMBER_LIFE;
+      const x = c.pos.x, z = c.pos.z;
+      if (!this._embHas) { this._embHas = true; this._embLX = x; this._embLZ = z; this._dropEmber(x, c.pos.y, z, life); }
+      else {
+        let dx = x - this._embLX, dz = z - this._embLZ;
+        let d = Math.sqrt(dx * dx + dz * dz);
+        if (d > 12) { this._embLX = x; this._embLZ = z; this._dropEmber(x, c.pos.y, z, life); }      // teleport / summon
+        else if (d >= CMB_EMBER_STEP) {
+          dx /= d; dz /= d;
+          for (let n = 0; d >= CMB_EMBER_STEP && n < 4; n++) {
+            this._embLX += dx * CMB_EMBER_STEP; this._embLZ += dz * CMB_EMBER_STEP; d -= CMB_EMBER_STEP;
+            this._dropEmber(this._embLX, c.pos.y, this._embLZ, life);
+          }
+          if (d >= CMB_EMBER_STEP) { this._embLX = x; this._embLZ = z; }
+        }
+      }
+      if (this.time - this._embSfxT >= CMB_EMBER_SFX_GAP) {
+        this._embSfxT = this.time;
+        CMB_sfx('flame', 0.3, 0.9 + Math.random() * 0.2, x, c.pos.y + 0.5, z);
+      }
+    } else this._embHas = false;
+
+    if (this._embAlive <= 0) return;
+    // age the patches, glow + embers
+    const e = this._emb, mesh = this._embMesh, pool = this._embers;
+    let alive = 0;
+    for (let i = 0; i < CMB_EMBER_N; i++) {
+      const p = e[i];
+      if (p.t <= 0) continue;
+      p.t -= dt;
+      if (p.t <= 0) { p.t = 0; mesh.setMatrixAt(i, CMB_m4.makeScale(0, 0, 0)); continue; }
+      alive++;
+      const k = p.t / p.life;                                       // 1 → 0
+      const age = p.life - p.t;
+      const grow = age < 0.15 ? age / 0.15 : 1;
+      const s = p.r * p.vs * (0.55 + 0.45 * grow) * (0.85 + 0.15 * k);
+      CMB_q1.identity();
+      CMB_scl.set(s, 1, s);
+      mesh.setMatrixAt(i, CMB_m4.compose(CMB_v4.set(p.x, p.y + 0.06, p.z), CMB_q1, CMB_scl));
+      const fl = (0.75 + 0.25 * Math.sin(this.time * 23 + i * 1.7)) * k;
+      mesh.setColorAt(i, CMB_col.setRGB(1.0 * fl, 0.38 * fl * (0.6 + 0.4 * k), 0.08 * fl));
+      // embers drift up from the glowing ground
+      p.em += dt * 4.5 * k;
+      while (p.em >= 1) {
+        p.em -= 1;
+        pool.spawn(p.x + (Math.random() - 0.5) * p.r, p.y + 0.1, p.z + (Math.random() - 0.5) * p.r,
+          (Math.random() - 0.5) * 0.8, 0.8 + Math.random() * 1.2, (Math.random() - 0.5) * 0.8,
+          0.045 + Math.random() * 0.035, 0.45 + Math.random() * 0.45, CMB_PAL_SPARK[(Math.random() * CMB_PAL_SPARK.length) | 0], 0);
+      }
+    }
+    this._embAlive = alive;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    if (alive === 0) { mesh.visible = false; this._embTick = 0; return; }
+
+    // every 0.2 s: wild, conscious creatures on a glowing patch catch fire
+    this._embTick -= dt;
+    if (this._embTick > 0) return;
+    this._embTick = CMB_EMBER_TICK;
+    const list = cs && cs.list;
+    if (!list || typeof cs.applyStatus !== 'function') return;
+    const src = this._embSrc, bo = this._burnOpts;
+    // a horse that went back to the spirit realm leaves its glowing trail to its owner (kills still count)
+    bo.dps = this._embDps; bo.t = this._embBurnT; bo.src = src && src.alive !== false ? src : 'player';
+    for (let j = 0; j < list.length; j++) {
+      const t = list[j];
+      if (!t || t === src || t.tamed || t.alive === false || t.state === 'dead' || t.state === 'unconscious' || !t.pos || !t.def) continue;
+      const rr = this._embR + CMB_rad(t), r2 = rr * rr;
+      for (let i = 0; i < CMB_EMBER_N; i++) {
+        const p = e[i];
+        if (p.t <= 0) continue;
+        const dx = t.pos.x - p.x, dz = t.pos.z - p.z, dy = t.pos.y - p.y;
+        if (dx * dx + dz * dz < r2 && dy > -2 && dy < 2.5) { cs.applyStatus(t, 'burn', bo); break; }
+      }
+    }
+  }
+
+  _dropEmber(x, y, z, life) {
+    // no fire on water
+    const w = G.world;
+    if (w && typeof w.getHeight === 'function') {
+      const h = w.getHeight(x, z);
+      if (h === h && h < WATER_LEVEL - 0.05 && y < WATER_LEVEL + 0.3) return;
+      if (h === h && h > y - 1.5 && h < y + 1.5) y = Math.max(y, h);
+    }
+    const p = this._emb[this._embNext];
+    this._embNext = (this._embNext + 1) % CMB_EMBER_N;
+    p.x = x; p.y = y; p.z = z; p.life = life; p.t = life; p.r = this._embR; p.em = Math.random(); p.vs = 0.7 + Math.random() * 0.45;
+    this._embAlive++;
+    if (this._embMesh) this._embMesh.visible = true;
+  }
+
+  // Burning animals (Creature.burnT > 0, ticked by creatures) shed embers.
+  _updateBurnFx(dt) {
+    this._burnFxT -= dt;
+    if (this._burnFxT > 0) return;
+    this._burnFxT = 0.09;
+    const list = G.creatures && G.creatures.list, p = G.player;
+    if (!list || !p || !p.pos) return;
+    const pool = this._embers;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c || !(c.burnT > 0) || c.alive === false || !c.pos || !c.def) continue;
+      const dx = c.pos.x - p.pos.x, dz = c.pos.z - p.pos.z;
+      if (dx * dx + dz * dz > 14400) continue;
+      const r = CMB_rad(c), h = CMB_hgt(c, 1.2);
+      for (let n = 0; n < 2; n++) {
+        pool.spawn(c.pos.x + (Math.random() - 0.5) * r * 1.4, c.pos.y + h * (0.3 + Math.random() * 0.6), c.pos.z + (Math.random() - 0.5) * r * 1.4,
+          (Math.random() - 0.5) * 0.9, 0.9 + Math.random() * 1.3, (Math.random() - 0.5) * 0.9,
+          0.05 + Math.random() * 0.04, 0.4 + Math.random() * 0.4, CMB_PAL_SPARK[(Math.random() * CMB_PAL_SPARK.length) | 0], 0);
+      }
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════

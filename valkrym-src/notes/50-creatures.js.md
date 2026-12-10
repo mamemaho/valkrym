@@ -250,3 +250,102 @@ the frame can overlap it by a few cm for the single frame in which `_doorT` drop
 `G.building.raycast` scans every piece (bbox reject): measured 0.15 ms per `G.creatures.update` for 6 wolves blocked at
 a hut inside a 285-piece base — a hash-based short raycast in 70-building would cut this further. The outer 12 × 12 cm corner square where two snapped walls meet is not covered by any wall box
 in 70-building (`BLD_DEFS.wall.boxes` stop at ±2 m) — not observed to matter.
+
+
+## v4 – Elemental companions (CONTRACT §21.6) — AS BUILT
+
+**Creature** (fields owned here, never on `def`): `elem` (`null | 'fire' | 'frost' | 'thunder' | 'shadow'`), `form()` →
+`ELEMENTALS[species]` (or null), `setElem(id, keepRatio = true)` (like `setAlpha`: `scl = form.scale` → `rad / hgt / atkR /
+fitsDoor`, maxHp × `hpMult` inside `setLevel` next to the alpha factor, model scale, look via `Models.elementalLook` kept in
+`c._elemFx` and updated in the full-LOD path with a reused `{ speed, running, ridden }`), `speedMult()` (= form `speedMult` ×
+frost `slowK` while `slowT > 0`; applied to `want` at the top of `_go` and to walk AND gallop top speed in `drive`; the
+`running` / gallop thresholds scale with it), `canRide()` (`alive && tamed && (elem ? true : rideable && saddled)`; used by
+`mount()`, `getInteractable`, and by player / UI / minimap). `drive`: no stamina drain at the gallop for `form.freeGallop`.
+`CRT_RIDE.wolf` as in the contract except `pivot` (see deviations). Elementals keep their saddle if they had one;
+`unequipSaddle` no longer dismounts an elemental.
+
+**Status effects** (`G.creatures.applyStatus(c, 'slow', { k, t })` / `applyStatus(c, 'burn', { dps, t, src })` → bool): wild animals
+only (tamed / player never). Refresh = longer remaining time and stronger effect win. Ticked in the shared timer block of
+`_updateCreature` with the LOD step (also while unconscious). Slow: `Models.tintCreature(model, 'frost')` on start, `null` at
+the end. Burn: every 0.5 s `damage(c, burnDps · 0.5, { source: burnSrc, float: true })` (own opts object); a source that
+left the world counts as none. Taming completes → status cleared.
+
+**damage()**: `amount *= form.dmgTakenMult`; the result carries `amount` (effective). Lethal damage on an elemental banishes it
+(result `banished: true`, `killed: false`): `hp` = 30 % at once, then `_dismiss(c, banish)` → record `hp 30 %`, `rest 60`, notify
+„<Name> kehrt erschöpft ins Geisterreich zurück.“ (`warn`). Hits that land while the creature loop runs (bites, burn, stomp,
+`damagePlayer` on a ridden elemental) are queued (`c._banishQ`) and executed right after the loop — `list` is never spliced
+during the loop; further damage on a queued creature is ignored. `release()` of an elemental is refused (warn text of §21.6.1).
+
+**Abilities**: frost roar additionally slows every creature it damages (`form.frost`, sound `frost`); thunder stomp keeps the
+harvest / dust / ring and replaces the damage loop by `G.combat.lightningShockwave(c, x, groundY, z, form.thunder.radius)` (falls
+back to the old loop if combat lacks it); `_strike` of an elemental vs a Creature → `G.combat.elementalStrike(c, t, dmg, opts)`
+(fallback `damage`).
+
+**Ritual** (`ritualCost`, `ritualCandidates`, `performRitual`) as in §21.6.2. Reasons in this order: „Ist bereits ein
+Elementar-Gefährte“ · „Bewusstlos“ · „Zu weit vom Altar entfernt“ · „Es fehlt: 2× Eisenbarren, 150 Hacksilber“ (missing items as
+`n× Name`, missing silver as plain „N Hacksilber“). Payment: `inv.has` + `craft.silver` checked first, then `spendSilver`, then
+`inv.consume` (refund via `addSilver` if that ever failed). Effects: ritual fx at the altar (terrain height), summon fx at the
+animal, sound `ritual`, `summon` 1.6 s later; XP `form.xp` + beastmaster 40; notify `'tame'`; events `ritualDone`,
+`elementalsChanged`, `creaturesChanged`.
+
+**Summon / dismiss / spirits** (§21.6.3): `_spirits` = records (`_saveCreature` + `elem`, `rest`, `maxHp`). `boundElementals()`
+(fresh array; live first; `rest` in s with one decimal), `summonedElemental()` (no allocation), `summonElemental(id)`,
+`dismissElemental(c?)`. Refusal order: dead · boat · swimming · rest („… (0:42).“, `CRT_mmss`) · global cooldown 2 s („Die Runen
+sammeln noch Kraft …“) · no spot. Spot: 16 directions (beside the player first, right/left, fanning to front/back) × radii
+2.5 / 4.5 / 7 m + body radius; height ≥ WATER_LEVEL + 0.1, slope ≤ 0.8, not `isWater`, `G.world.collide` / `G.building.collide`
+do not push, `G.building.raycast` and `G.world.raycastStatic` from the player's chest to the spot free. The record is restored
+through `_restore` (same id, inv, level, name, saddle, hp; `elem` applied before hp), mode `follow`, scale-in 0.5 s (cubic),
+summon fx in the form colour, sound `summon`, notify `'tame'`. Dismiss: ridden → `dismount()` (player set down beside, emits
+`'mountChanged'`), record → `_spirits`, `c.inv.clear()` (the pack lives in exactly one place), removal from `list` / `_tamed`
+(`_reslot`) / `_near`, bar detached, `_purgeRefs` (other creatures' `target` → `_dropTarget`, `warnTarget`, `hitWho`, `lost`,
+`burnSrc`, packs' `target`, `_pTarget`, `_interC`, `_inter.creature`, `_lblC`, `_gapFor`, rumour, `_pMount`, `mounted`, bars),
+`c.alive = false`, `state 'dead'`; the model shrinks away over 0.4 s (`_vanish`, removed afterwards; immediately if hidden),
+dismiss fx, sound `dismiss`, notify `'info'`. Spirits heal 1 % max hp/s and count `rest` down in `update`.
+
+**Fast travel**: listener `'playerTeleported'` → `_playerTeleported`: the summoned elemental (unless ridden, any mode) and every
+companion in mode follow / aggressive within 150 m of `from` → `_teleportToPlayer` (a hunt in progress is dropped first).
+`_teleportToPlayer` now also rejects spots that `G.world.collide` pushes (village houses, rocks) for the first 9 tries.
+
+**Effects**: two `Models.createSummonFx()` instances (built in `init`, children of `G.creatures.group`; `_fxA` summon, `_fxB` ritual +
+dismiss; whichever is free if the preferred one still plays), updated in `_updateFx` while `active`. No lights. Elemental name tags
+are drawn in the form's `css` colour.
+
+**Save**: tamed / ko / alpha records gain `elem` (null = none); `spirits: [record + elem + rest + maxHp]` (copies).
+`deserialize`: after `_clear()` (which also empties spirits, cooldown, queue, vanishing models) the live tamed are restored with
+their form; if a save holds more than one live elemental the extra ones go to the spirit realm quietly; then `_restoreSpirit`
+normalizes each spirit (unknown species / wrong form / an id already live or already a spirit → skipped; level clamp, `maxHp`
+recomputed from the level formula, hp clamp 1..maxHp, rest clamp 0..600) and lifts `_nextId` above every id. Old saves: no
+fields → no elementals. Emits `'elementalsChanged'` after a load.
+
+**Extensions / deviations**
+- `CRT_RIDE.wolf.pivot` is **0.32**, not the contract's 3.2: `pivot` is the minimum speed factor while turning hard
+  (`clamp(…, pivot, 1)`); 3.2 would make the clamp return 3.2 → the wolf would run at 3.2× speed whenever it turns. `drive` also
+  clamps `pivot` to ≤ 1 now. `gallopTurn: 1.8` is used as given (the wolf turns faster at the gallop).
+- `ritualCandidates` lists animals up to **30 m** from the altar (the contract's reason „Zu weit vom Altar entfernt“ (> 12 m) would
+  otherwise never appear); only those within 12 m can be `ok`. Each entry also has `dist`.
+- `performRitual(c, x, z, opts)`: optional `opts.free === true` skips tribute and distance (debug / tests); `G.debug.elemental`
+  in 99-loop uses `setElem` directly instead, which works too.
+- `damage()` result: extra `banished: true` on a banishing hit.
+- `summonElemental(id)` of the one already summoned → `{ ok: true }` without change. Unspecified refusal texts: „Im Tod kannst du
+  keinen Gefährten rufen.“, „Dieser Gefährte ist nicht an deinen Runen-Talisman gebunden.“, „Die Beschwörung ist misslungen.“;
+  `dismissElemental` with none summoned → `{ ok: false, reason: 'Kein Elementar-Gefährte ist gerufen.' }`. Failed API calls play `error`.
+- The 2 s cooldown starts with a successful `summonElemental` only (a ritual or a dismiss does not start it).
+- `dismissElemental` called while the creature loop runs is deferred to right after it (returns `{ ok: true }`).
+
+**Test**: private scenario (scratch, not in the repo) covering ritual refusal / payment / XP / event / hp × 1.25, fire gallop
+20.25 m/s with unchanged stamina, wolf scale 1.35 + saddle-less mount + 13.5 m/s gallop, slow / burn, dismiss / summon /
+cooldown / banish (API and inside the frame loop by wild wolves), release refusal, swim refusal, save → mutate → load (elem,
+spirits, ids, pack contents), old save, fast-travel follow, thunder stomp (wild hurt, tamed + player not), light count — 54/54;
+g2 (v3 walls) 38/38, s3, s4a, s4b, s7, v2, r12 pass.
+
+v4 final fix round:
+- `performRitual`: a saddled animal gives its saddle back before the transformation (`_giveLoot` into the bag, overflow into the animal's
+  own pack — never lost); `saddled = false`, model saddle off. `equipSaddle` refuses an elemental („Ein Elementar-Gefährte trägt dich ohne
+  Sattel.“, info). An elemental from an older save that still wears a saddle can take it off in its tame view (UI shows the saddle slot then).
+- Three `createSummonFx` instances (`_fxA/_fxB/_fxC`, was two): a ritual with another elemental summoned plays dismiss + ritual + summon at
+  once. `_playFx` prefers A for 'summon', B for 'ritual' / 'dismiss', takes any free instance when the preferred one runs, and only when all
+  three run restarts one that is not showing 'ritual' (instances carry `_crtVar`).
+- `_restoreSpirit`: a spirit record whose id already lives (or already rests) is still skipped, but its pack is merged (`_mergeSpiritPack`)
+  into the live animal's pack / the kept spirit record; currency → `G.craft.addCurrency`. Only edited / imported saves hit this.
+- `_purgeRefs`: a removed tamed creature (dismissed elemental) leaves `'player'` as the burn source of the creatures it set alight, so
+  ember kills keep counting for the owner.

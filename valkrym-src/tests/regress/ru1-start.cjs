@@ -1,4 +1,4 @@
-// start screen: overwrite confirmation, save summary, M / sound button
+// start screen: overwrite confirmation, save summary, K / sound button (v4: K mutes, M is the world map)
 const { open } = require('./ulib.cjs');
 const out = {}; const A = [];
 const ok = (name, cond, info) => { A.push({ name, ok: !!cond, info }); };
@@ -8,11 +8,11 @@ const KEY = 'valkrym_save_v1';
   const p = s.page;
   const stored = () => p.evaluate((k) => { const r = localStorage.getItem(k); return r ? JSON.parse(r).craft.level : null; }, KEY);
   const vis = (sel) => p.evaluate((q) => { const e = document.querySelector(q); return !!e && getComputedStyle(e).display !== 'none' && e.getClientRects().length > 0; }, sel);
-  // --- A: no save → M works on the title screen, one click starts
+  // --- A: no save → K works on the title screen, one click starts
   out.A0 = await p.evaluate(() => ({ order: [...document.querySelectorAll('.st-buttons > button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.id), muteLbl: document.getElementById('start-mute-lbl').textContent, muted: window.VALKRYM.audio.muted }));
-  await p.keyboard.press('KeyM'); await p.waitForTimeout(700);
+  await p.keyboard.press('KeyK'); await p.waitForTimeout(700);
   out.A1 = await p.evaluate(() => ({ muted: window.VALKRYM.audio.muted, lbl: document.getElementById('start-mute-lbl').textContent, cls: document.getElementById('start-mute').className }));
-  ok('M on the title screen mutes and the button shows it', out.A1.muted === true && out.A1.lbl === 'Ton aus' && /muted/.test(out.A1.cls), out.A1);
+  ok('K on the title screen mutes and the button shows it', out.A1.muted === true && out.A1.lbl === 'Ton aus' && /muted/.test(out.A1.cls), out.A1);
   await p.screenshot({ path: s.SHOTS + 'ru1-start-muted.png' });
   await p.click('#start-mute'); await p.waitForTimeout(500);
   out.A2 = await p.evaluate(() => ({ muted: window.VALKRYM.audio.muted, lbl: document.getElementById('start-mute-lbl').textContent, focus: document.activeElement && document.activeElement.id }));

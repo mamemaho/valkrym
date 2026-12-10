@@ -10,7 +10,9 @@ G.debug.setTime(0.45);
   for (let i = 0; i < G.inv.slots.length; i++) G.inv.slots[i] = { id: 'spear', count: 1 };
   G.events.emit('invChanged', G.inv);
   const s0 = C.silver, n0 = NOTES.length;
-  const r1 = W._openTreasure(t);
+  // (loot is random: a roll with only Hacksilber would legitimately open with a full bag → force item drops for this check)
+  const rnd = Math.random; Math.random = () => 0.01;
+  let r1; try { r1 = W._openTreasure(t); } finally { Math.random = rnd; }
   ok('full bag: chest refuses to open, nothing handed out', r1 === false && !t.opened && C.silver === s0 && NOTES.slice(n0).some((n) => /schaffe erst Platz/.test(n.t)), NOTES.slice(n0).map((n) => n.t));
   G.inv.deserialize(saved);
   const r2 = W._openTreasure(t);

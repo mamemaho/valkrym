@@ -175,3 +175,64 @@ Assumptions / things the neighbours should know:
 - Frame order unchanged. The cutaway of own buildings (70-building `updateCutaway`) is run by the player right before its camera
   and skipped by the later `building.update()` of the same step (once-per-step flag, cleared by `building.update()`); while the
   game is paused (pause menu, death screen) nothing of it runs, so walls / roofs keep their state until the world runs again.
+
+## v4 – Save slots, files, settings, debug (contract §21.2, §21.13)
+
+Delivered in `99-loop.js` (new private names `LOOP_*` only; frame / init order, autosave, `beforeunload`, `pagehide`,
+`visibilitychange`, `hasSave()`, `info()`, `clear()` unchanged):
+- `LOOP_SAVE_KEYS` / `LOOP_LOAD_ORDER` end with `'minimap'` (fog restored last = around the restored player).
+  tests/s7.js + s7.body.js line 77 order list updated accordingly.
+- `SaveSystem._collect()` → save object or `null` (a throwing `serialize()` is logged as before); `save()` now uses it.
+  `_apply(data, { silent, skipAudio })` = old `load()` body; closes an open modal (`G.ui.modal` → `closeMenus()`) first;
+  `this._failed` = number of sections whose `deserialize` threw. `load({ silent, slot })` (slot 0..3, default 0; slots > 0 skip `audio`).
+- `_readRaw(slot = 0)` / `_read(slot = 0)`: keys via `SaveFormat.slotKey` (fallback table when core has none); lenient check
+  unchanged. `_mem` fallback is slot 0 only; **change**: after a refused storage write (`persistent === false`) `_mem` is
+  preferred over the (older) stored autosave — before, `load()` would have returned the stale stored save after a quota error.
+- `slotInfo(i)` (0..3), `saveSlot(i)` (1..3; notifies „In Slot 2 gespeichert“ / „Speichern fehlgeschlagen“ warn),
+  `loadSlot(i)` (0..3; `_apply` silent + own notify „Slot 2 geladen“ / „Spielstand geladen“, „… (teilweise beschädigt)“ warn;
+  rewrites the autosave when started), `deleteSlot(i)` (1..3; „Slot 2 gelöscht“; empty slot → false + „Slot 2 ist leer“ warn).
+  Slot indices may be numbers or numeric strings (`data-slot`).
+- `exportText()` (wrapped `_collect()` while started, the stored autosave on the title; null = nothing),
+  `importText(text)` → `{ ok, reason, pending }` (always all three fields). Invalid → nothing touched. Started → `_apply`
+  silent + skipAudio, `save(LOOP_SILENT)`, notify „Spielstand aus Datei geladen“. Title → JSON of the bare save written to
+  `SAVE_KEY` (in-memory fallback if storage refuses) → `pending: true`.
+- `settings` `{ v:1, sens, volume, muted }`, `storeSettings()` (from `G.input.sensitivity` / `G.audio.volume|muted`; true when stored),
+  `applySettings()` at boot: autosave audio first, then the record (only present fields) via `G.audio.deserialize`, then
+  `G.input.sensitivity = clamp(sens, 0.3, 2.5)` (default 1).
+- `GameLoop.start({ load, slot })`: `G.save.load({ silent:true, slot })`; slot > 0 and loaded → `save(LOOP_SILENT)` right after `started = true`.
+- Welcome hint: „[Tab] Inventar & Handwerk · [B] Bauen · [M] Karte · [Esc] Pause & Speichern“.
+- `G.debug.elemental(species = 'horse', dx = 4, dz = 0)` → Creature | null: `spawn(…, { tamed, level: 5 })`, dismisses another
+  summoned elemental (`summonedElemental` / `dismissElemental` when present), `c.setElem(ELEMENTALS[sp].id, false)`, full hp,
+  emits `'elementalsChanged'` + `'creaturesChanged'`. No tribute, no XP, no ritual fx.
+  `G.debug.altar()` → tp 3.5 m in front of `village.altar` (along its yaw), facing it, returns `{x,y,z}` | null (world counts exactly 3.5 m as in reach).
+  `G.debug.revealAll()` → `G.minimap.revealAll()` if present, else `revealAt(0, 0, WORLD_SIZE)`; returns `exploredShare()` (null without fog).
+  `G.debug.slots()` → `[slotInfo(0..3)]`.
+
+Deviations / assumptions:
+- `loadSlot(0)` with no autosave notifies „Keine automatische Sicherung vorhanden“ (contract only gives the slot text).
+- `importText` before `G.state.ready` / while loading → `{ ok:false, reason: 'Das Spiel lädt noch – bitte einen Moment warten.' }`.
+- `load()` of slot 0 still applies the save's audio (contract "as before"), so „Saga fortsetzen“ may override a mute set on the
+  title screen after the last save; UI may call `G.save.storeSettings()` / re-apply if that matters.
+
+Verified (private build, scratch scenario `scratchpad/mod-loop/l1.body.js`, 39/39): slot save/info/load/delete incl. modal close,
+`'loaded'` once, volume/mute kept on slot load, autosave rewritten, export wrapper + all keys incl. `minimap`, 7 invalid imports
+refused with nothing touched, import + bare import, title import pending → `start({load:true})`, `start({load:true, slot:1})`
+rewrites the autosave, title export = autosave, settings record store/apply/clamp, debug helpers (altar prompt shown).
+Regression: smoke, 7, 8, v1, v2, v3, g1, rfinal all PASS, 0 errors / warnings.
+
+v4 integration: `_apply` calls `_reapplySound()` after a load that restored the `audio` section (slot 0): volume / mute of the
+per-machine settings record (`SaveFormat.SETTINGS_KEY`) win over the save's audio, so a mute chosen on the title screen survives
+„Saga fortsetzen“. Slots 1..3 skip audio as before.
+
+v4 final fix round:
+- Title import (`importText` before the start) calls `storeSettings()` first: this machine's volume / mute is pinned in the settings record,
+  so the slot-0 load that follows (and every later boot) overrides the file's `audio` section. Before, a file from another machine could
+  start the game muted / quiet and keep it so after a reload.
+- Undo copy `LOOP_PREV_KEY = 'valkrym_save_prev'` (never exported, never in a save): `backupAuto()` stores the running game (`_collectJSON`)
+  or, on the title, the stored autosave before anything replaces the autosave — `load()` while started (pause „Laden“), `loadSlot`,
+  `importText` (both branches), `GameLoop.start({ slot > 0 })` and a new saga started on the title (`start()` without load), „Neue Saga“ (UI). `prevInfo()` → summary (+ `bad`) | null; `restorePrev()`
+  (started only) swaps: applies the copy (sound kept), autosaves it, the replaced state becomes the new copy. If the autosave write hits the
+  quota, `save()` drops the copy and retries once.
+- Strict slots: `loadSlot(i)` (all i) and `load({ slot > 0 })` run `SaveFormat.validate` (`LOOP_strictReason`); a failure notifies
+  „Slot 2 ist beschädigt: <reason>“ (warn) and returns false — nothing applied, autosave untouched. `slotInfo(i)` adds `bad: <reason>` to the
+  summary of such a slot. „Saga fortsetzen“ (`load()` slot 0) keeps the lenient check.

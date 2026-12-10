@@ -47,7 +47,7 @@
 - Karve: only on water ≥ 0.5 m deep, land within 15 m, no other boat within ~5.5 m, workbench within 12 m of the
   placement point or of the player → `G.boats.spawn(x, z, yaw)`; the cost is refunded if spawn fails.
 - XP per placement: `clamp(round(sum(cost) / 5), 2, 16)`.
-- Demolish (KeyX / `demolishAimed()`): 50 % refund (floored per item). Refused with a reason instead of cascading:
+- Demolish (KeyX / `demolishAimed()`): 80 % refund since v4 (`BLD_REFUND`, floored per item; was 50 %). Refused with a reason instead of cascading:
   foundation with walls / roof / furniture on it, a wall or roof that still carries a roof, a chest whose contents do
   not fit into the player's inventory (contents are moved first).
 
@@ -140,3 +140,45 @@ are unchanged (arrows and the animals' line of sight still meet full-height wall
 - Test: `tests/gameplay/g3.js` (1-cell hut through the real build mode, 2-cell house, door threshold, collision, both raycast
   modes, camera distance incl. pitch −0.3, per-frame camera / roof tracking while walking in and out (camera over the hut and
   towards the camera), V inside / outside / 30 m, automatic mode off, build mode, reload, death).
+
+## v4 – Rune altar piece, demolish highlight, 80 % refund (CONTRACT §21.5 / §21.10)
+- **Refund**: `demolishAimed()` hands back `Math.floor(cost × BLD_REFUND + 1e-9)` per item (`BLD_REFUND = 0.8`; the epsilon only
+  guards against binary rounding of 0.8). Notify text unchanged („<Name> abgerissen · +16 Holz, …“). Workbench → +16 Holz, +6 Stein,
+  +4 Pflanzenfaser; palisade → +9 Holz (tests/s5.js:201 still expects the old 50 % = +6 → must be updated by its owner).
+- **Highlight**: `_hl` outline (`bld:aimed`) is now 0xff4a3a, opacity 0.75; new translucent box `_hlFill` (`name 'bld:aimedFill'`,
+  `MeshBasicMaterial` 0xff3a2a, transparent, depthWrite false, fog false, renderOrder 11, no shadows) shares the unit box geometry and
+  the exact transform of the outline; opacity pulses `0.31 ± 0.07` (0.24–0.38; raised from 0.12–0.22 in the fix round – the fill was barely visible on dark wood in daylight). When the aimed piece cannot be torn down
+  (`_demolishBlock(p) !== ''`) both outline and fill turn amber 0xffb040. Public field **`aimedBlock`** = that reason
+  („Zuerst die Wände entfernen“, „Zuerst das Dach entfernen“, „Zuerst die Einrichtung entfernen“, „Trägt noch ein Dach“) or '' –
+  cached per aimed piece, recomputed when the target changes or any piece is added / removed (`_aimedDirty`). Not covered: a chest
+  whose contents do not fit into the bag (only detected when X is pressed). Outline + fill are hidden and `aimedBlock = ''`
+  outside build mode, while gameplay input is blocked (menu), with no target, on `exit()` and in `_clearAll()`.
+- **Piece `rune_altar`**: `BLD_DEFS.rune_altar = { kind: 'free', hx: 1.3, hz: 1.3, y0: -0.4, y1: 2.4, br: 1.85, circle: 1.15,
+  maxSlope: 0.45, solid: true, interact: 'altar', ir: 1.2 }` – placed like every free piece (terrain or deck, 22.5° steps, „Zu steil“,
+  „Platz belegt“, village ban „Im Dorf darf nicht gebaut werden“), collides as a 1.15 m circle, raycasts as its box.
+  `BLD_LABELS.altar = '[E] Runen-Opferaltar – Seelen-Ritual'`; E → `G.ui.openRitual({ x, y, z, kind: 'piece', piece: p })`
+  (guarded: without `openRitual` a warn-notify „Das Seelen-Ritual ist hier noch nicht möglich.“).
+- **Look**: `_buildMesh` adds `Models.createRuneAltar({ variant: 'piece' }).group` into the piece group and keeps the returned object as
+  `p._altar`. If the factory is missing, throws or returns no `group`, a procedural stand-in (`BLD_fallbackAltar`: two octagonal granite
+  steps, rune monolith, offering slab with ember bowl + flame meshes, four rune posts; per-instance `MeshBasicMaterial` glow, same
+  `update(dt, t, { flare, near })` interface, `_bld: true`) is used, so an altar is never invisible. Only the stand-in's own glow
+  materials are disposed on removal (`BLD_freeAltar`); Models' cached geometry / materials are never touched.
+- **Ghost**: built lazily on first selection (`_makeAltarGhost`, not in `init`): one more altar instance; every mesh gets the shared ghost
+  material (no shadows, renderOrder 12), sprites / points / lines are hidden.
+- **Animation**: `_updateAltars(dt)` (end of `update`) calls `p._altar.update(dt, this._time, o)` for every altar within
+  `BLD_ALTAR_RANGE` 60 m of the player (camera before the start), with one reused `o = { flare, near }`: `near` = player within 12 m,
+  `flare` = `p._flare`, set to 1 by `'ritualDone'` (`{ x, z }`, falls back to `creature.pos`) within 3 m of the altar and decaying
+  linearly to 0 over 3 s. An `update` that throws is switched off for that piece (`p._altarOff`), never re-thrown.
+- Bookkeeping: `this._altars` (placed altars) is maintained by `_addPiece` / `_removePiece` / `_clearAll`; altars are saved like every
+  piece (`{ u, id: 'rune_altar', x, y, z, r, hp }`), no extra fields. No new lights. New top-level names: `BLD_REFUND`,
+  `BLD_ALTAR_RANGE`, `BLD_ALTAR_NEAR`, `BLD_ALTAR_FLARE_R`, `BLD_ALTAR_FLARE_T`, `BLD_HL_RED`, `BLD_HL_FILL`, `BLD_HL_BLOCK`,
+  `BLD_geoAltar`, `BLD_geoAltarGlow`, `BLD_fallbackAltar`, `BLD_altarModel`, `BLD_freeAltar`.
+- The v3 cutaway is untouched (the altar is a free piece, never part of a building).
+- Scratch test (not in the repo): altar unlock / place via build mode / ghost material / E → `openRitual` payload / collision / flare
+  set + decay / save-load / refund 48 Stein · 6 Eisenbarren · 9 Feuerstein / village ban; workbench highlight red + pulse, refund
+  16/6/4; blocked foundation amber + `aimedBlock`; light count unchanged — 30/30 pass. g3 (cutaway) 54/54, r15 15/15.
+
+v4 final fix round: demolishing a chest that still holds items first checks that its contents AND the 80 % refund fit into the bag
+together (`_chestFits`: tops up existing stacks, then counts empty slots; currency → wallet; one reused `Map`, only on X). If not, nothing
+moves and X refuses with „Inventar voll – Inhalt und Material der Truhe passen nicht ins Gepäck“ (before, the contents filled the last
+slots and the refund was lost). The highlight stays red for such a chest (aimedBlock comes from `_demolishBlock` only, §21.15).

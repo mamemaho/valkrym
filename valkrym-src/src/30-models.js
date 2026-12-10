@@ -267,6 +267,14 @@ class MDL_Builder {
     return this._add(g, x, y, z, rx, ry, rz);
   }
 
+  // v4: flat regular polygon facing +Y (vertices at t0 + k·2π/seg from +X) with planar, metre-scaled UVs.
+  disc(r, seg, x, y, z, t0) {
+    const g = new THREE.CircleGeometry(r, seg, t0 || 0);
+    g.rotateX(-MDL_HPI);
+    MDL_scaleUV(g, 2 * r / MDL_TILE * this.uvk, 2 * r / MDL_TILE * this.uvk);
+    return this._add(g, x, y, z, 0, 0, 0);
+  }
+
   // Upper hemisphere (open at the bottom).
   dome(r, x, y, z, rx, ry, rz, ws = 8, hs = 4) {
     const g = new THREE.SphereGeometry(r, ws, hs, 0, MDL_TAU, 0, MDL_HPI);
@@ -405,6 +413,8 @@ function MDL_mesh(key, build, shadow, ox, oy, oz) {
     if (ox !== undefined) b.at(ox, oy, oz);
     build(b);
     e = b.finish();
+    e.geometry.userData.mdlKey = key;            // v4: lets elementalLook classify parts by their original materials
+    e.geometry.userData.mdlMats = e.materials;
     MDL_GEO.set(key, e);
   }
   const mesh = new THREE.Mesh(e.geometry, e.materials.length === 1 ? e.materials[0] : e.materials);
@@ -867,7 +877,7 @@ const MDL_HOLD = {
   torch: [0.22, -0.5, -1.15, -0.28], other: [1.0, 0, -0.55, -0.1],
   cup: [0.1, -0.22, -1.2, -0.14]                // v2: mugs, horns and bowls stay upright
 };
-const MDL_RIDE = { horse: [0.5, -1.0, 1.2, -0.3], bear: [0.8, -1.12, 1.25, -0.5], mammoth: [0.36, -1.36, 1.38, -0.12] };
+const MDL_RIDE = { horse: [0.5, -1.0, 1.2, -0.3], bear: [0.8, -1.12, 1.25, -0.5], mammoth: [0.36, -1.36, 1.38, -0.12], wolf: [0.46, -1.3, 2.0, -0.36] };   // wolf: knees drawn up (jockey seat) – the feet hung down to the paws
 const MDL_ACT_DUR = { swing: 0.5, chop: 0.6, stab: 0.5, shoot: 0.75, roll: 0.6, eat: 1.1, hurt: 0.35, interact: 0.5 };
 const MDL_E8 = Math.PI / 8;
 
@@ -2056,6 +2066,8 @@ function MDL_makeCreature(species) {
   const tilt = rig.pivot('tilt', null, 0, S.cy, 0);
   const body = rig.pivot('body', 'tilt', 0, S.cy, 0);
   const J = S.build(rig);
+  group.userData.mdlSpecies = S.id;              // v4: rest positions of the pivots (model space) for elementalLook
+  group.userData.mdlAbs = rig.abs;
   const torso = J.torso, neck = J.neck, head = J.head, jaw = J.jaw || null, tail = J.tail, tail2 = J.tail2 || null;
   const legs = J.legs, trunk = J.trunk || null, ears = J.ears || null;
   const offW = [0, Math.PI, Math.PI + 0.3, 0.3], offR = [0, 0.7, 3.5, 2.9];
@@ -4701,10 +4713,1138 @@ function MDL_makeVillageProp(kind, opts) {
     case 'well': return MDL_vpWell();
     case 'gangplank': return MDL_vpGangplank(o);
     case 'pier': return MDL_vpPier(o);
+    case 'altar': return MDL_makeRuneAltar({ variant: 'village' });   // v4 (§21.7)
     default: return MDL_prop(String(kind), 0, 0, 0);          // unknown kind: empty, harmless prop
   }
 }
 
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+//  v4 (CONTRACT §21.7) — rune altar, elemental looks, frost tint, summon / ritual / dismiss effect.
+//  No lights: glow = emissive materials, MeshBasic flames and sprites (fog:false, toneMapped:false, depthWrite:false —
+//  the program of the alpha eyes / overhead bars). Shared things (textures, geometry, converted creature materials)
+//  are cached at module level; only animated glow materials are per instance.
+// ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+const MDL_FXT = new Map();                   // name → shared fx canvas texture (lazy)
+const MDL_FXG = new Map();                   // name → shared fx geometry (lazy)
+
+// One MDL_RUNES glyph stroked into a 2D canvas (cell centre cx, cy; glyph height s; canvas y points down).
+function MDL_fxGlyph(ctx, i, cx, cy, s) {
+  const g = MDL_RUNES[((i % MDL_RUNES.length) + MDL_RUNES.length) % MDL_RUNES.length];
+  ctx.beginPath();
+  for (let k = 0; k < g.length; k += 4) {
+    ctx.moveTo(cx + g[k] * s, cy - (g[k + 1] - 0.5) * s);
+    ctx.lineTo(cx + g[k + 2] * s, cy - (g[k + 3] - 0.5) * s);
+  }
+  ctx.stroke();
+}
+
+function MDL_fxPaint(name, ctx, w, h) {
+  const c = w / 2;
+  ctx.clearRect(0, 0, w, h);
+  if (name === 'glow') {
+    const g = ctx.createRadialGradient(c, c, 0, c, c, c);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.16, 'rgba(255,255,255,0.8)');
+    g.addColorStop(0.42, 'rgba(255,255,255,0.24)');
+    g.addColorStop(0.7, 'rgba(255,255,255,0.06)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  } else if (name === 'spark') {
+    let g = ctx.createRadialGradient(c, c, 0, c, c, c * 0.45);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.35, 'rgba(255,255,255,0.55)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'lighter';
+    for (let k = 0; k < 2; k++) {
+      ctx.save();
+      ctx.translate(c, c);
+      ctx.rotate(k * MDL_HPI);
+      ctx.scale(1, 0.07);
+      g = ctx.createRadialGradient(0, 0, 0, 0, 0, c);
+      g.addColorStop(0, 'rgba(255,255,255,0.9)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, c, 0, MDL_TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  } else if (name === 'flame') {
+    // tongue of fire, base at ≈ 12 % from the bottom (sprites anchor there: center = (0.5, 0.12))
+    ctx.filter = 'blur(' + Math.max(1, w * 0.035).toFixed(1) + 'px)';
+    const g = ctx.createRadialGradient(c, h * 0.76, 0, c, h * 0.64, h * 0.62);
+    g.addColorStop(0, 'rgba(255,226,150,1)');
+    g.addColorStop(0.2, 'rgba(255,190,80,0.96)');
+    g.addColorStop(0.48, 'rgba(255,124,32,0.82)');
+    g.addColorStop(0.76, 'rgba(214,52,10,0.42)');
+    g.addColorStop(1, 'rgba(140,20,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(c, h * 0.04);
+    ctx.bezierCurveTo(c + w * 0.08, h * 0.3, c + w * 0.35, h * 0.46, c + w * 0.31, h * 0.7);
+    ctx.bezierCurveTo(c + w * 0.27, h * 0.9, c - w * 0.27, h * 0.9, c - w * 0.31, h * 0.7);
+    ctx.bezierCurveTo(c - w * 0.35, h * 0.46, c - w * 0.08, h * 0.3, c, h * 0.04);
+    ctx.fill();
+    ctx.filter = 'none';
+  } else if (name === 'smoke') {
+    for (let k = 0; k < 7; k++) {
+      const a = k * 2.4, q = k ? 0.24 : 0, x = c + Math.cos(a) * c * q, y = c + Math.sin(a) * c * q, r = c * (k ? 0.52 : 0.66);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, 'rgba(255,255,255,0.34)');
+      g.addColorStop(0.6, 'rgba(255,255,255,0.13)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    }
+  } else if (name === 'bolt') {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const pts = [];
+    let x = c;
+    for (let i = 0; i <= 9; i++) { pts.push(x, h * (0.05 + i * 0.1)); x = c + (MDL_rnd(i * 3 + 1) - 0.5) * w * 0.42; }
+    const passes = [[0.07, 'rgba(120,190,255,0.35)', 0.1], [0.03, 'rgba(205,236,255,0.95)', 0.05], [0.013, 'rgba(255,255,255,1)', 0]];
+    for (const ps of passes) {
+      ctx.lineWidth = w * ps[0];
+      ctx.strokeStyle = ps[1];
+      ctx.shadowColor = 'rgba(150,210,255,1)';
+      ctx.shadowBlur = w * ps[2];
+      ctx.beginPath();
+      ctx.moveTo(pts[0], pts[1]);
+      for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+      ctx.moveTo(pts[6], pts[7]); ctx.lineTo(pts[6] + w * 0.2, pts[7] + h * 0.12); ctx.lineTo(pts[6] + w * 0.27, pts[7] + h * 0.27);
+      ctx.moveTo(pts[10], pts[11]); ctx.lineTo(pts[10] - w * 0.18, pts[11] + h * 0.1); ctx.lineTo(pts[10] - w * 0.3, pts[11] + h * 0.21);
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+  } else if (name.slice(0, 4) === 'rune') {
+    const i = parseInt(name.slice(4), 10) || 0;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#ffffff';
+    ctx.shadowColor = 'rgba(255,255,255,1)';
+    ctx.lineWidth = w * 0.09; ctx.shadowBlur = w * 0.16;
+    MDL_fxGlyph(ctx, i, c, c, w * 0.6);
+    ctx.lineWidth = w * 0.05; ctx.shadowBlur = w * 0.05;
+    MDL_fxGlyph(ctx, i, c, c, w * 0.6);
+    ctx.shadowBlur = 0;
+  } else if (name === 'circle') {
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = '#ffffff';
+    ctx.lineCap = 'round';
+    ctx.shadowColor = 'rgba(255,255,255,0.95)';
+    const ring = (r, lw, blur) => { ctx.lineWidth = lw; ctx.shadowBlur = blur; ctx.beginPath(); ctx.arc(c, c, r, 0, MDL_TAU); ctx.stroke(); };
+    ring(c * 0.95, w * 0.011, w * 0.02);
+    ring(c * 0.79, w * 0.006, w * 0.012);
+    ring(c * 0.6, w * 0.005, w * 0.01);
+    ring(c * 0.14, w * 0.006, w * 0.012);
+    ctx.lineWidth = w * 0.0075;
+    ctx.shadowBlur = w * 0.012;
+    for (let i = 0; i < 24; i++) {
+      const a = i / 24 * MDL_TAU;
+      ctx.save();
+      ctx.translate(c + Math.sin(a) * c * 0.87, c - Math.cos(a) * c * 0.87);
+      ctx.rotate(a);
+      MDL_fxGlyph(ctx, i * 7 + 3, 0, 0, c * 0.1);
+      ctx.restore();
+    }
+    ctx.lineWidth = w * 0.004;
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    for (let i = 0; i < 72; i++) {
+      const a = i / 72 * MDL_TAU, r0 = c * 0.6, r1 = c * (i % 3 ? 0.66 : 0.74);
+      ctx.moveTo(c + Math.sin(a) * r0, c - Math.cos(a) * r0);
+      ctx.lineTo(c + Math.sin(a) * r1, c - Math.cos(a) * r1);
+    }
+    ctx.stroke();
+    ctx.lineWidth = w * 0.007;
+    ctx.shadowBlur = w * 0.014;
+    for (let k = 0; k < 3; k++) {
+      ctx.beginPath();
+      for (let j = 0; j <= 3; j++) {
+        const a = (j / 3 + k / 9) * MDL_TAU, x = c + Math.sin(a) * c * 0.58, y = c - Math.cos(a) * c * 0.58;
+        if (j) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      }
+      ctx.stroke();
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = (i + 0.5) / 8 * MDL_TAU;
+      ctx.beginPath();
+      ctx.arc(c + Math.sin(a) * c * 0.95, c - Math.cos(a) * c * 0.95, w * 0.012, 0, MDL_TAU);
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+    const g = ctx.createRadialGradient(c, c, 0, c, c, c * 0.95);
+    g.addColorStop(0, 'rgba(255,255,255,0.3)');
+    g.addColorStop(0.5, 'rgba(255,255,255,0.08)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  } else if (name === 'column') {
+    // vertical streaks, tiling in both directions (scrolled upwards by the summon column)
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
+      const n = 0.55 + 0.25 * Math.sin(u * MDL_TAU * 3 + 0.4) + 0.2 * Math.sin(u * MDL_TAU * 7 + 2.1);
+      for (let y = 0; y < h; y += 2) {
+        const v = y / h;
+        const m = 0.5 + 0.5 * Math.sin(v * MDL_TAU * 2 + u * MDL_TAU * 4 + Math.sin(u * MDL_TAU * 2) * 2);
+        const a = clamp(n * (0.22 + 0.78 * m * m), 0, 1);
+        ctx.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')';
+        ctx.fillRect(x, y, 1, 2);
+      }
+    }
+  }
+}
+
+function MDL_fxTex(name) {
+  let t = MDL_FXT.get(name);
+  if (t) return t;
+  const size = name === 'circle' ? 512 : (name === 'column' || name === 'bolt' ? 128 : 64);
+  t = makeCanvasTexture(size, size, (ctx, w, h) => MDL_fxPaint(name, ctx, w, h));
+  const wrap = name === 'column' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  t.wrapS = wrap;
+  t.wrapT = wrap;
+  t.name = 'fx:' + name;
+  MDL_FXT.set(name, t);
+  return t;
+}
+
+function MDL_fxGeo(name) {
+  let g = MDL_FXG.get(name);
+  if (g) return g;
+  if (name === 'disc') {
+    g = new THREE.PlaneGeometry(2, 2);
+    g.rotateX(-MDL_HPI);
+  } else {                                   // 'column': open, slightly narrowing tube 0..1 high, alpha fading to the top
+    g = new THREE.CylinderGeometry(0.75, 1, 1, 24, 8, true);
+    g.translate(0, 0.5, 0);
+    const p = g.attributes.position, n = p.count, col = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      const y = clamp(p.getY(i), 0, 1);
+      col[i * 4] = 1; col[i * 4 + 1] = 1; col[i * 4 + 2] = 1;
+      col[i * 4 + 3] = smoothstep(0, 0.12, y) * Math.pow(1 - y, 1.25);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 4));
+  }
+  g.computeBoundingSphere();
+  MDL_FXG.set(name, g);
+  return g;
+}
+
+function MDL_fxSpriteMat(tex, hex, opacity, normal) {
+  const m = new THREE.SpriteMaterial({
+    map: MDL_fxTex(tex), color: hex, transparent: true, opacity: opacity === undefined ? 1 : opacity,
+    depthWrite: false, fog: false, toneMapped: false, blending: normal ? THREE.NormalBlending : THREE.AdditiveBlending
+  });
+  m.name = 'fx|' + tex;
+  return m;
+}
+
+// Effect sprite: never casts, never answers raycasts (a Sprite would need raycaster.camera), tagged userData.mdlFx.
+function MDL_fxSprite(mat, parent, x, y, z, s) {
+  const sp = new THREE.Sprite(mat);
+  sp.name = 'fx';
+  sp.position.set(x, y, z);
+  sp.scale.set(s, s, s);
+  sp.castShadow = false;
+  sp.receiveShadow = false;
+  sp.raycast = MDL_NOOP;
+  sp.userData.mdlFx = true;
+  if (parent) parent.add(sp);
+  return sp;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Rune altar ('village' ≈ 4.4 × 4.4 × 3.6 m; 'piece' = the same stone scaled to ≈ 2.6 × 2.6 × 2.4 m)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+let MDL_ALT_PH = null;
+// Placeholder materials inside the cached geometry, swapped per instance for the pulsing glow materials.
+function MDL_altarPH() {
+  if (!MDL_ALT_PH) {
+    const mk = (n) => { const m = new THREE.MeshLambertMaterial({ color: 0x000000 }); m.name = 'vp|altarPH|' + n; return m; };
+    MDL_ALT_PH = { blue: mk('blue'), orange: mk('orange'), cap: mk('cap') };
+  }
+  return MDL_ALT_PH;
+}
+
+// One antler lying in local space: beam along +Y, tines towards +Z.
+function MDL_altarAntler(b) {
+  b.tube([0, 0, 0, 0.034, 0.02, 0.2, 0.05, 0.028, 0.03, 0.42, 0.02, 0.022, 0, 0.6, -0.06, 0.013, -0.04, 0.72, -0.08, 0.004], 5, 2, true);
+  b.limb(0.01, 0.12, 0.03, 0.03, 0.22, 0.22, 0.019, 0.004, 4);
+  b.limb(0.025, 0.32, 0.05, 0.06, 0.42, 0.22, 0.016, 0.004, 4);
+  b.limb(0.015, 0.5, -0.02, 0.07, 0.6, 0.1, 0.013, 0.003, 4);
+}
+
+function MDL_altarBuild(b) {
+  const PH = MDL_altarPH();
+  // three octagonal granite steps (a flat side faces +Z); the lowest reaches below the ground for slopes
+  b.m('stone');
+  b.cyl(2.2, 2.26, 0.75, 0, -0.1, 0, 0, MDL_E8, 0, 8, true);      // top 0.275
+  b.disc(2.2, 8, 0, 0.275, 0, MDL_E8);
+  b.cyl(1.72, 1.78, 0.3, 0, 0.42, 0, 0, MDL_E8, 0, 8, true);      // top 0.57
+  b.disc(1.72, 8, 0, 0.57, 0, MDL_E8);
+  b.m('rock');
+  b.cyl(1.25, 1.3, 0.3, 0, 0.71, 0, 0, MDL_E8, 0, 8, true);       // top 0.86
+  b.disc(1.25, 8, 0, 0.86, 0, MDL_E8);
+  b.m('rockDark');
+  for (let i = 0; i < 8; i++) {                                    // joints between the slabs of the steps
+    const a = i / 8 * MDL_TAU, a2 = a + MDL_E8;
+    b.box(0.5, 0.008, 0.028, Math.sin(a) * 1.94, 0.277, Math.cos(a) * 1.94, 0, a - MDL_HPI, 0);
+    b.box(0.44, 0.008, 0.028, Math.sin(a2) * 1.46, 0.572, Math.cos(a2) * 1.46, 0, a2 - MDL_HPI, 0);
+  }
+  // monolith (3.6 m) with a slanted, broken crown
+  b.m('rock');
+  b.taper(1.05, 0.52, 0.82, 0.42, 2.3, 0, 1.9, -0.4);             // 0.75 .. 3.05
+  b.taper(0.82, 0.42, 0.52, 0.36, 0.42, 0, 3.26, -0.4, 0, 0, 0.06);
+  b.taper(0.5, 0.36, 0.12, 0.2, 0.2, 0.03, 3.56, -0.4, 0, 0, 0.1);
+  // offering table: two stone feet + a rough slab
+  b.m('stone');
+  for (const s of [-1, 1]) b.taper(0.3, 0.66, 0.26, 0.6, 0.38, s * 0.55, 1.05, 0.62);
+  b.m('rock').box(1.62, 0.2, 0.92, 0, 1.33, 0.62);                // top 1.43, front edge z 1.08
+  b.m('stone').box(1.5, 0.05, 0.8, 0, 1.445, 0.62);
+  // ember bowl on the slab
+  b.m('ironDark');
+  b.lathe([0.1, 0, 0.2, 0.04, 0.3, 0.15, 0.33, 0.23, 0.315, 0.245], 10, 0, 1.47, 0.62);
+  b.ring(0.33, 0.016, 0, 1.71, 0.62, 0, 0, 0, 12, 3);
+  for (let i = 0; i < 3; i++) { const a = i / 3 * MDL_TAU; b.sph(0.03, Math.sin(a) * 0.16, 1.48, 0.62 + Math.cos(a) * 0.16, 0, 0, 0, 4, 3); }
+  b.m('ember');
+  b.sc(1, 0.34, 1).dome(0.3, 0, 1.64, 0.62, 0, 0, 0, 9, 3);
+  for (let i = 0; i < 5; i++) {
+    const a = i * 1.7, q = 0.06 + MDL_rnd(i + 3) * 0.14;
+    b.sc(1, 0.7, 1.2).sph(0.06 + MDL_rnd(i + 8) * 0.02, Math.cos(a) * q, 1.71, 0.62 + Math.sin(a) * q, 0, a, 0, 5, 3);
+  }
+  // offerings: crossed antlers (left), a ram skull (right), hacksilver and coins
+  b.m('bone');
+  b.push(-0.4, 1.5, 0.3, 0, 2.57, 0, 0.75); b.push(0, 0, 0, -MDL_HPI, 0, 0); MDL_altarAntler(b); b.pop(); b.pop();
+  b.push(-0.72, 1.52, 0.36, 0, -2.68, 0.06, 0.75); b.push(0, 0, 0, -MDL_HPI, 0, 0); MDL_altarAntler(b); b.pop(); b.pop();
+  b.push(0.55, 1.47, 0.62, 0, -0.4, 0);
+  b.sc(0.9, 0.8, 1.05).sph(0.115, 0, 0.09, -0.02, 0, 0, 0, 8, 6);
+  b.taper(0.13, 0.1, 0.075, 0.06, 0.17, 0, 0.055, 0.12, MDL_HPI - 0.2, 0, 0);
+  for (const s of [-1, 1]) {
+    b.tube([s * 0.06, 0.16, -0.03, 0.036, s * 0.15, 0.21, -0.09, 0.031, s * 0.21, 0.13, -0.13, 0.025, s * 0.19, 0.04, -0.06, 0.017, s * 0.13, 0.06, 0.02, 0.008], 5, 2, true);
+  }
+  b.m(0x15110d);
+  for (const s of [-1, 1]) b.sph(0.028, s * 0.052, 0.11, 0.075, 0, 0, 0, 5, 4);
+  b.box(0.04, 0.03, 0.02, 0, 0.05, 0.215);
+  b.pop();
+  b.m('gold');
+  for (let i = 0; i < 10; i++) {
+    const x = -0.3 + MDL_rnd(i + 40) * 0.74, z = 0.93 + MDL_rnd(i + 41) * 0.12;
+    b.cyl(0.032, 0.032, 0.008, x, 1.474, z, (MDL_rnd(i + 50) - 0.5) * 0.12, 0, (MDL_rnd(i + 60) - 0.5) * 0.12, 8);
+  }
+  for (let k = 0; k < 5; k++) b.cyl(0.032, 0.032, 0.009, 0.33, 1.474 + k * 0.0095, 0.95, 0, 0, (k % 2 ? 0.03 : -0.02), 8);
+  for (let i = 0; i < 6; i++) {
+    const a = -0.9 + MDL_rnd(i + 70) * 1.8, r = 1.2 + MDL_rnd(i + 71) * 0.3;
+    b.cyl(0.032, 0.032, 0.008, Math.sin(a) * r, r < 1.15 ? 0.864 : 0.574, Math.cos(a) * r, 0, 0, 0, 8);
+  }
+  b.m('iron');
+  for (let i = 0; i < 3; i++) b.box(0.09, 0.012, 0.03, -0.12 + i * 0.13, 1.474, 1.0 + (i % 2) * 0.03, 0, 0.3 + i, 0);
+  // four rune posts on the corners of the lowest step, crystal caps in iron claws
+  for (let k = 0; k < 4; k++) {
+    const a = MDL_TAU * (k + 0.5) / 4;
+    b.push(Math.sin(a) * 1.9, 0.27, Math.cos(a) * 1.9, 0, a, 0);
+    b.m('rock').taper(0.3, 0.26, 0.22, 0.19, 1.15, 0, 0.575, 0);
+    b.m('stone').taper(0.3, 0.27, 0.34, 0.31, 0.1, 0, 1.2, 0);
+    b.m(PH.blue);
+    MDL_vpRune(b, k * 3 + 1, 0, 0.36, 0.122, 0.3, 0.035, 0.014);
+    b.m(PH.cap).sc(1, 1.7, 1).sph(0.1, 0, 1.42, 0, 0, MDL_E8, 0, 4, 2);
+    b.m('ironDark').ring(0.12, 0.014, 0, 1.27, 0, 0, 0, 0, 8, 3);
+    for (let i = 0; i < 4; i++) {
+      const q = i / 4 * MDL_TAU + MDL_E8;
+      b.limb(Math.cos(q) * 0.12, 1.26, Math.sin(q) * 0.12, Math.cos(q) * 0.06, 1.47, Math.sin(q) * 0.06, 0.013, 0.007, 4);
+    }
+    b.pop();
+  }
+  // blue runes on the monolith (front column, sun wheel on the crown, back column, serpent lines on the sides)
+  b.m(PH.blue);
+  for (let i = 0; i < 5; i++) {
+    const y = 1.0 + i * 0.4, z = -0.4 + lerp(0.26, 0.21, (y + 0.15 - 0.75) / 2.3) + 0.013;
+    MDL_vpRune(b, i * 2 + 1, 0, y, z, 0.3, 0.042, 0.016);
+  }
+  b.ring(0.15, 0.022, 0, 3.24, -0.19, MDL_HPI, 0, 0, 12, 3);
+  b.beam(-0.15, 3.24, -0.187, 0.15, 3.24, -0.187, 0.035, 0.014);
+  b.beam(0, 3.09, -0.187, 0, 3.39, -0.187, 0.035, 0.014);
+  b.push(0, 0, -0.8, 0, Math.PI, 0);
+  for (let i = 0; i < 4; i++) {
+    const y = 1.15 + i * 0.45, z = lerp(0.26, 0.21, (y + 0.15 - 0.75) / 2.3) + 0.013 - 0.4;
+    MDL_vpRune(b, i * 3 + 2, 0, y, z, 0.32, 0.042, 0.016);
+  }
+  b.pop();
+  for (const s of [-1, 1]) {
+    const pts = [];
+    for (let i = 0; i <= 8; i++) { const y = 0.95 + i * 0.25, f = (y - 0.75) / 2.3; pts.push(s * (lerp(0.525, 0.41, f) + 0.006), y, -0.4 + Math.sin(i * 1.5) * 0.12, 0.016); }
+    b.tube(pts, 4, 2, true);
+  }
+  // orange runes on the offering slab (front edge + a ring around the bowl)
+  b.m(PH.orange);
+  for (let i = 0; i < 6; i++) MDL_vpRune(b, i * 5 + 2, -0.62 + i * 0.248, 1.258, 1.083, 0.15, 0.024, 0.012);
+  b.ring(0.42, 0.014, 0, 1.473, 0.62, 0, 0, 0, 18, 3);
+  // scattered rubble at the foot of the platform
+  b.m('rock');
+  for (let i = 0; i < 7; i++) {
+    const a = 0.75 + i * 0.68, r = 2.18 + MDL_rnd(i + 80) * 0.14, s = 0.12 + MDL_rnd(i + 81) * 0.12;
+    b.box(s * 1.4, s, s, Math.sin(a) * r, s * 0.25, Math.cos(a) * r, MDL_rnd(i + 82) * 0.4, a, 0.2);
+  }
+}
+
+function MDL_makeRuneAltar(opts) {
+  const piece = !!(opts && opts.variant === 'piece');
+  const SX = piece ? 0.59 : 1, SY = piece ? 0.667 : 1;
+  const p = MDL_prop('altar', 4.4 * SX, 3.6 * SY, 4.4 * SX);
+  p.group.name = piece ? 'prop:altar:piece' : 'prop:altar';
+  p.variant = piece ? 'piece' : 'village';
+  const key = piece ? 'vp:altar:piece' : 'vp:altar';
+  const mesh = MDL_mesh(key, (b) => {
+    b.push(0, 0, 0);
+    if (piece) b.px.scale(MDL_sc.set(SX, SY, SX));
+    MDL_altarBuild(b);
+    b.pop();
+  }, piece);
+  // per-instance glow materials (pulse / flare per altar)
+  const PH = MDL_altarPH();
+  const blue = new THREE.MeshLambertMaterial({ color: 0x0a1e30, emissive: 0x2f9dff, emissiveIntensity: 1 });
+  const orange = new THREE.MeshLambertMaterial({ color: 0x301606, emissive: 0xff6a12, emissiveIntensity: 1 });
+  const cap = new THREE.MeshLambertMaterial({ color: 0x10263a, emissive: 0xa8e2ff, emissiveIntensity: 1.3 });
+  blue.name = 'vp|altarRune'; orange.name = 'vp|altarRuneOrange'; cap.name = 'vp|altarCap';
+  const swap = (m) => (m === PH.blue ? blue : (m === PH.orange ? orange : (m === PH.cap ? cap : m)));
+  mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material);
+  mesh.receiveShadow = true;
+  p.group.add(mesh);
+  if (!piece) {
+    const proxy = MDL_shadowProxy('vp:altar:shadow', (b) => {
+      b.taper(0.95, 0.44, 0.74, 0.36, 2.3, 0, 1.9, -0.4);
+      b.taper(0.74, 0.36, 0.42, 0.3, 0.5, 0, 3.3, -0.4);
+      b.cyl(1.65, 1.85, 0.7, 0, 0.2, 0, 0, MDL_E8, 0, 8);
+      b.box(1.5, 0.5, 0.8, 0, 1.15, 0.62);
+    });
+    p.group.add(proxy);
+  }
+  // flame in the ember bowl
+  const flame = MDL_flameMesh('vp:flame', MDL_FLAME_STD);
+  flame.position.set(0, 1.66 * SY, 0.62 * SX);
+  p.group.add(flame);
+  p.flames.push(flame);
+  const fS = piece ? 0.4 : 0.62;
+  // glows (sprites; hidden by a ghost: they are Sprites with userData.mdlFx)
+  const gB = MDL_fxSpriteMat('glow', 0x4fb0ff, 0.75), gAura = MDL_fxSpriteMat('glow', 0x3f8cff, 0.2), gO = MDL_fxSpriteMat('glow', 0xff7a26, 0.55);
+  const emberM = MDL_fxSpriteMat('spark', 0xffa848, 1);
+  const moteM = [MDL_fxSpriteMat('rune0', 0x9ad8ff, 0.5), MDL_fxSpriteMat('rune3', 0x9ad8ff, 0.5), MDL_fxSpriteMat('rune6', 0x9ad8ff, 0.5)];
+  const caps = [], embers = [], motes = [];
+  for (let k = 0; k < 4; k++) {
+    const a = MDL_TAU * (k + 0.5) / 4;
+    caps.push(MDL_fxSprite(gB, p.group, Math.sin(a) * 1.9 * SX, 1.69 * SY, Math.cos(a) * 1.9 * SX, 0.8 * SX));
+  }
+  const aura = MDL_fxSprite(gAura, p.group, 0, 2.15 * SY, -0.05 * SX, 3.2 * SX);
+  const bowl = MDL_fxSprite(gO, p.group, 0, 1.78 * SY, 0.62 * SX, 1.4 * SX);
+  for (let i = 0; i < 6; i++) embers.push(MDL_fxSprite(emberM, p.group, 0, 1.8 * SY, 0.62 * SX, 0.07 * SX));
+  for (let i = 0; i < 6; i++) motes.push(MDL_fxSprite(moteM[i % 3], p.group, 0, 1.5 * SY, 0, 0.22 * SX));
+  p.solids.push({ x: 0, z: 0, r: piece ? 1.15 : 2.0 });
+  MDL_blocker(p.blockers, 0, 2.17 * SY, -0.4 * SX, 0.52 * SX, 1.45 * SY, 0.26 * SX, 0, 'altar');
+  MDL_blocker(p.blockers, 0, 1.15 * SY, 0.62 * SX, 0.81 * SX, 0.3 * SY, 0.46 * SX, 0, 'altar');
+  p.anchors.fx = { x: 0, y: 0.87 * SY, z: 0, ry: 0 };
+  p.anchors.top = { x: 0, y: 3.6 * SY, z: -0.4 * SX, ry: 0 };
+  p.anchors.front = { x: 0, y: 0, z: 2.9 * SX, ry: Math.PI };
+  p.anchors.bowl = { x: 0, y: 1.7 * SY, z: 0.62 * SX, ry: 0 };
+  p.runeMaterials = { blue, orange, cap };
+  const ph = Math.random() * 20;
+  let near = 0;
+  p.update = (dt, t, st) => {
+    dt = dt > 0 ? (dt < 0.5 ? dt : 0.5) : 0;
+    t = t > 0 ? t : 0;
+    const fl = st && st.flare > 0 ? (st.flare < 1 ? st.flare : 1) : 0;
+    near = damp(near, st && st.near ? 1 : 0, 2, dt);
+    const pulse = 0.8 + 0.2 * Math.sin(t * 1.7 + ph);           // 0.6 .. 1
+    const g = pulse + (2.5 - pulse) * fl;                        // flare → up to 2.5
+    blue.emissiveIntensity = 1.05 * g;
+    cap.emissiveIntensity = 1.35 * g + 0.15 * Math.sin(t * 5.3 + ph);
+    orange.emissiveIntensity = (0.95 + 0.2 * Math.sin(t * 2.9 + ph) + 0.08 * Math.sin(t * 11.3)) * (1 + 1.2 * fl);
+    gB.opacity = clamp(0.5 * g + 0.1 * near, 0, 1);
+    gAura.opacity = clamp(0.1 + 0.08 * pulse + 0.1 * near + 0.45 * fl, 0, 1);
+    gO.opacity = clamp(0.42 + 0.1 * Math.sin(t * 7.7 + ph) + 0.35 * fl, 0, 1);
+    for (let i = 0; i < 4; i++) { const s = (0.7 + 0.12 * pulse + 0.55 * fl + 0.05 * Math.sin(t * 3.1 + i * 1.7)) * SX; caps[i].scale.set(s, s, s); }
+    const as = (3.0 + 1.6 * fl) * SX;
+    aura.scale.set(as, as * 1.25, as);
+    const bs = (1.25 + 0.12 * Math.sin(t * 9.1 + ph) + 0.6 * fl) * SX;
+    bowl.scale.set(bs, bs, bs);
+    MDL_flicker(flame, t, fS * (1 + 0.75 * fl), ph, true);
+    for (let i = 0; i < embers.length; i++) {
+      const e = embers[i], f = (t * (0.55 + i * 0.07) + i / embers.length) % 1, a = i * 2.3 + ph;
+      e.position.set((Math.sin(a) * 0.12 + Math.sin(t * 2 + i) * 0.06 * f) * SX, (1.75 + f * (1.1 + 0.9 * fl)) * SY, (0.62 + Math.cos(a) * 0.12) * SX);
+      const s = (0.05 + 0.05 * (1 - f)) * (1 + fl) * SX;
+      e.scale.set(s, s, s);
+    }
+    const mv = 0.15 + 0.45 * near + 0.6 * fl;                    // rune motes drift up around the monolith
+    for (let i = 0; i < 3; i++) moteM[i].opacity = clamp(mv, 0, 1);
+    for (let i = 0; i < motes.length; i++) {
+      const m = motes[i], f = (t * 0.12 + i / motes.length) % 1, a = i * 1.047 + t * (0.35 + 0.4 * fl) + ph;
+      const r = 1.05 + 0.15 * Math.sin(t * 0.8 + i);
+      m.position.set(Math.sin(a) * r * SX, (1.0 + f * 2.6) * SY, (-0.4 + Math.cos(a) * r) * SX);
+      const s = 0.24 * Math.sin(f * Math.PI) * (1 + 0.5 * fl) * SX;
+      m.scale.set(s, s, s);
+    }
+  };
+  p.update(0, 0, null);
+  return p;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Elemental looks (fire horse, frost bear, thunder mammoth, shadow wolf) and the frost tint
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MDL_ELEM_MATS = new Map();      // 'elem|class|uuid' → converted clone of an ORIGINAL species material
+const MDL_ELEM_ARRS = new Map();      // 'elem|partKey' → converted material (array) of a cached creature part
+const MDL_ELEM_PULSE = { fire: [], frost: [], thunder: [], shadow: [] };   // flat [material, base intensity, mode]
+let MDL_ELEM_R = null;
+
+// Per element and material class: colour / map / emissive of the clone; pulse: 1 flicker, 2 crackle, 3 slow breath.
+const MDL_ELEM_LOOK = {
+  fire: {
+    body: { color: 0x34302e, emissive: 0xff4a14, ei: 0.075, emap: 'ember', pulse: 1 },
+    char: { color: 0x1e1614, emissive: 0x2a0a02, ei: 0.7 },
+    flame: { color: 0x5a1a06, emissive: 0xff7a2a, ei: 1.45, emap: 'ember', pulse: 1 },
+    hoof: { color: 0x3a1206, emissive: 0xff6a1a, ei: 1.4, pulse: 1 },
+    eye: { color: 0x2a0a00, emissive: 0xffb040, ei: 2.2 },
+    rune: { color: 0x301006, emissive: 0xff7a26, ei: 1.5, pulse: 1 }
+  },
+  frost: {
+    fur: { map: 'furWhite', color: 0xb4d4f2, emissive: 0x0a2238, ei: 0.6 },
+    muzzle: { map: 'furWhite', color: 0xe2f0ff, emissive: 0x0e2a40, ei: 0.5 },
+    claw: { color: 0x1d3a52 },
+    ice: { color: 0xdff6ff, emissive: 0x5fc8ff, ei: 0.9 },
+    eye: { color: 0x0a2030, emissive: 0x8fe8ff, ei: 2.4 },
+    rune: { color: 0x0a2436, emissive: 0x6fd8ff, ei: 1.6, pulse: 3 },
+    crystal: { color: 0xcdeeff, emissive: 0x3a96d8, ei: 0.6, pulse: 3 }
+  },
+  thunder: {
+    fur: { map: 'furGrey', color: 0xb0bccf, emissive: 0x0a1424, ei: 1 },
+    furDark: { map: 'furGrey', color: 0x7a86a0, emissive: 0x0a1424, ei: 1 },
+    skin: { color: 0x2c3240 },
+    tusk: { color: 0xe8f6ff, emissive: 0x8fd2ff, ei: 1.0, pulse: 2 },
+    eye: { color: 0x0a1a2a, emissive: 0xd8f2ff, ei: 2.6 },
+    rune: { color: 0x0a1a2c, emissive: 0xbfe6ff, ei: 1.7, pulse: 2 }
+  },
+  shadow: {
+    body: { map: 'furDark', color: 0x9a86c8, emissive: 0x160a2c, ei: 1 },
+    belly: { map: 'furDark', color: 0xb4a2d8, emissive: 0x160a2c, ei: 1 },
+    spine: { map: 'furDark', color: 0x5a3c8a, emissive: 0x9a5cff, ei: 0.75, emap: 'furGrey', pulse: 3 },
+    eye: { basic: 0xe6ccff },
+    rune: { color: 0x14081e, emissive: 0x9a5cff, ei: 1.4, pulse: 3 }
+  }
+};
+
+function MDL_elemRefs() {
+  if (MDL_ELEM_R) return MDL_ELEM_R;
+  MDL_ELEM_R = {
+    bone: Mats.get('bone'), eye: Mats.get('eye'), furDark: Mats.get('furDark'),
+    horseCoat: MDL_variant('hide', 0xe8c4a0, false, 1.0), horseHoof: Mats.color(0x1c1814),
+    bearCoat: MDL_variant('fur', 0xe6ccb4, false, 1.25), bearMuzz: MDL_variant('fur', 0xffe2c2, false, 1.6), bearClaw: Mats.color(0x16120e),
+    mamCoat: MDL_variant('fur', 0xe8d4c2), mamCoatDS: MDL_variant('fur', 0xe8d4c2, true), mamShag: MDL_variant('fur', 0x9c8a7c, true),
+    mamDark: MDL_variant('fur', 0xa89684), mamSkin: Mats.color(0x4c4038),
+    wolfCoat: MDL_variant('furGrey', 0xc4c8d6, false, 1.25), wolfGrey: MDL_variant('furWhite', 0xb9bac4), wolfStripe: MDL_variant('furGrey', 0x74767f),
+    wolfEye: Mats.basic(0xffb428)
+  };
+  return MDL_ELEM_R;
+}
+
+// Class of an original part material under an element (null = keep). part = cached part key without 'cr:<species>:'.
+function MDL_elemClass(elem, part, m, R) {
+  if (!m || part === 'saddle' || part === 'bridle' || part === 'harness' || part === 'banner') return null;
+  if (elem === 'fire') {
+    if (m === R.eye) return 'eye';
+    if (m === R.horseHoof) return 'hoof';
+    if (m === R.horseCoat) return 'body';
+    if (m === R.furDark) return (part === 'neck' || part === 'tail' || part === 'tail2') ? 'flame' : 'char';
+    return part === 'neck' ? 'flame' : null;                 // the pale under-mane
+  }
+  if (elem === 'frost') {
+    if (m === R.eye) return 'eye';
+    if (m === R.bone) return 'ice';
+    if (m === R.bearCoat) return 'fur';
+    if (m === R.bearMuzz) return 'muzzle';
+    if (m === R.bearClaw) return 'claw';
+    return null;
+  }
+  if (elem === 'thunder') {
+    if (m === R.eye) return 'eye';
+    if (m === R.bone) return part === 'head' ? 'tusk' : null;
+    if (m === R.mamCoat || m === R.mamCoatDS) return 'fur';
+    if (m === R.mamShag || m === R.mamDark) return 'furDark';
+    if (m === R.mamSkin) return 'skin';
+    return null;
+  }
+  if (elem === 'shadow') {
+    if (m === R.wolfEye) return 'eye';
+    if (m === R.wolfCoat) return 'body';
+    if (m === R.wolfGrey) return 'belly';
+    if (m === R.wolfStripe) return 'spine';
+  }
+  return null;
+}
+
+function MDL_elemMat(elem, cls, src) {
+  if (!cls || !src) return src;
+  const key = elem + '|' + cls + '|' + src.uuid;
+  let m = MDL_ELEM_MATS.get(key);
+  if (m) return m;
+  const L = MDL_ELEM_LOOK[elem][cls];
+  m = src.clone();
+  if (L.map && m.map) { const t = Mats.texture(L.map); if (t) m.map = t; }
+  if (L.color !== undefined && m.color) m.color.setHex(L.color);
+  if (L.basic !== undefined && m.color) m.color.setHex(L.basic);
+  if (L.emissive !== undefined && m.emissive) { m.emissive.setHex(L.emissive); m.emissiveIntensity = L.ei !== undefined ? L.ei : 1; }
+  if (L.emap && m.emissive) { const t = Mats.texture(L.emap); if (t) { m.emissiveMap = t; m.needsUpdate = true; } }
+  m.name = 'elem|' + elem + '|' + cls;
+  if (L.pulse && m.emissive) MDL_ELEM_PULSE[elem].push(m, m.emissiveIntensity, L.pulse);
+  MDL_ELEM_MATS.set(key, m);
+  return m;
+}
+
+// Stand-alone element material (rune marks, ice crystals) — cached, flat-shaded Lambert.
+function MDL_elemOwnMat(elem, cls) {
+  const key = elem + '|' + cls + '|own';
+  let m = MDL_ELEM_MATS.get(key);
+  if (m) return m;
+  const L = MDL_ELEM_LOOK[elem][cls];
+  m = new THREE.MeshLambertMaterial({ color: L.color, emissive: L.emissive, emissiveIntensity: L.ei, flatShading: true });
+  m.name = 'elem|' + elem + '|' + cls;
+  if (L.pulse) MDL_ELEM_PULSE[elem].push(m, L.ei, L.pulse);
+  MDL_ELEM_MATS.set(key, m);
+  return m;
+}
+
+// A glowing glyph on a body surface: centre (x, y, z) in model space, facing ry; its top leans `lean` rad into the body.
+function MDL_elemRune(b, i, x, y, z, ry, lean, s) {
+  b.push(x, y, z, 0, ry, 0);
+  b.push(0, 0, 0, -lean, 0, 0);
+  MDL_vpRune(b, i, 0, -s / 2, 0, s, s * 0.13, s * 0.06);
+  b.pop();
+  b.pop();
+}
+
+// Ice crystal spike from (x, y, z) leaning by (lx, lz) radians.
+function MDL_elemSpike(b, x, y, z, h, r, lx, lz) {
+  b.limb(x, y - r, z, x + Math.sin(lz) * h, y + Math.cos(lx) * Math.cos(lz) * h, z + Math.sin(lx) * h, r, 0.002, 5);
+}
+
+// Kinds of effect sprites: 1 mane flame, 2 tail flame, 3 hoof flame, 4 glow, 5 ember, 6 sparkle, 7 breath, 8 bolt,
+// 9 flicker glow, 10 smoke puff, 11 wisp, 12 body spark.
+class MDL_ElemLook {
+  constructor(model, elem) {
+    const g = model.isObject3D ? model : model.group;
+    this.group = g;
+    this.elem = elem;
+    this.species = (g.userData && g.userData.mdlSpecies) || model.species || '';
+    this.abs = (g.userData && g.userData.mdlAbs) || {};
+    this.t = 0; this.run = 0; this.rid = 0;
+    this.fx = []; this.extras = []; this.hidden = []; this.mats = []; this.base = []; this.boltMats = null; this.wispMat = null;
+    const R = MDL_elemRefs();
+    // 1. materials of every cached creature part
+    g.traverse((o) => {
+      if (!o.isMesh || o.userData.mdlFx) return;
+      const ud = o.geometry && o.geometry.userData;
+      if (!ud || typeof ud.mdlKey !== 'string' || ud.mdlKey.slice(0, 3) !== 'cr:' || !ud.mdlMats) return;
+      if (o.userData.mdlPreTint !== undefined) { o.material = o.userData.mdlPreTint; delete o.userData.mdlPreTint; }
+      const ck = elem + '|' + ud.mdlKey;
+      let mat = MDL_ELEM_ARRS.get(ck);
+      if (mat === undefined) {
+        const i1 = ud.mdlKey.indexOf(':', 3), part = i1 > 0 ? ud.mdlKey.slice(i1 + 1) : '';
+        const arr = ud.mdlMats.map((m) => MDL_elemMat(elem, MDL_elemClass(elem, part, m, R), m));
+        mat = arr.length === 1 ? arr[0] : arr;
+        MDL_ELEM_ARRS.set(ck, mat);
+      }
+      this.base.push(o, o.material);
+      o.material = mat;
+    });
+    // 2. foreign glow objects on the head (e.g. the ember eyes of an alpha) give way to the elemental eyes
+    const head = this.pivot('head');
+    if (head) {
+      for (const o of head.children) {
+        if (o.userData && o.userData.mdlFx) continue;
+        const own = o.isMesh && o.geometry && o.geometry.userData && o.geometry.userData.mdlKey;
+        if ((o.isMesh && !own) || o.isSprite) { o.visible = false; this.hidden.push(o); }
+      }
+    }
+    // 3. element dressing
+    const sp = this.species;
+    if (elem === 'fire' && sp === 'horse') this._fire();
+    else if (elem === 'frost' && sp === 'bear') this._frost();
+    else if (elem === 'thunder' && sp === 'mammoth') this._thunder();
+    else if (elem === 'shadow' && sp === 'wolf') this._shadow();
+    else this._generic();
+    this.update(0, 0, MDL_NOSTATE);
+  }
+
+  pivot(name) {
+    const o = this.group.getObjectByName(name);
+    return o && this.abs[name] ? o : null;
+  }
+
+  // Sprite at a MODEL-space point, parented to a pivot (null / missing pivot → the model group itself).
+  spr(mat, pivotName, x, y, z, size, kind, ph, extra) {
+    let par = pivotName ? this.pivot(pivotName) : null, ax = 0, ay = 0, az = 0;
+    if (par) { const a = this.abs[pivotName]; ax = a[0]; ay = a[1]; az = a[2]; } else par = this.group;
+    const s = MDL_fxSprite(mat, par, x - ax, y - ay, z - az, size);
+    const r = { s, k: kind, x: x - ax, y: y - ay, z: z - az, sz: size, ph: ph === undefined ? this.fx.length * 1.37 : ph, q: extra || 0, m: mat, on: false, tm: 0 };
+    this.fx.push(r);
+    return r;
+  }
+
+  mat(tex, hex, opacity, normal) { const m = MDL_fxSpriteMat(tex, hex, opacity, normal); this.mats.push(m); return m; }
+
+  // Extra cached mesh authored in model space, attached to a pivot.
+  extra(key, pivotName, build) {
+    const par = this.pivot(pivotName);
+    if (!par) return null;
+    const a = this.abs[pivotName];
+    const mesh = MDL_mesh(key, build, false, a[0], a[1], a[2]);
+    mesh.userData.mdlFx = true;
+    mesh.raycast = MDL_NOOP;
+    par.add(mesh);
+    this.extras.push(mesh);
+    return mesh;
+  }
+
+  _fire() {
+    const RUNE = MDL_elemOwnMat('fire', 'rune');
+    this.extra('elem:fire:horse:body', 'body', (b) => {
+      b.m(RUNE);
+      for (const s of [-1, 1]) {
+        MDL_elemRune(b, 0, s * 0.302, 1.2, 0.46, s * MDL_HPI, 0.12, 0.24);
+        MDL_elemRune(b, 6, s * 0.305, 1.24, -0.58, s * MDL_HPI, 0.1, 0.24);
+      }
+    });
+    const flame = this.mat('flame', 0xffb478, 0.72), glow = this.mat('glow', 0xff8a2a, 0.85), ember = this.mat('spark', 0xffb050, 1);
+    const mane = (r) => { r.s.center.set(0.5, 0.12); return r; };
+    for (let i = 0; i < 9; i++) {
+      const f = i / 8;
+      mane(this.spr(flame, 'neck', (i % 2 ? 0.025 : -0.025), lerp(1.78, 2.06, f), lerp(0.6, 1.1, f), lerp(0.4, 0.27, f), 1));
+    }
+    mane(this.spr(flame, 'head', 0, 1.99, 1.27, 0.3, 1));
+    mane(this.spr(flame, 'tail', 0, 1.44, -0.94, 0.38, 2));
+    mane(this.spr(flame, 'tail', 0, 1.32, -1.07, 0.42, 2));
+    mane(this.spr(flame, 'tail2', 0, 0.96, -1.15, 0.44, 2));
+    mane(this.spr(flame, 'tail2', 0, 0.66, -1.13, 0.38, 2));
+    mane(this.spr(flame, 'tail2', 0, 0.42, -1.08, 0.3, 2));
+    for (const n of ['flLk', 'flRk', 'hlLk', 'hlRk']) {
+      const a = this.abs[n];
+      if (a) mane(this.spr(flame, n, a[0], 0.0, n[0] === 'f' ? 0.52 : -0.7, 0.3, 3));
+    }
+    for (const s of [-1, 1]) this.spr(glow, 'head', s * 0.118, 1.83, 1.35, 0.17, 4);
+    for (let i = 0; i < 6; i++) {
+      const f = (i + 0.5) / 6;
+      this.spr(ember, 'neck', 0, lerp(1.85, 2.15, f), lerp(0.6, 1.1, f), 0.09, 5, i * 0.167);
+    }
+  }
+
+  _frost() {
+    const RUNE = MDL_elemOwnMat('frost', 'rune'), ICE = MDL_elemOwnMat('frost', 'crystal');
+    this.extra('elem:frost:bear:body', 'body', (b) => {
+      b.m(RUNE);
+      for (const s of [-1, 1]) {
+        MDL_elemRune(b, 1, s * 0.515, 1.22, 0.42, s * MDL_HPI, 0.32, 0.3);
+        MDL_elemRune(b, 9, s * 0.56, 0.98, -0.42, s * MDL_HPI, 0.05, 0.34);
+      }
+      b.m(ICE);
+      const spine = [[0, 1.8, 0.42, 0.34, 0.075], [0, 1.68, 0.02, 0.26, 0.06], [0, 1.53, -0.42, 0.22, 0.055], [0, 1.47, -0.82, 0.16, 0.045]];
+      for (let i = 0; i < spine.length; i++) {
+        const c = spine[i];
+        MDL_elemSpike(b, c[0], c[1], c[2], c[3], c[4], -0.25, 0);
+        MDL_elemSpike(b, c[0] + 0.07, c[1] - 0.03, c[2] + 0.06, c[3] * 0.65, c[4] * 0.75, -0.1, 0.55);
+        MDL_elemSpike(b, c[0] - 0.07, c[1] - 0.03, c[2] - 0.05, c[3] * 0.6, c[4] * 0.7, -0.4, -0.6);
+      }
+      for (const s of [-1, 1]) {
+        MDL_elemSpike(b, s * 0.38, 1.58, 0.58, 0.22, 0.05, 0.1, s * 0.8);
+        MDL_elemSpike(b, s * 0.33, 1.65, 0.34, 0.17, 0.045, -0.2, s * 0.6);
+      }
+    });
+    const glow = this.mat('glow', 0x8fe8ff, 0.9), sparkle = this.mat('spark', 0xd2f4ff, 1);
+    for (const s of [-1, 1]) this.spr(glow, 'head', s * 0.13, 1.14, 1.53, 0.2, 4);
+    for (let i = 0; i < 7; i++) this.spr(sparkle, null, 0.85 + MDL_rnd(i + 5) * 0.2, 1.0 + MDL_rnd(i + 6) * 0.7, -0.1, 0.16, 6, i / 7);
+    const breath = this.mat('smoke', 0xeaf6ff, 0, true);
+    this.spr(breath, 'head', 0, 0.98, 1.84, 0.5, 7, 0);
+    for (let i = 0; i < 4; i++) {                // cold mist curling up from the paws
+      const m = this.mat('smoke', 0xd8eeff, 0, true);
+      this.spr(m, null, i % 2 ? 0.36 : -0.36, 0.06, i < 2 ? 0.6 : -0.62, 0.6, 10, i * 0.25, 0.3);
+    }
+  }
+
+  _thunder() {
+    const RUNE = MDL_elemOwnMat('thunder', 'rune');
+    this.extra('elem:thunder:mammoth:head', 'head', (b) => {
+      b.m(RUNE);
+      b.push(0, 4.12, 3.2, -0.4, 0, 0);
+      MDL_vpRune(b, 8, 0, 0, 0, 0.5, 0.07, 0.03);
+      b.pop();
+      // glowing bands around the tusks
+      const T = [0.4, 3.12, 2.94, 0.52, 2.45, 3.4, 0.8, 1.75, 4.2, 1.02, 1.5, 5.1];
+      for (const s of [-1, 1]) {
+        for (const k of [1, 2]) {
+          const i0 = (k - 1) * 3, i1 = (k + 1) * 3;
+          MDL_a.set((T[i1] - T[i0]) * s, T[i1 + 1] - T[i0 + 1], T[i1 + 2] - T[i0 + 2]).normalize();
+          MDL_q.setFromUnitVectors(MDL_Y, MDL_a);
+          MDL_eu.setFromQuaternion(MDL_q, 'XYZ');
+          const rx = MDL_eu.x, ry = MDL_eu.y, rz = MDL_eu.z;
+          b.ring(k === 1 ? 0.2 : 0.18, 0.028, s * T[k * 3], T[k * 3 + 1], T[k * 3 + 2], rx, ry, rz, 12, 3);
+        }
+      }
+    });
+    this.extra('elem:thunder:mammoth:body', 'body', (b) => {
+      b.m(RUNE);
+      for (const s of [-1, 1]) {                 // a lightning brand on each flank, a Tiwaz rune on the shoulder
+        b.push(s * 0.98, 3.88, -0.55, 0, s * MDL_HPI, 0);
+        b.push(0, 0, 0, -0.42, 0, 0);
+        const Z = [-0.12, 0.42, 0.14, 0.04, -0.1, 0.02, 0.16, -0.42];
+        for (let i = 0; i < Z.length - 2; i += 2) b.beam(Z[i] * 1.2, Z[i + 1] * 1.2, 0, Z[i + 2] * 1.2, Z[i + 3] * 1.2, 0, 0.075, 0.035);
+        b.pop();
+        b.pop();
+        MDL_elemRune(b, 6, s * 0.93, 4.12, 0.75, s * MDL_HPI, 0.6, 0.48);
+      }
+    });
+    this.boltMats = [this.mat('bolt', 0xcfe8ff, 1), this.mat('bolt', 0xbfe0ff, 1), this.mat('bolt', 0xe6f4ff, 1)];
+    const glow = this.mat('glow', 0xbfe6ff, 0.9), tip = this.mat('glow', 0x9fd6ff, 0.8), spark = this.mat('spark', 0xe0f2ff, 1);
+    const TP = [0.8, 1.75, 4.2, 1.1, 1.02, 1.5, 5.1, 1.0, 0.92, 1.85, 5.85, 0.85];
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < TP.length; i += 4) this.spr(this.boltMats[(i / 4) % 3], 'head', s * TP[i], TP[i + 1], TP[i + 2], TP[i + 3], 8);
+      this.spr(tip, 'head', s * 0.32, 2.96, 6.1, 0.75, 9);
+      this.spr(glow, 'head', s * 0.6, 3.95, 2.98, 0.5, 4);
+    }
+    const BS = [0.62, 4.35, 0.6, -0.55, 4.4, -0.3, 0.95, 3.9, -1.3, -0.9, 3.95, 0.9, 0, 4.95, 0.95, 0.2, 4.5, -1.9];
+    for (let i = 0; i < BS.length; i += 3) this.spr(spark, null, BS[i], BS[i + 1], BS[i + 2], 0.55, 12);
+  }
+
+  _shadow() {
+    const RUNE = MDL_elemOwnMat('shadow', 'rune');
+    this.extra('elem:shadow:wolf:body', 'body', (b) => {
+      b.m(RUNE);
+      for (const s of [-1, 1]) MDL_elemRune(b, 2, s * 0.207, 0.67, 0.3, s * MDL_HPI, 0.12, 0.16);
+    });
+    const eye = this.mat('glow', 0xc08cff, 1), halo = this.mat('glow', 0x6a3cff, 0.45), wisp = this.mat('glow', 0x9a66ff, 0.85);
+    this.wispMat = wisp;
+    for (const s of [-1, 1]) {
+      this.spr(eye, 'head', s * 0.07, 0.99, 0.885, 0.15, 4);
+      this.spr(halo, 'head', s * 0.075, 0.99, 0.88, 0.34, 4);
+    }
+    const P = [0.12, 0.06, 0.42, -0.12, 0.06, 0.42, 0.12, 0.06, -0.5, -0.12, 0.06, -0.5, 0, 0.3, -0.05];
+    for (let i = 0; i < P.length; i += 3) {
+      for (let k = 0; k < 2; k++) {
+        const m = this.mat('smoke', 0x2a1844, 0, true);
+        this.spr(m, null, P[i], P[i + 1], P[i + 2], 0.36, 10, k * 0.5 + i * 0.13, 0.7);
+      }
+    }
+    for (let w = 0; w < 3; w++) for (let k = 0; k < 3; k++) this.spr(wisp, null, 0.45, 0.8, -0.1, 0.24 * (1 - k * 0.26), 11, w / 3, k);
+  }
+
+  _generic() {
+    const L = MDL_ELEM_LOOK[this.elem], hex = L && L.eye && (L.eye.emissive || L.eye.basic) || 0xffffff;
+    const g = this.mat('glow', hex, 0.8);
+    const head = this.abs.head;
+    if (head) this.spr(g, 'head', head[0], head[1], head[2], 0.5, 4);
+  }
+
+  update(dt, t, st) {
+    dt = dt > 0 ? (dt < 0.1 ? dt : 0.1) : 0;
+    this.t += dt;
+    const T = (typeof t === 'number' && t === t && t > 0) ? t : this.t;
+    st = st || MDL_NOSTATE;
+    const sp = st.speed > 0 ? (st.speed < 30 ? st.speed : 30) : 0;
+    this.run = damp(this.run, st.running ? 1 : clamp(sp / 9, 0, 1), 4, dt);
+    this.rid = damp(this.rid, st.ridden ? 1 : 0, 4, dt);
+    const run = this.run, rid = this.rid;
+    // shared emissive pulse of this element's materials
+    const P = MDL_ELEM_PULSE[this.elem];
+    if (P) {
+      const flick = 0.88 + 0.12 * Math.sin(T * 9.3) + 0.07 * Math.sin(T * 23.1);
+      const crack = 0.8 + 0.2 * Math.sin(T * 3.1) + (Math.sin(T * 17.3) > 0.93 ? 0.7 : 0);
+      const breath = 0.72 + 0.28 * Math.sin(T * 1.3);
+      for (let i = 0; i < P.length; i += 3) P[i].emissiveIntensity = P[i + 1] * (P[i + 2] === 1 ? flick : (P[i + 2] === 2 ? crack : breath));
+    }
+    if (this.wispMat) this.wispMat.opacity = 0.85 * (1 - 0.55 * rid);
+    const fx = this.fx;
+    for (let i = 0; i < fx.length; i++) {
+      const r = fx[i], s = r.s, ph = r.ph;
+      switch (r.k) {
+        case 1: case 2: case 3: {                // flames
+          const fl = Math.sin(T * 13.1 + ph) * 0.5 + Math.sin(T * 21.7 + ph * 1.7) * 0.3 + Math.sin(T * 7.3 + ph * 0.6) * 0.2;
+          const mf = r.k === 1 ? 1 - 0.22 * rid : 1;
+          const w = r.sz * (0.72 + 0.1 * fl) * mf, h = r.sz * ((r.k === 3 ? 1.0 : 1.2) + 0.3 * fl + (r.k === 3 ? 0.7 : 0.55) * run) * mf;
+          s.scale.set(w, h, 1);
+          s.position.set(r.x, r.y + 0.02 * fl, r.z - run * r.sz * 0.35);
+          break;
+        }
+        case 4: {                                // steady glow (eyes)
+          const k = r.sz * (0.92 + 0.08 * Math.sin(T * 3.3 + ph));
+          s.scale.set(k, k, k);
+          break;
+        }
+        case 5: {                                // embers rising from the mane
+          const f = (T * 0.95 + ph) % 1, k = r.sz * (1 - f * 0.8);
+          s.position.set(r.x + Math.sin(ph * 7 + T * 3) * 0.06 * f, r.y + f * (0.7 + 0.3 * run), r.z - f * (0.15 + 0.9 * run));
+          s.scale.set(k, k, k);
+          break;
+        }
+        case 6: {                                // frost sparkles around the body (model space)
+          const a = ph * MDL_TAU + T * 0.45, tw = Math.sin(T * 2.3 + ph * 9.1), k = r.sz * (0.2 + (tw > 0 ? tw * tw * tw : 0) * 1.1);
+          s.position.set(Math.sin(a) * r.x * 0.75, r.y + 0.25 * Math.sin(T * 0.8 + ph * 5), r.z + Math.cos(a) * r.x * 1.35);
+          s.scale.set(k, k, k);
+          break;
+        }
+        case 7: {                                // cold breath puff
+          const f = (T / 2.6 + ph) % 1;
+          if (f > 0.55) { s.visible = false; break; }
+          const u = f / 0.55;
+          s.visible = true;
+          s.position.set(r.x, r.y + u * 0.12, r.z + u * 0.45);
+          const k = r.sz * (0.35 + 1.1 * u);
+          s.scale.set(k, k, k);
+          r.m.opacity = 0.42 * Math.sin(u * Math.PI);
+          break;
+        }
+        case 8: {                                // flickering lightning on the tusks
+          r.tm -= dt;
+          if (r.tm <= 0) {
+            r.on = !r.on && Math.random() < 0.85;
+            r.tm = r.on ? 0.05 + Math.random() * 0.09 : 0.04 + Math.random() * 0.5;
+            if (r.on) {
+              const k = r.sz * (0.7 + Math.random() * 0.6);
+              s.scale.set(k, k, k);
+              r.m.rotation = Math.random() * MDL_TAU;
+            }
+          }
+          s.visible = r.on;
+          break;
+        }
+        case 9: {                                // flickering glow (tusk tips)
+          const k = r.sz * (0.75 + 0.25 * Math.sin(T * 11 + ph) * Math.sin(T * 4.3 + ph * 2));
+          s.scale.set(k, k, k);
+          break;
+        }
+        case 10: {                               // smoke / mist puffs rising from the paws, trailing when moving
+          const f = (T / 1.35 + ph) % 1;
+          s.position.set(r.x + Math.sin(ph * 13.7) * 0.05, r.y + f * 0.45, r.z - f * (0.12 + sp * 0.11));
+          const k = r.sz * (0.55 + 1.1 * f);
+          s.scale.set(k, k, k);
+          r.m.opacity = r.q * Math.sin(f * Math.PI) * (1 - 0.35 * rid);
+          break;
+        }
+        case 11: {                               // violet wisps circling the body with short trails
+          const a = T * 1.7 + ph * MDL_TAU - r.q * 0.22;
+          s.position.set(Math.sin(a) * r.x, r.y + 0.14 * Math.sin(T * 2.1 + ph * 4 - r.q * 0.2), r.z + Math.cos(a) * r.x * 1.5);
+          break;
+        }
+        case 12: {                               // short sparks crawling over the fur
+          r.tm -= dt;
+          if (r.tm <= 0) { r.on = !r.on && Math.random() < 0.7; r.tm = r.on ? 0.06 + Math.random() * 0.08 : 0.2 + Math.random() * 1.4; }
+          s.visible = r.on;
+          if (r.on) { const k = r.sz * (0.6 + Math.random() * 0.6); s.scale.set(k, k, k); }
+          break;
+        }
+        default: break;
+      }
+    }
+  }
+
+  // Restores the creature's previous materials and removes the dressing (not needed by the game: models of
+  // dismissed elementals are discarded; used when a look is replaced).
+  dispose() {
+    for (const r of this.fx) if (r.s.parent) r.s.parent.remove(r.s);
+    for (const m of this.extras) if (m.parent) m.parent.remove(m);
+    for (const o of this.hidden) o.visible = true;
+    for (let i = 0; i < this.base.length; i += 2) {
+      const o = this.base[i];
+      o.material = this.base[i + 1];
+      if (o.userData.mdlPreTint !== undefined) delete o.userData.mdlPreTint;    // a frost tint over the look ends with it
+    }
+    for (const m of this.mats) m.dispose();
+    this.fx.length = 0; this.extras.length = 0; this.hidden.length = 0; this.base.length = 0; this.mats.length = 0;
+    if (this.group.userData.mdlElemLook === this) delete this.group.userData.mdlElemLook;
+  }
+}
+
+const MDL_ELEM_NONE = Object.freeze({ elem: null, update: MDL_NOOP, dispose: MDL_NOOP });
+
+function MDL_elementalLook(model, elemId) {
+  const g = model && (model.isObject3D ? model : model.group);
+  if (!g || typeof g.traverse !== 'function') return MDL_ELEM_NONE;
+  const old = g.userData.mdlElemLook;
+  if (!MDL_ELEM_LOOK[elemId]) { if (old) old.dispose(); return MDL_ELEM_NONE; }      // null / unknown: back to the plain look
+  if (old) { if (old.elem === elemId) return old; old.dispose(); }
+  const look = new MDL_ElemLook(model, elemId);
+  g.userData.mdlElemLook = look;
+  return look;
+}
+
+// Frost tint: every mesh material → cached tinted clone (colour lerped 45 % towards 0x9fd8ff, icy emissive); null restores.
+const MDL_TINT = new WeakMap();
+const MDL_TINT_C = new THREE.Color(0x9fd8ff);
+const MDL_TINT_E = new THREE.Color(0x1c4e70);
+function MDL_tintMat(m) {
+  if (!m) return m;
+  let t = MDL_TINT.get(m);
+  if (t) return t;
+  if (Array.isArray(m)) t = m.map(MDL_tintMat);
+  else if (!m.color || m.isMeshBasicMaterial || m.isSpriteMaterial || typeof m.clone !== 'function') t = m;
+  else {
+    t = m.clone();
+    t.color.lerp(MDL_TINT_C, 0.45);
+    if (t.emissive) t.emissive.lerp(MDL_TINT_E, 0.5);
+    t.name = (m.name || '') + '|frost';
+  }
+  MDL_TINT.set(m, t);
+  return t;
+}
+
+function MDL_tintCreature(model, tint) {
+  const g = model && (model.isObject3D ? model : model.group);
+  if (!g || typeof g.traverse !== 'function') return;
+  const on = tint === 'frost';
+  g.traverse((o) => {
+    if (!o.isMesh || o.userData.mdlFx || o.name === 'shadowProxy') return;
+    const ud = o.userData;
+    if (on) {
+      if (ud.mdlPreTint === undefined) { ud.mdlPreTint = o.material; o.material = MDL_tintMat(o.material); }
+    } else if (ud.mdlPreTint !== undefined) {
+      o.material = ud.mdlPreTint;
+      delete ud.mdlPreTint;
+    }
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Summon / ritual / dismiss effect (world space; the caller adds `group` to the scene once and calls update(dt))
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function MDL_makeSummonFx() {
+  const group = new THREE.Group();
+  group.name = 'fx:summon';
+  const ADD = THREE.AdditiveBlending;
+  const meshMat = (map, extra) => {
+    const m = new THREE.MeshBasicMaterial(Object.assign({ map, color: 0xffffff, transparent: true, opacity: 0, blending: ADD,
+      depthWrite: false, fog: false, toneMapped: false, side: THREE.DoubleSide }, extra || {}));
+    m.name = 'fx|summon';
+    return m;
+  };
+  const circMat = meshMat(MDL_fxTex('circle'));
+  const colTex = MDL_fxTex('column').clone();
+  colTex.repeat.set(3, 1);
+  colTex.needsUpdate = true;
+  const colMat = meshMat(colTex, { vertexColors: true });
+  const circle = new THREE.Mesh(MDL_fxGeo('disc'), circMat);
+  const circle2 = new THREE.Mesh(MDL_fxGeo('disc'), circMat);
+  const column = new THREE.Mesh(MDL_fxGeo('column'), colMat);
+  const column2 = new THREE.Mesh(MDL_fxGeo('column'), colMat);
+  for (const m of [circle, circle2, column, column2]) {
+    m.castShadow = false; m.receiveShadow = false; m.frustumCulled = false; m.raycast = MDL_NOOP; m.userData.mdlFx = true;
+    m.renderOrder = 20;
+    group.add(m);
+  }
+  circle.position.y = 0.12; circle2.position.y = 0.14;           // lifted a little: the ground under it is rarely flat
+  circMat.polygonOffset = true; circMat.polygonOffsetFactor = -2; circMat.polygonOffsetUnits = -8;
+  const runeMats = [MDL_fxSpriteMat('rune0', 0xffffff, 0), MDL_fxSpriteMat('rune3', 0xffffff, 0), MDL_fxSpriteMat('rune6', 0xffffff, 0), MDL_fxSpriteMat('rune8', 0xffffff, 0)];
+  const sparkMat = MDL_fxSpriteMat('spark', 0xffffff, 0), flashMat = MDL_fxSpriteMat('glow', 0xffffff, 0);
+  const runes = [], sparks = [];
+  for (let i = 0; i < 8; i++) runes.push(MDL_fxSprite(runeMats[i % 4], group, 0, 0, 0, 0.4));
+  for (let i = 0; i < 18; i++) sparks.push(MDL_fxSprite(sparkMat, group, 0, 0, 0, 0.1));
+  const flash = MDL_fxSprite(flashMat, group, 0, 0.8, 0, 1);
+  for (const s of runes) s.visible = false;
+  for (const s of sparks) s.visible = false;
+  flash.visible = false;
+  // shader warm-up: the first render compiles the program (opacity 0, invisible), then the group hides itself
+  circle.scale.setScalar(0.001); column.scale.setScalar(0.001); column2.scale.setScalar(0.001); circle2.scale.setScalar(0.001);
+  const fx = { group, active: false, play: null, update: null, variant: 'summon', duration: 1.6 };
+  circle.onAfterRender = () => { circle.onAfterRender = MDL_NOOP; if (!fx.active) group.visible = false; };
+  const C = new THREE.Color(), W = new THREE.Color(0xffffff);
+  let T = 0, dur = 1.6, V = 0, R = 1.5, H = 4;
+  fx.play = (x, y, z, size, colorHex, variant) => {
+    V = variant === 'ritual' ? 1 : (variant === 'dismiss' ? 2 : 0);
+    fx.variant = V === 1 ? 'ritual' : (V === 2 ? 'dismiss' : 'summon');
+    dur = V === 1 ? 3.0 : (V === 2 ? 1.1 : 1.6);
+    fx.duration = dur;
+    R = size > 0.2 ? (size < 12 ? +size : 12) : 1.5;
+    H = V === 1 ? R * 3.2 + 3.5 : R * 2.2 + 1.6;
+    C.set(typeof colorHex === 'number' || typeof colorHex === 'string' ? colorHex : 0x8fd0ff);
+    circMat.color.copy(C);
+    colMat.color.copy(C);
+    for (const m of runeMats) m.color.copy(C).lerp(W, 0.3);
+    sparkMat.color.copy(C).lerp(W, 0.55);
+    flashMat.color.copy(C).lerp(W, 0.35);
+    group.position.set(+x || 0, +y || 0, +z || 0);
+    group.visible = true;
+    for (const s of runes) s.visible = true;
+    for (const s of sparks) s.visible = true;
+    flash.visible = true;
+    T = 0;
+    fx.active = true;
+    fx.update(0);
+  };
+  fx.update = (dt) => {
+    if (!fx.active) return false;
+    dt = dt > 0 ? (dt < 0.1 ? dt : 0.1) : 0;
+    T += dt;
+    const u = T / dur;
+    if (u >= 1) { fx.active = false; group.visible = false; return false; }
+    const e = MDL_ease;
+    // rune circle
+    let cs, co;
+    if (V === 2) { cs = R * 1.1 * (1 - e((u - 0.15) / 0.8)); co = 0.95 * smoothstep(0, 0.08, u); }
+    else { cs = R * e(u / 0.2) * (V === 1 ? 1.15 : 1); co = 0.95 * smoothstep(0, 0.06, u) * (1 - smoothstep(V === 1 ? 0.8 : 0.7, 1, u)); }
+    cs = cs > 0.001 ? cs : 0.001;
+    circle.scale.set(cs, 1, cs);
+    circle2.scale.set(cs * 0.62, 1, cs * 0.62);
+    circle.rotation.y += dt * (V === 2 ? -2.2 : 0.9);
+    circle2.rotation.y -= dt * (V === 2 ? -3.0 : 1.4);
+    circMat.opacity = co;
+    // light column
+    let ch, cr;
+    if (V === 2) { ch = H * (1 - e(u / 0.85)); cr = R * 0.55 * (1 - 0.6 * u); colMat.opacity = 0.85 * MDL_win(u, 0, 0.1, 0.6, 1); }
+    else { ch = H * e(u / (V === 1 ? 0.35 : 0.3)); cr = R * 0.55 * (1 - 0.3 * u); colMat.opacity = (V === 1 ? 0.95 : 0.85) * MDL_win(u, 0, 0.1, V === 1 ? 0.7 : 0.55, 1); }
+    ch = ch > 0.001 ? ch : 0.001; cr = cr > 0.001 ? cr : 0.001;
+    column.scale.set(cr, ch, cr);
+    column2.scale.set(cr * 0.5, ch * 1.12, cr * 0.5);
+    column.rotation.y += dt * 0.6;
+    column2.rotation.y -= dt * 1.1;
+    colTex.offset.y = (colTex.offset.y - dt * (V === 2 ? -1.6 : (V === 1 ? 1.1 : 1.6)) + 10) % 1;
+    // orbiting rune sprites
+    const ro = V === 2 ? MDL_win(u, 0, 0.08, 0.75, 1) : MDL_win(u, 0, 0.1, 0.7, 1);
+    for (let i = 0; i < runeMats.length; i++) runeMats[i].opacity = ro;
+    for (let i = 0; i < runes.length; i++) {
+      const s = runes[i];
+      let a, r, y;
+      if (V === 2) { a = i / 8 * MDL_TAU - T * 4.0; r = R * 0.95 * (1 - e(u)); y = lerp(H * 0.45, 0.15, e(u)) + (i % 2) * 0.2; }
+      else if (V === 1) {
+        const ring = i % 2;
+        a = i / 8 * MDL_TAU + T * (ring ? -1.6 : 1.9); r = R * (ring ? 0.75 : 1.05);
+        y = lerp(0.2, H * (ring ? 0.75 : 0.45), e(u / 0.85)) + 0.18 * Math.sin(T * 3 + i);
+      } else { a = i / 8 * MDL_TAU + T * 2.2; r = R * 0.95; y = lerp(0.2, H * 0.55, e(u)) + 0.15 * Math.sin(T * 4 + i); }
+      s.position.set(Math.sin(a) * r, y, Math.cos(a) * r);
+      const k = (V === 1 ? 0.5 : 0.4) * Math.sqrt(R);
+      s.scale.set(k, k, k);
+    }
+    // sparks
+    sparkMat.opacity = MDL_win(u, 0, 0.05, 0.75, 1);
+    for (let i = 0; i < sparks.length; i++) {
+      const s = sparks[i], q = MDL_rnd(i + 11), q2 = MDL_rnd(i + 29), v = 0.9 + q * 2.2;
+      let f = (T * v / H + q2) % 1, a = q * MDL_TAU + T * (0.6 + q2), r = R * (0.2 + 0.75 * q2);
+      if (V === 2) { f = 1 - f; r *= f; a = q * MDL_TAU - T * 3; }
+      s.position.set(Math.sin(a) * r, f * H * 0.9, Math.cos(a) * r);
+      const k = (0.07 + 0.08 * q) * Math.sqrt(R) * (1 - f * 0.6);
+      s.scale.set(k, k, k);
+    }
+    // flash
+    let fo;
+    if (V === 2) fo = MDL_win(u, 0.55, 0.72, 0.78, 0.98);
+    else if (V === 1) fo = 0.55 * MDL_win(u, 0, 0.08, 0.14, 0.3) + MDL_win(u, 0.62, 0.74, 0.8, 0.98);
+    else fo = MDL_win(u, 0.02, 0.14, 0.22, 0.5);
+    flashMat.opacity = fo;
+    const fk = R * (V === 1 ? 4.2 : 3.0) * (0.6 + 0.4 * fo);
+    flash.scale.set(fk, fk, fk);
+    flash.position.y = R * (V === 1 ? 0.9 : 0.6);
+    return true;
+  };
+  return fx;
+}
 
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 //  PUBLIC API (CONTRACT §8)
@@ -4739,5 +5879,20 @@ const Models = {
   createLongship(opts) { return MDL_makeLongship(opts); },
 
   // role: 'smith' | 'stable' | 'inn' | 'captain' -> { group, height, update(dt, { talk, hammer }) }  (+ role, radius, hammerImpact)
-  createVillager(role) { return MDL_makeVillager(role); }
+  createVillager(role) { return MDL_makeVillager(role); },
+
+  // ── v4: rune altar, elementals, summon effect (CONTRACT §21.7) ──
+  // { variant: 'village' | 'piece' } -> { group, size, solids, blockers, anchors: { fx, top, front, bowl }, flames,
+  //   update(dt, t, { flare = 0..1, near = false }) }   (+ variant, runeMaterials)
+  createRuneAltar(opts) { return MDL_makeRuneAltar(opts || MDL_NOSTATE); },
+
+  // creatureModel = Models.createCreature(...) result (or its group); elemId 'fire' | 'frost' | 'thunder' | 'shadow'
+  // -> { elem, update(dt, t, { speed, running, ridden }), dispose() }   (calling it again with the same elem returns the same handle)
+  elementalLook(creatureModel, elemId) { return MDL_elementalLook(creatureModel, elemId); },
+
+  // tint 'frost' → cached icy clones of the current materials; null → back to the previous materials
+  tintCreature(creatureModel, tint) { MDL_tintCreature(creatureModel, tint || null); },
+
+  // -> { group, active, play(x, y, z, size, colorHex, variant = 'summon' | 'ritual' | 'dismiss'), update(dt) -> bool }
+  createSummonFx() { return MDL_makeSummonFx(); }
 };

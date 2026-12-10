@@ -44,6 +44,19 @@ const CRT_ALPHA = {
 };
 const CRT_RUMOR_SPECIES = ['wolf', 'bear', 'mammoth'];
 
+// Elemental companions (v4, CONTRACT §21.6). ELEMENTALS (core) is read, never written.
+const CRT_RITUAL_R = 12;                // m: an animal must stand this close to the altar
+const CRT_RITUAL_LIST = 30;             // m: candidates listed (those beyond CRT_RITUAL_R with the reason „Zu weit …“)
+const CRT_SUMMON_CD = 2;                // s: global cooldown between two summons
+const CRT_BANISH_REST = 60;             // s a banished elemental needs in the spirit realm
+const CRT_BANISH_HP = 0.3;              // … and the share of its max. hp it keeps
+const CRT_SPIRIT_REGEN = 0.01;          // spirits regain this share of max. hp per second
+const CRT_APPEAR = 0.5;                 // s scale-in after a summon
+const CRT_VANISH = 0.4;                 // s scale-out after a dismissal
+const CRT_SUMMON_RADII = [2.5, 4.5, 7];
+const CRT_elemOpts = { speed: 0, running: false, ridden: false };     // Models.elementalLook update options (reused)
+const CRT_sv = new THREE.Vector3();     // summon spot probe
+
 // Per-species behaviour / feel. atkDur + impact (fraction of the animation at which the blow lands) match 30-models.
 const CRT_AI = {
   deer:    { atkDur: 0.6,  impact: 0.45, voice: 'deer',     voicePitch: 1.0,  group: 0, stride: 1.3, strideRun: 2.6, step: 'hoof',        stepVol: 0.2,  stepPitch: 1.35, wade: 0.55, leash: 70, mass: 1,   accel: 5 },
@@ -61,7 +74,10 @@ const CRT_RIDE = {
   horse:   { walk: 6.2, accel: 11,  decel: 10,  turn: 3.7, angAcc: 17,  gallopTurn: 0.62, pivot: 0.3,  drain: 9,  regen: 17, shake: 0,    shakeRun: 0.02, cd: 0.9, cost: 18 },
   bear:    { walk: 4.2, accel: 5,   decel: 6.5, turn: 2.3, angAcc: 7,   gallopTurn: 0.8,  pivot: 0.3,  drain: 11, regen: 13, shake: 0.03, shakeRun: 0.07, cd: 8,   cost: 35 },
   mammoth: { walk: 3.6, accel: 2.1, decel: 2.8, turn: 1.0, angAcc: 1.9, gallopTurn: 0.8,  pivot: 0.45, drain: 13, regen: 15, shake: 0.16, shakeRun: 0.26, cd: 6,   cost: 60 },
-  generic: { walk: 3.5, accel: 6,   decel: 7,   turn: 2.6, angAcc: 9,   gallopTurn: 0.8,  pivot: 0.3,  drain: 10, regen: 12, shake: 0,    shakeRun: 0,    cd: 2,   cost: 15 }
+  // v4 (§21.6.1): the Schatten-Fenrir carries a rider. pivot: the contract's 3.2 would clamp the pivot slow-down
+  // factor above 1 (= 3.2× speed while turning) — read as 0.32 (see notes, v4 deviations).
+  wolf:    { walk: 5.5, accel: 7,   decel: 8,   turn: 3.0, angAcc: 10,  gallopTurn: 1.8,  pivot: 0.32, drain: 10, regen: 14, shake: 0.12, shakeRun: 0.25, cd: 2,   cost: 15 },
+  generic:{ walk: 3.5, accel: 6,   decel: 7,   turn: 2.6, angAcc: 9,   gallopTurn: 0.8,  pivot: 0.3,  drain: 10, regen: 12, shake: 0,    shakeRun: 0,    cd: 2,   cost: 15 }
 };
 
 const CRT_NAMES = {
@@ -124,6 +140,12 @@ function CRT_beastBonus() {
   const cr = G.craft;
   const b = cr && typeof cr.skillBonus === 'function' ? cr.skillBonus('beastmaster') : 1;
   return b > 0 ? b : 1;
+}
+
+// 42 → "0:42", 75.2 → "1:16" (rest time in the spirit realm)
+function CRT_mmss(sec) {
+  const s = Math.max(0, Math.ceil(CRT_num(sec, 0))), m = Math.floor(s / 60), r = s - m * 60;
+  return m + ':' + (r < 10 ? '0' : '') + r;
 }
 
 function CRT_num(v, def) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : def; }
@@ -358,6 +380,15 @@ class Creature {
     this.bar = null; this.barH = def.height + 0.4;
     this._driven = false;
 
+    // ── v4: elemental form + status effects (§21.6.1) ──
+    this.elem = null;                   // null | 'fire' | 'frost' | 'thunder' | 'shadow' (ELEMENTALS[species].id)
+    this._elemFx = null;                // Models.elementalLook handle
+    this.slowT = 0; this.slowK = 1;     // frost: seconds left, speed factor
+    this.burnT = 0; this.burnDps = 0; this.burnSrc = null; this.burnAcc = 0;   // embers: seconds left, dps, who lit it
+    this._tint = false;                 // frost tint applied (Models.tintCreature)
+    this._appearT = 0;                  // summon: scale-in timer
+    this._banishQ = 0;                  // leaves during the frame update, right after the creature loop: 1 dismissed, 2 banished
+
     this.setLevel(level, true);
   }
 
@@ -366,7 +397,8 @@ class Creature {
     const L = clamp(Math.floor(CRT_num(level, 1)), 1, CRT_MAX_LEVEL), def = this.def;
     const oldMax = this.maxHp;
     this.level = L;
-    this.maxHp = Math.round(def.hp * (1 + 0.06 * (L - 1)) * (this.alpha ? CRT_ALPHA_HP : 1));
+    const F = this.form();
+    this.maxHp = Math.round(def.hp * (1 + 0.06 * (L - 1)) * (this.alpha ? CRT_ALPHA_HP : 1) * (F ? CRT_num(F.hpMult, 1) : 1));
     this.maxStamina = Math.round(def.stamina * (1 + 0.03 * (L - 1)));
     if (fill) { this.hp = this.maxHp; this.stamina = this.maxStamina; }
     else {
@@ -392,6 +424,48 @@ class Creature {
     this.fitsDoor = this._realHalf() <= CRT_doorHalf() - 0.01;
     this.setLevel(this.level, fill);
   }
+
+  // ── v4: elemental form (§21.6.1) ────────────────────────────────────────────────────────────
+  // The ELEMENTALS entry of this animal's form, or null.
+  form() {
+    if (!this.elem || typeof ELEMENTALS === 'undefined') return null;
+    const F = ELEMENTALS[this.species];
+    return F && F.id === this.elem ? F : null;
+  }
+
+  // Binds the animal into its elemental form (id = ELEMENTALS[species].id) — or back to normal (null). Like setAlpha:
+  // scale (body circle, height, reach, door fit), hp × hpMult (keepRatio: hp keeps its share of the maximum), look.
+  setElem(id, keepRatio = true) {
+    const F = id && typeof ELEMENTALS !== 'undefined' ? ELEMENTALS[this.species] : null;
+    if (id && (!F || F.id !== id)) return false;
+    const ratio = this.maxHp > 0 ? clamp(this.hp / this.maxHp, 0, 1) : 1;
+    this.elem = F ? F.id : null;
+    const def = this.def;
+    this.scl = F ? CRT_num(F.scale, 1) : (this.alpha ? CRT_ALPHA_SCALE : 1);
+    if (!(this.scl > 0)) this.scl = 1;
+    this.rad = def.radius * this.scl;
+    this.hgt = def.height * this.scl;
+    this.atkR = def.attackRange + (this.rad - def.radius);
+    this.fitsDoor = this._realHalf() <= CRT_doorHalf() - 0.01;
+    this.setLevel(this.level, false);
+    if (keepRatio) this.hp = Math.max(this.alive ? 1 : 0, Math.round(this.maxHp * ratio * 100) / 100);
+    if (this.hp > this.maxHp) this.hp = this.maxHp;
+    this.model.group.scale.setScalar(this.scl);
+    if (F && !this._elemFx && typeof Models !== 'undefined' && typeof Models.elementalLook === 'function') {
+      try { this._elemFx = Models.elementalLook(this.model, F.id) || null; } catch (err) { this._elemFx = null; }
+      if (this._elemFx && typeof this._elemFx.update !== 'function') this._elemFx = null;
+    }
+    return true;
+  }
+
+  // Movement speed factor: the form's speedMult × the frost slow (AI _go and the rider's drive).
+  speedMult() {
+    const F = this.form();
+    return (F ? CRT_num(F.speedMult, 1) : 1) * (this.slowT > 0 ? this.slowK : 1);
+  }
+
+  // Can the player ride it? Elementals need no saddle (the Schatten-Fenrir included).
+  canRide() { return this.alive && this.tamed && (this.elem ? !!this.form() : (!!this.def.rideable && this.saddled)); }
 
   // def.dmg scaled by level; tamed creatures additionally by the player's beastmaster skill.
   dmgValue() {
@@ -675,6 +749,8 @@ class Creature {
   _go(dt, dirX, dirZ, want, full, wade, goalD = Infinity) {
     const def = this.def;
     this.goalD = goalD;
+    const sm = this.elem || this.slowT > 0 ? this.speedMult() : 1;   // v4: elemental form / frost slow
+    if (sm !== 1) want *= sm;
     if ((this.dwOn || want > 0.01) && this._doorGo(dt, dirX, dirZ, want, full, wade)) return;
     if (this.wedgeT > 0) {
       // wedged between structures (see _structResolve): no turning — a few steps along its own axis (forward, or
@@ -702,7 +778,7 @@ class Creature {
     const target = want * align;
     this.speed = damp(this.speed, target, target > this.speed ? CRT_AI[this.species].accel : 7, dt);
     if (target === 0 && this.speed < 0.03) this.speed = 0;
-    this.running = this.speed > def.walkSpeed * 1.35;
+    this.running = this.speed > def.walkSpeed * 1.35 * sm;
     this._advance(dt, wade, full);
   }
 
@@ -839,6 +915,8 @@ class Creature {
     if (!(dt > 0) || !this.alive || this.state === 'unconscious') return;
     this._driven = true;
     const def = this.def, R = CRT_RIDE[this.species] || CRT_RIDE.generic, A = CRT_AI[this.species];
+    // v4: elemental form (speedMult) and frost slow scale walk AND gallop; a freeGallop form gallops for free
+    const F = this.form(), sm = this.speedMult(), walk = R.walk * sm, run = def.runSpeed * sm;
     dirX = CRT_num(dirX, 0); dirZ = CRT_num(dirZ, 0);
     let len = Math.sqrt(dirX * dirX + dirZ * dirZ);
     if (len > 1) { dirX /= len; dirZ /= len; len = 1; }
@@ -853,7 +931,7 @@ class Creature {
     if (moving) {
       diff = angleDiff(this.yaw, Math.atan2(dirX, dirZ));
       const ad = diff < 0 ? -diff : diff;
-      const speedK = this.speed > R.walk ? lerp(1, R.gallopTurn, clamp((this.speed - R.walk) / Math.max(0.1, def.runSpeed - R.walk), 0, 1)) : 1;
+      const speedK = this.speed > walk ? lerp(1, R.gallopTurn, clamp((this.speed - walk) / Math.max(0.1, run - walk), 0, 1)) : 1;
       const maxRate = R.turn * speedK * (airborne ? 0.35 : 1);
       rate = Math.min(maxRate, Math.sqrt(2 * R.angAcc * ad)) * (diff < 0 ? -1 : 1);
     }
@@ -867,20 +945,20 @@ class Creature {
     // speed with linear inertia
     if (!airborne) {
       const ad = diff < 0 ? -diff : diff;
-      const align = moving ? clamp(1.3 - ad / 1.3, R.pivot, 1) : 0;
-      let top = gallop ? def.runSpeed : R.walk;
+      const align = moving ? clamp(1.3 - ad / 1.3, Math.min(R.pivot, 1), 1) : 0;
+      let top = gallop ? run : walk;
       if (def.carry > 0 && this.inv.weight() > def.carry) top *= 0.55;       // overloaded pack animal
       if (this.groundY < WATER_LEVEL - 0.35) top *= 0.6;                     // wading
       const target = top * len * align;
       if (target > this.speed) this.speed = Math.min(target, this.speed + R.accel * dt);
       else this.speed = Math.max(target, this.speed - R.decel * (moving ? 1 : 1.25) * dt);
     }
-    if (gallop && this.speed > R.walk * 1.05) {
+    if (gallop && this.speed > walk * 1.05 && !(F && F.freeGallop)) {
       this.stamina -= R.drain / CRT_beastBonus() * dt;         // Bestienmeister: mounts last longer at the gallop
       this.staminaDelay = 1.2;
       if (this.stamina <= 0) { this.stamina = 0; this.exhausted = true; }
     }
-    this.running = this.speed > R.walk * 1.12;
+    this.running = this.speed > walk * 1.12;
     this.wantMove = moving;
     this.avoid = 0;
     const p = this.pos, x0 = p.x, z0 = p.z;
@@ -918,7 +996,7 @@ class CRT_Bar {
     this.sprite.renderOrder = 30;
     this.owner = null;
     this.base = 1; this.k = 0;
-    this.hp = -1; this.tor = -1; this.tame = -1; this.lv = -1; this.nm = null; this.tm = false; this.md = '';
+    this.hp = -1; this.tor = -1; this.tame = -1; this.lv = -1; this.nm = null; this.tm = false; this.md = ''; this.el = null;
     this.range = CRT_BAR_RANGE;
   }
 
@@ -945,8 +1023,8 @@ class CRT_Bar {
     const tor = c.tamed ? 0 : Math.ceil(clamp(c.torpor / c.def.torporMax, 0, 1) * 100);
     const tame = !c.tamed && c.state === 'unconscious' ? 1 + Math.floor(clamp(c.tameProgress, 0, 1) * 100) : 0;
     const nm = c.tamed ? c.name : (c.alpha ? 'Alpha-' + c.def.name : c.def.name);
-    if (hp === this.hp && tor === this.tor && tame === this.tame && c.level === this.lv && nm === this.nm && c.tamed === this.tm && c.mode === this.md) return;
-    this.hp = hp; this.tor = tor; this.tame = tame; this.lv = c.level; this.nm = nm; this.tm = c.tamed; this.md = c.mode;
+    if (hp === this.hp && tor === this.tor && tame === this.tame && c.level === this.lv && nm === this.nm && c.tamed === this.tm && c.mode === this.md && c.elem === this.el) return;
+    this.hp = hp; this.tor = tor; this.tame = tame; this.lv = c.level; this.nm = nm; this.tm = c.tamed; this.md = c.mode; this.el = c.elem;
     this._draw(c, hp / 100, tor / 100, tame > 0 ? (tame - 1) / 100 : -1);
   }
 
@@ -1004,7 +1082,8 @@ class CRT_Bar {
     g.lineWidth = 5;
     g.strokeStyle = 'rgba(8,6,4,0.92)';
     g.strokeText(text, tx, ty);
-    g.fillStyle = c.tamed ? '#f6dfa4' : (alpha ? '#ffb45e' : '#ece5d6');
+    const F = c.elem ? c.form() : null;                // v4: an elemental's name glows in its form's colour
+    g.fillStyle = F && typeof F.css === 'string' ? F.css : (c.tamed ? '#f6dfa4' : (alpha ? '#ffb45e' : '#ece5d6'));
     g.fillText(text, tx, ty);
     if (alpha) {                         // a small ember crown marks the alpha beast
       const dx = tx - w2 / 2 - 14, dy = ty - size * 0.36, u = Math.max(0.7, size / 25);
@@ -1099,6 +1178,17 @@ class MountAndTamingSystem {
     // effects
     this._ring = null; this._ringMat = null; this._ringT = 0; this._ringDur = 1; this._ringR = 1;
     this._puffs = []; this._puffMat = null; this._puffNext = 0;
+
+    // ── v4: elemental companions (§21.6) ──
+    this._spirits = [];                             // bound elementals resting in the spirit realm: save records + elem + rest + maxHp
+    this._summonCd = 0;                             // global summon cooldown (s)
+    this._inUpdate = false;                         // inside the creature loop of update() (list must not be spliced)
+    this._banishQ = [];                             // elementals struck down during that loop → banished after it
+    this._vanish = [];                              // dismissed models shrinking away: { g, t, s }
+    this._fxA = null; this._fxB = null; this._fxC = null;   // Models.createSummonFx instances (summon / ritual + dismiss ×2)
+    this._sndQ = '';  this._sndQT = 0; this._sndQX = 0; this._sndQY = 0; this._sndQZ = 0;   // one delayed sound (ritual → summon)
+    this._burnOpts = { torpor: 0, source: null, knockback: 0, dirX: 0, dirZ: 0, float: true };
+    this._onTeleport = (e) => this._playerTeleported(e);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -1121,6 +1211,7 @@ class MountAndTamingSystem {
     this._cachePlayer();
     this._populate();
     G.events.on('playerDied', this._onPlayerDied);
+    G.events.on('playerTeleported', this._onTeleport);
   }
 
   _buildFx() {
@@ -1141,6 +1232,37 @@ class MountAndTamingSystem {
       this.group.add(m);
       this._puffs.push({ mesh: m, vx: 0, vy: 0, vz: 0, t: 0, dur: 1, size: 1, on: false });
     }
+    // v4: three summon effects (summon / ritual + dismiss; a ritual with another elemental out plays dismiss, ritual
+    // and summon at once) — pure objects from 30-models, no lights
+    if (typeof Models !== 'undefined' && typeof Models.createSummonFx === 'function') {
+      for (let k = 0; k < 3; k++) {
+        let fx = null;
+        try { fx = Models.createSummonFx(); } catch (err) { fx = null; }
+        if (!fx || !fx.group || typeof fx.play !== 'function' || typeof fx.update !== 'function') continue;
+        this.group.add(fx.group);
+        if (!this._fxA) this._fxA = fx; else if (!this._fxB) this._fxB = fx; else this._fxC = fx;
+      }
+    }
+  }
+
+  // Plays a summon effect: 'summon' prefers the first instance, 'ritual' / 'dismiss' the second; a busy preferred one
+  // gives way to any free instance. Only when all three run is the preferred one restarted (a running 'ritual' is
+  // never cut off by another effect while any other instance can be taken).
+  _playFx(x, y, z, size, color, variant) {
+    const A = this._fxA, B = this._fxB, C = this._fxC;
+    let fx = variant === 'summon' ? A : (B || A);
+    if (fx && fx.active) {
+      const free = A && !A.active ? A : (B && !B.active ? B : (C && !C.active ? C : null));
+      if (free) fx = free;
+      else {
+        // all busy: restart one that does not show the ritual
+        const notRit = (f) => f && f._crtVar !== 'ritual';
+        if (!notRit(fx)) fx = notRit(A) ? A : (notRit(B) ? B : (notRit(C) ? C : fx));
+      }
+    }
+    if (!fx) return;
+    fx._crtVar = variant;
+    try { fx.play(x, y, z, size, color, variant); } catch (err) { /* cosmetic only */ }
   }
 
   // Dust burst: `count` puffs flying outward from a circle of radius r.
@@ -1190,6 +1312,23 @@ class MountAndTamingSystem {
       m.rotation.y += dt * 0.8;
       const s = p.size * (u < 0.25 ? u / 0.25 : 1 + (u - 0.25) * 0.5) * (u > 0.6 ? 1 - (u - 0.6) / 0.4 : 1);
       m.scale.setScalar(Math.max(0.01, s));
+    }
+    // v4: summon effects, dismissed models shrinking away, the delayed second sound of a ritual
+    if (this._fxA && this._fxA.active) this._fxA.update(dt);
+    if (this._fxB && this._fxB.active) this._fxB.update(dt);
+    if (this._fxC && this._fxC.active) this._fxC.update(dt);
+    const V = this._vanish;
+    for (let i = V.length - 1; i >= 0; i--) {
+      const v = V[i];
+      v.t += dt;
+      const u = v.t / CRT_VANISH;
+      if (u >= 1) { if (v.g.parent) v.g.parent.remove(v.g); V.splice(i, 1); continue; }
+      v.g.scale.setScalar(Math.max(0.01, v.s * (1 - u * u)));
+      v.g.position.y += dt * 0.6;
+    }
+    if (this._sndQT > 0) {
+      this._sndQT -= dt;
+      if (this._sndQT <= 0 && this._sndQ) { CRT_sound(this._sndQ, CRT_sv.set(this._sndQX, this._sndQY, this._sndQZ), 1); this._sndQ = ''; }
     }
   }
 
@@ -1418,7 +1557,7 @@ class MountAndTamingSystem {
       this._pBoat = !!P.boat;
       const m = P.mount || null;
       this._pMount = m;
-      this._pRad = m && m.def ? m.def.radius : CRT_PLAYER_R;
+      this._pRad = m && m.def ? CRT_num(m.rad, m.def.radius) : CRT_PLAYER_R;
       // keep rider flags in sync even if somebody called player.setMount() directly
       if (m !== this.mounted) {
         if (this.mounted) { this.mounted.rider = false; this._afterDismount(this.mounted); }
@@ -1445,8 +1584,35 @@ class MountAndTamingSystem {
     const P = G.player, bld = G.building, torch = P ? P.torchLight : null;
     this._pLit = this._pOk && ((!!torch && torch.intensity > 0) || (!!bld && typeof bld.isWarmAt === 'function' && bld.isWarmAt(P.pos)));
 
+    // v4: summon cooldown; spirits rest and heal in the spirit realm
+    if (this._summonCd > 0) this._summonCd -= dt;
+    const sp = this._spirits;
+    for (let i = 0; i < sp.length; i++) {
+      const r = sp[i];
+      if (r.rest > 0) r.rest = Math.max(0, r.rest - dt);
+      if (r.hp < r.maxHp) r.hp = Math.min(r.maxHp, r.hp + r.maxHp * CRT_SPIRIT_REGEN * dt);
+    }
+
     const list = this.list, near = this._near, px = this._px, pz = this._pz;
     near.length = 0;
+    this._inUpdate = true;
+    try { this._updateAll(dt, list, near, px, pz); } finally { this._inUpdate = false; }
+    // elementals struck down during the loop go to the spirit realm now (the list may be spliced again)
+    if (this._banishQ.length) {
+      const q = this._banishQ;
+      for (let i = 0; i < q.length; i++) { const c = q[i], m = c._banishQ; c._banishQ = 0; if (this.list.indexOf(c) >= 0) this._dismiss(c, m === 2, false); }
+      q.length = 0;
+    }
+    this._separate(dt);
+    this._updateBars(dt);
+    this._updateFx(dt);
+    this._slowT -= dt;
+    if (this._slowT <= 0) { this._slowT = 1; this._slowTick(); }
+    this._voiceT -= dt;
+    if (this._voiceT <= 0) { this._voiceT = rand(9, 18); this._ambientVoice(); }
+  }
+
+  _updateAll(dt, list, near, px, pz) {
     for (let i = list.length - 1; i >= 0; i--) {
       const c = list[i];
       const dx = c.pos.x - px, dz = c.pos.z - pz, d2 = dx * dx + dz * dz;
@@ -1463,13 +1629,6 @@ class MountAndTamingSystem {
       } else near.push(c);
       if (this._updateCreature(c, step, full)) this._removeAt(i);
     }
-    this._separate(dt);
-    this._updateBars(dt);
-    this._updateFx(dt);
-    this._slowT -= dt;
-    if (this._slowT <= 0) { this._slowT = 1; this._slowTick(); }
-    this._voiceT -= dt;
-    if (this._voiceT <= 0) { this._voiceT = rand(9, 18); this._ambientVoice(); }
   }
 
   // Returns true when the creature (a sunken corpse) should be removed.
@@ -1507,6 +1666,25 @@ class MountAndTamingSystem {
       c.abilityCooldown = c.abilityCd > 0 ? clamp(c.abilityCd / c.abilityMax, 0, 1) : 0;
     }
     if (c.stompT > 0) { c.stompT -= dt; if (c.stompT <= 0) this._stompImpact(c); }
+    // v4: status effects (frost slow, embers) and the scale-in of a fresh summon
+    if (c.slowT > 0) { c.slowT -= dt; if (c.slowT <= 0) this._endSlow(c); }
+    if (c.burnT > 0) {
+      c.burnT -= dt;
+      c.burnAcc += dt;
+      while (c.burnAcc >= 0.5 && c.alive) {
+        c.burnAcc -= 0.5;
+        const o = this._burnOpts, s = c.burnSrc;
+        o.source = s === 'player' || (s instanceof Creature && s.alive) ? s : null;
+        this.damage(c, c.burnDps * 0.5, o);
+      }
+      if (!c.alive) return false;
+      if (c.burnT <= 0) { c.burnT = 0; c.burnDps = 0; c.burnSrc = null; c.burnAcc = 0; }
+    }
+    if (c._appearT > 0) {
+      c._appearT -= dt;
+      const u = clamp(1 - c._appearT / CRT_APPEAR, 0, 1), e = 1 - (1 - u) * (1 - u) * (1 - u);
+      c.model.group.scale.setScalar(Math.max(0.01, c.scl * e));
+    }
 
     // stamina: running drains (wild), resting restores
     if (c.staminaDelay > 0) c.staminaDelay -= dt;
@@ -1574,8 +1752,63 @@ class MountAndTamingSystem {
       this._footsteps(c, dt);
       c.model.update(dt, this._animState(c));
       c._clampLunge();                                        // no bite lunge into timber
+      if (c._elemFx) {                                        // v4: flames / frost runes / bolts / shadow smoke
+        const o = CRT_elemOpts;
+        o.speed = c.speed; o.running = c.running; o.ridden = c.rider;
+        c._elemFx.update(dt, this._clock, o);
+      }
     }
     return false;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v4: status effects (§21.6.1)
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // kind 'slow' { k, t } (frost: speed × k for t s) · 'burn' { dps, t, src } (embers: dps every 0.5 s, src gets the kill).
+  // Refreshes: the longer remaining time wins, the stronger effect wins. Wild animals only (never tamed ones / the
+  // player). Returns true when applied.
+  applyStatus(c, kind, opts) {
+    if (!(c instanceof Creature) || !c.alive || c.tamed) return false;
+    const o = opts || CRT_NOOPTS;
+    const t = CRT_num(o.t, 0);
+    if (!(t > 0)) return false;
+    if (kind === 'slow') {
+      const k = clamp(CRT_num(o.k, 0.6), 0.05, 1);
+      const was = c.slowT > 0;
+      c.slowK = was ? Math.min(c.slowK, k) : k;
+      if (t > c.slowT) c.slowT = t;
+      if (!was) this._tintFrost(c, true);
+      return true;
+    }
+    if (kind === 'burn') {
+      const dps = Math.max(0, CRT_num(o.dps, 0));
+      if (!(dps > 0)) return false;
+      const was = c.burnT > 0;
+      c.burnDps = was ? Math.max(c.burnDps, dps) : dps;
+      if (t > c.burnT) c.burnT = t;
+      if (!was) c.burnAcc = 0;
+      const s = o.src !== undefined ? o.src : o.source;
+      if (s === 'player' || s instanceof Creature) c.burnSrc = s;
+      return true;
+    }
+    return false;
+  }
+
+  _endSlow(c) {
+    c.slowT = 0; c.slowK = 1;
+    this._tintFrost(c, false);
+  }
+
+  _clearStatus(c) {
+    if (c.slowT > 0 || c._tint) this._endSlow(c);
+    c.burnT = 0; c.burnDps = 0; c.burnSrc = null; c.burnAcc = 0;
+  }
+
+  _tintFrost(c, on) {
+    if (c._tint === on) return;
+    c._tint = on;
+    if (typeof Models === 'undefined' || typeof Models.tintCreature !== 'function') return;
+    try { Models.tintCreature(c.model, on ? 'frost' : null); } catch (err) { /* cosmetic only */ }
   }
 
   _wade(c) {
@@ -2706,7 +2939,10 @@ class MountAndTamingSystem {
     } else {
       const o = this._dmgOpts;
       o.torpor = 0; o.source = c; o.knockback = def.knockback * kbMul; o.dirX = nx; o.dirZ = nz;
-      this.damage(t, dmg, o);
+      // v4: an elemental's bite / claw goes through combat (shadow crits, frost slow + its effects)
+      const cb = G.combat;
+      if (c.elem && cb && typeof cb.elementalStrike === 'function') cb.elementalStrike(c, t, dmg, o);
+      else this.damage(t, dmg, o);
     }
     return true;
   }
@@ -2901,11 +3137,15 @@ class MountAndTamingSystem {
   _teleportToPlayer(c) {
     const w = G.world, back = this._pYaw + Math.PI;
     for (let t = 0; t < 10; t++) {
-      const a = back + (t === 0 ? 0 : rand(-1.7, 1.7)), r = 5 + c.def.radius + t * 0.8;
+      const a = back + (t === 0 ? 0 : rand(-1.7, 1.7)), r = 5 + c.rad + t * 0.8;
       const x = this._px + Math.sin(a) * r, z = this._pz + Math.cos(a) * r;
       if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) continue;
       const h = w.getHeight(x, z);
       if (!(h >= WATER_LEVEL - 0.2)) continue;
+      if (t < 9 && typeof w.collide === 'function') {          // (not into a village house / a rock after a fast travel)
+        CRT_sv.set(x, h, z); w.collide(CRT_sv, c.collR * c.scl);
+        if ((CRT_sv.x - x) * (CRT_sv.x - x) + (CRT_sv.z - z) * (CRT_sv.z - z) > 0.04) continue;
+      }
       c.pos.set(x, h, z);
       c.groundY = h;
       c.speed = 0; c.kx = 0; c.kz = 0; c.air = 0; c.airV = 0;
@@ -3027,6 +3267,7 @@ class MountAndTamingSystem {
   _completeTame(c) {
     const def = c.def;
     this._leavePack(c);
+    this._clearStatus(c);                                       // (companions are never slowed / burning)
     c.tamed = true;
     c.tameProgress = 1;
     c.torpor = 0;
@@ -3060,9 +3301,9 @@ class MountAndTamingSystem {
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   // Applies damage + torpor. source: 'player' | Creature | null. Returns { killed, knockedOut }.
   damage(creature, amount, opts) {
-    const res = { killed: false, knockedOut: false };
+    const res = { killed: false, knockedOut: false, amount: 0 };
     const c = creature;
-    if (!(c instanceof Creature) || !c.alive) return res;
+    if (!(c instanceof Creature) || !c.alive || c._banishQ) return res;
     const o = opts || CRT_NOOPTS;
     amount = Math.max(0, CRT_num(amount, 0));
     const torpor = Math.max(0, CRT_num(o.torpor, 0));
@@ -3074,6 +3315,20 @@ class MountAndTamingSystem {
     let dirX = CRT_num(o.dirX, 0), dirZ = CRT_num(o.dirZ, 0);
     const ko = c.state === 'unconscious';
     const def = c.def;
+    // v4: an elemental form takes less (frost bear × 0.7); res.amount = the damage that really landed
+    const F = c.elem ? c.form() : null;
+    if (F && amount > 0) amount *= CRT_num(F.dmgTakenMult, 1);
+    res.amount = amount;
+    if (F && amount > 0 && c.hp - amount <= 0) {
+      // a soul-bound animal does not die: it is banished into the spirit realm (exhausted: 30 % hp, 60 s rest)
+      c.hp = Math.max(1, c.maxHp * CRT_BANISH_HP);
+      c.combatT = 6;
+      if (c.tamed) CRT_float(c, String(Math.max(1, Math.round(amount))), '#ff7a6a');
+      res.banished = true;
+      if (this._inUpdate) { if (!c._banishQ) this._banishQ.push(c); c._banishQ = 2; }
+      else this._dismiss(c, true, false);
+      return res;
+    }
 
     // Numbers: combat shows them for the hits it lands itself; here only for hits this system originates
     // (creature attacks, stomp, roar → opts.float) and for everything that hurts a companion / the mount.
@@ -3387,11 +3642,11 @@ class MountAndTamingSystem {
       const c = list[i];
       if (!c.alive || c.rider) continue;
       if (!c.tamed && !(c.state === 'unconscious' && c.def.tameable)) continue;
-      const dx = c.pos.x - pos.x, dz = c.pos.z - pos.z, lim = bd + c.def.radius;
+      const dx = c.pos.x - pos.x, dz = c.pos.z - pos.z, lim = bd + c.rad;
       if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
       const dy = pos.y - c.pos.y;
-      if (dy > c.def.height + 2.5 || dy < -3) continue;
-      const d = Math.max(0, Math.sqrt(dx * dx + dz * dz) - c.def.radius);
+      if (dy > c.hgt + 2.5 || dy < -3) continue;
+      const d = Math.max(0, Math.sqrt(dx * dx + dz * dz) - c.rad);
       if (d < bd) { bd = d; best = c; }
     }
     if (!best) return null;
@@ -3399,7 +3654,7 @@ class MountAndTamingSystem {
     out.dist = bd;
     out.creature = best;
     this._interC = best;
-    const kind = !best.tamed ? 0 : (best.def.rideable && best.saddled ? 1 : 2);
+    const kind = !best.tamed ? 0 : (best.canRide() ? 1 : 2);     // v4: elementals ride without a saddle
     if (this._lblC !== best || this._lblKind !== kind || this._lblName !== best.name) {
       this._lblC = best; this._lblKind = kind; this._lblName = best.name;
       this._lbl = kind === 0 ? '[E] ' + best.def.name + ' zähmen' : (kind === 1 ? '[E] Aufsitzen · [Shift+E] Menü' : '[E] ' + best.name + ' (Menü)');
@@ -3415,8 +3670,10 @@ class MountAndTamingSystem {
   mount(c) {
     if (this._mounting) return true;
     if (!(c instanceof Creature) || !c.alive || !c.tamed || c.state === 'unconscious') return false;
-    if (!c.def.rideable) { CRT_notify(c.displayName() + ' lässt sich nicht reiten.', 'warn'); return false; }
-    if (!c.saddled) { CRT_notify('Zum Reiten fehlt der Sattel: ' + itemName(c.def.saddle), 'warn'); CRT_sound('error'); return false; }
+    if (!c.canRide()) {                                          // (v4: an elemental needs no saddle)
+      if (!c.def.rideable) { CRT_notify(c.displayName() + ' lässt sich nicht reiten.', 'warn'); return false; }
+      CRT_notify('Zum Reiten fehlt der Sattel: ' + itemName(c.def.saddle), 'warn'); CRT_sound('error'); return false;
+    }
     const P = G.player;
     if (!P || P.dead) return false;
     if (this.mounted === c && c.rider) return true;
@@ -3504,6 +3761,8 @@ class MountAndTamingSystem {
     CRT_shake(0.35);
     this._shock(p.x, c.groundY, p.z, 7, 0.55);
     const list = this.list, dmg = c.dmgValue() * 0.4, o = this._dmgOpts;
+    const F = c.form(), frost = F && F.frost ? F.frost : null;      // v4: Frostgebrüll — every creature it hurts is slowed
+    if (frost) CRT_sound('frost', p, 1);
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
       if (t === c || t.tamed || !t.alive || t.state === 'unconscious') continue;
@@ -3512,6 +3771,7 @@ class MountAndTamingSystem {
       if (d < 5.5 + t.def.radius && !this._lineBlocked(c, t)) {      // (the roar is heard through walls, the blow is not)
         o.torpor = 0; o.source = c; o.knockback = 4; o.dirX = dx; o.dirZ = dz;
         this.damage(t, dmg, o);
+        if (frost && t.alive) this.applyStatus(t, 'slow', frost);
       }
       if (t.alive && t.state !== 'unconscious' && t.species !== 'bear' && t.species !== 'mammoth' && !t.alpha) {
         if (t.pack && t.pack.target) t.pack.target = null;
@@ -3541,6 +3801,12 @@ class MountAndTamingSystem {
         if (wood > 0 && typeof cr.addSkillXP === 'function') cr.addSkillXP('woodcutting', Math.min(30, wood * 0.2));
       }
     }
+    // v4: the Donner-Mammut's blow is a lightning shockwave (combat: damage, knockback, bolts, thunder)
+    const F = c.form(), cb = G.combat;
+    if (F && F.thunder && cb && typeof cb.lightningShockwave === 'function') {
+      cb.lightningShockwave(c, p.x, gy, p.z, CRT_num(F.thunder.radius, 10));
+      return;
+    }
     const list = this.list, base = c.dmgValue() * 1.3, o = this._dmgOpts;
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
@@ -3560,6 +3826,7 @@ class MountAndTamingSystem {
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   equipSaddle(c) {
     if (!(c instanceof Creature) || !c.alive || !c.tamed || c.saddled) return false;
+    if (c.elem) { CRT_notify('Ein Elementar-Gefährte trägt dich ohne Sattel.', 'info'); return false; }
     const id = c.def.saddle;
     if (!id) return false;
     if (!G.inv.remove(id, 1)) { CRT_notify('Kein passender Sattel im Inventar: ' + itemName(id), 'warn'); CRT_sound('error'); return false; }
@@ -3576,7 +3843,7 @@ class MountAndTamingSystem {
     const id = c.def.saddle;
     const give = !!(id && ITEMS[id]);
     if (give && G.inv.spaceFor(id) < 1) { CRT_notify('Inventar voll', 'warn'); CRT_sound('error'); return false; }
-    if (c.rider) this.dismount();
+    if (c.rider && !c.elem) this.dismount();                   // (an elemental carries its rider without a saddle)
     if (give) G.inv.add(id, 1);
     c.saddled = false;
     c.model.setSaddle(false);
@@ -3632,12 +3899,18 @@ class MountAndTamingSystem {
     if (!(c instanceof Creature) || !c.tamed) return false;
     c.name = this._cleanName(name) || this._pickName(c);
     G.events.emit('creaturesChanged');
+    if (c.elem) G.events.emit('elementalsChanged');
     return true;
   }
 
   // Back into the wild: saddle and pack contents return to the player (as far as they fit).
   release(c) {
     if (!(c instanceof Creature) || !c.tamed || !c.alive) return false;
+    if (c.elem) {                                              // v4: bound to the rune talisman for good
+      CRT_notify('Ein seelengebundenes Tier lässt sich nicht freilassen.', 'warn');
+      CRT_sound('error');
+      return false;
+    }
     if (CRT_zone.on && CRT_inSafe(c.pos.x, c.pos.z)) {
       // the village is closed to the wild — an animal set free here would have nowhere to go
       CRT_notify('Im Dorf kannst du kein Tier freilassen – führe ' + c.displayName() + ' vor die Tore.', 'warn');
@@ -3673,6 +3946,334 @@ class MountAndTamingSystem {
     CRT_notify(name + ' wurde freigelassen.', 'info');
     G.events.emit('creaturesChanged');
     return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v4: Seelen-Ritual, elemental companions, spirit realm (CONTRACT §21.6.2 / §21.6.3)
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Tribute of the ritual for a species: a fresh { items: { id: n }, silver } — or null (no elemental form).
+  ritualCost(species) {
+    const F = typeof ELEMENTALS !== 'undefined' ? ELEMENTALS[species] : null;
+    if (!F || !F.tribute) return null;
+    const items = {}, src = F.tribute.items || CRT_NOOPTS;
+    for (const id in src) if (src[id] > 0) items[id] = Math.floor(src[id]);
+    return { items, silver: Math.max(0, Math.floor(CRT_num(F.tribute.silver, 0))) };
+  }
+
+  // What the player still lacks for a tribute ('' = nothing): "2× Eisenbarren, 150 Hacksilber".
+  _tributeMissing(cost) {
+    let out = '';
+    const inv = G.inv;
+    for (const id in cost.items) {
+      const need = cost.items[id], have = inv && typeof inv.count === 'function' ? inv.count(id) : 0;
+      if (have < need) out += (out ? ', ' : '') + (need - have) + '× ' + itemName(id);
+    }
+    const cr = G.craft, silver = cr ? Math.max(0, CRT_num(cr.silver, 0)) : 0;
+    if (cost.silver > silver) out += (out ? ', ' : '') + Math.ceil(cost.silver - silver) + ' Hacksilber';
+    return out;
+  }
+
+  // Why c cannot take part in a ritual at (x, z) right now ('' = it can).
+  _ritualReason(c, x, z, free) {
+    if (c.elem) return 'Ist bereits ein Elementar-Gefährte';
+    if (c.state === 'unconscious') return 'Bewusstlos';
+    if (free) return '';
+    if (Math.hypot(c.pos.x - x, c.pos.z - z) > CRT_RITUAL_R) return 'Zu weit vom Altar entfernt';
+    const cost = this.ritualCost(c.species);
+    if (!cost) return 'Dieses Tier kennt kein Seelen-Ritual';
+    const miss = this._tributeMissing(cost);
+    return miss ? 'Es fehlt: ' + miss : '';
+  }
+
+  // Tamed, living animals of an ELEMENTALS species near the altar at (x, z), nearest first:
+  // [{ creature, form, ok, reason, dist }]. Within CRT_RITUAL_R they may take part; animals up to CRT_RITUAL_LIST m away
+  // are listed too, with the reason „Zu weit vom Altar entfernt“.
+  ritualCandidates(x, z) {
+    const out = [];
+    if (typeof ELEMENTALS === 'undefined') return out;
+    x = CRT_num(x, this._px); z = CRT_num(z, this._pz);
+    const tl = this._tamed;
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      const F = ELEMENTALS[c.species];
+      if (!c.alive || !F || c._banishQ) continue;
+      const dist = Math.hypot(c.pos.x - x, c.pos.z - z);
+      if (dist > CRT_RITUAL_LIST) continue;
+      const reason = this._ritualReason(c, x, z, false);
+      out.push({ creature: c, form: F, ok: reason === '', reason, dist: Math.round(dist * 10) / 10 });
+    }
+    out.sort((a, b) => a.dist - b.dist);
+    return out;
+  }
+
+  // The Seelen-Ritual at the altar (x, z): re-checks everything, takes the tribute (items + Hacksilber) BEFORE the
+  // transformation (nothing is taken on a refusal), binds c into its elemental form for good (healed, summoned at the
+  // altar; another summoned elemental goes back to the spirit realm first). opts.free (debug): no tribute, no distance.
+  performRitual(c, x, z, opts) {
+    const free = !!(opts && opts.free === true);
+    const fail = (reason) => { CRT_sound('error'); return { ok: false, reason }; };
+    if (!this._ready || !(c instanceof Creature) || !c.alive || !c.tamed || this.list.indexOf(c) < 0) return fail('Kein gezähmtes Tier am Altar.');
+    const F = typeof ELEMENTALS !== 'undefined' ? ELEMENTALS[c.species] : null;
+    if (!F) return fail('Dieses Tier kennt kein Seelen-Ritual.');
+    x = CRT_num(x, c.pos.x); z = CRT_num(z, c.pos.z);
+    const why = this._ritualReason(c, x, z, free);
+    if (why) return fail(why);
+    if (!free) {
+      const cost = this.ritualCost(c.species), inv = G.inv, cr = G.craft;
+      if (!inv || typeof inv.has !== 'function' || typeof inv.consume !== 'function' || !inv.has(cost.items)) return fail('Es fehlt: ' + this._tributeMissing(cost));
+      if (cost.silver > 0) {
+        if (!cr || typeof cr.spendSilver !== 'function' || !(CRT_num(cr.silver, 0) >= cost.silver)) return fail('Es fehlt: ' + this._tributeMissing(cost));
+        if (!cr.spendSilver(cost.silver)) return fail('Es fehlt: ' + this._tributeMissing(cost));
+      }
+      if (!inv.consume(cost.items)) {
+        if (cost.silver > 0 && typeof cr.addSilver === 'function') cr.addSilver(cost.silver);    // (cannot happen: checked above)
+        return fail('Es fehlt: ' + this._tributeMissing(cost));
+      }
+    }
+    if (c.rider) this.dismount();
+    // an elemental carries its rider without a saddle and its tame view has no saddle slot: the saddle comes back
+    // (into the bag, else into the animal's own pack — never lost)
+    if (c.saddled) {
+      const sid = c.def.saddle;
+      c.saddled = false;
+      c.model.setSaddle(false);
+      if (sid && ITEMS[sid]) { const drops = this._dropBuf; drops.length = 0; drops.push({ id: sid, count: 1 }); this._giveLoot(drops, G.inv, c.inv, true); drops.length = 0; }
+    }
+    const cur = this.summonedElemental();
+    if (cur && cur !== c) this._dismiss(cur, false, false);          // at most one elemental walks the world
+    c.setElem(F.id, false);
+    c.hp = c.maxHp; c.stamina = c.maxStamina; c.exhausted = false;
+    c.torpor = 0;
+    this._clearStatus(c);
+    const gy = CRT_num(G.world.getHeight(x, z), c.groundY);
+    this._playFx(x, gy, z, 2.8, F.color, 'ritual');
+    this._playFx(c.pos.x, c.groundY, c.pos.z, Math.max(1.2, c.rad * 1.6), F.color, 'summon');
+    CRT_sound('ritual', CRT_sv.set(x, gy, z), 1);
+    this._sndQ = 'summon'; this._sndQT = 1.6; this._sndQX = x; this._sndQY = gy; this._sndQZ = z;
+    const cr = G.craft;
+    if (cr) {
+      if (typeof cr.addXP === 'function') cr.addXP(CRT_num(F.xp, 0));
+      if (typeof cr.addSkillXP === 'function') cr.addSkillXP('beastmaster', 40);
+    }
+    CRT_notify(c.displayName() + ' ist nun ein ' + F.name + ' – für immer an deinen Runen-Talisman gebunden!', 'tame');
+    G.events.emit('ritualDone', { creature: c, elem: F.id, x, z });
+    G.events.emit('elementalsChanged');
+    G.events.emit('creaturesChanged');
+    return { ok: true, reason: '' };
+  }
+
+  // The one elemental that walks the world right now (at most one), or null.
+  summonedElemental() {
+    const tl = this._tamed;
+    for (let i = 0; i < tl.length; i++) { const c = tl[i]; if (c.elem && c.alive && !c._banishQ) return c; }
+    return null;
+  }
+
+  // All bound elementals (fresh array): the summoned one first, then those resting in the spirit realm.
+  boundElementals() {
+    const out = [], tl = this._tamed;
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      if (!c.elem || !c.alive) continue;
+      out.push({ id: c.id, species: c.species, elem: c.elem, name: c.displayName(), level: c.level,
+        hp: Math.round(c.hp), maxHp: c.maxHp, summoned: true, rest: 0 });
+    }
+    const sp = this._spirits;
+    for (let i = 0; i < sp.length; i++) {
+      const r = sp[i], def = CREATURE_DEFS[r.species];
+      out.push({ id: r.id, species: r.species, elem: r.elem, name: r.name || (def ? def.name : r.species), level: r.level,
+        hp: Math.round(r.hp), maxHp: r.maxHp, summoned: false, rest: Math.round(r.rest * 10) / 10 });
+    }
+    return out;
+  }
+
+  _spiritIndex(id) {
+    const sp = this._spirits;
+    for (let i = 0; i < sp.length; i++) if (sp[i].id === id) return i;
+    return -1;
+  }
+
+  // Calls a bound elemental out of the spirit realm to the player's side (the current one goes back first).
+  summonElemental(id) {
+    const fail = (reason) => { CRT_sound('error'); return { ok: false, reason }; };
+    if (!this._ready) return fail('Die Runen schweigen.');
+    id = Math.floor(CRT_num(Number(id), 0));
+    const cur = this.summonedElemental();
+    if (cur && cur.id === id) return { ok: true, reason: '' };
+    const k = this._spiritIndex(id);
+    if (k < 0) return fail('Dieser Gefährte ist nicht an deinen Runen-Talisman gebunden.');
+    const rec = this._spirits[k], F = ELEMENTALS[rec.species], def = CREATURE_DEFS[rec.species];
+    if (!F || !def) return fail('Dieser Gefährte ist nicht an deinen Runen-Talisman gebunden.');
+    const name = rec.name || def.name;
+    const P = G.player;
+    this._cachePlayer();
+    if (!P || P.dead) return fail('Im Tod kannst du keinen Gefährten rufen.');
+    if (P.boat) return fail('Auf dem Wasser kann kein Gefährte erscheinen.');
+    if (P.swimming) return fail('Im Wasser kann kein Gefährte gerufen werden.');
+    if (rec.rest > 0) return fail(name + ' erholt sich noch im Geisterreich (' + CRT_mmss(rec.rest) + ').');
+    if (this._summonCd > 0) return fail('Die Runen sammeln noch Kraft …');
+    const rad = def.radius * CRT_num(F.scale, 1);
+    if (!this._summonSpot(rad, Math.min(def.radius * 0.6, 1.0) * CRT_num(F.scale, 1))) return fail('Hier ist kein Platz für ' + name + ' – such freies Gelände.');
+    const x = this._exX, z = this._exZ;
+    if (cur) this._dismiss(cur, false, false);
+    const i = this._spiritIndex(id);
+    if (i < 0) return fail('Dieser Gefährte ist nicht an deinen Runen-Talisman gebunden.');
+    this._spirits.splice(i, 1);
+    const e = Object.assign({}, rec, { x, z, ax: x, az: z, yaw: this._pYaw, mode: 'follow' });
+    const c = this._restore(e, true);
+    if (!c || !c.elem) {
+      if (c) { const j = this.list.indexOf(c); if (j >= 0) this._removeAt(j); const t = this._tamed.indexOf(c); if (t >= 0) this._tamed.splice(t, 1); this._reslot(); c.alive = false; }
+      this._spirits.push(rec);
+      return fail('Die Beschwörung ist misslungen.');
+    }
+    c.state = 'follow'; c.moving = false;
+    c._appearT = CRT_APPEAR;
+    c.model.group.scale.setScalar(0.01);
+    this._summonCd = CRT_SUMMON_CD;
+    this._playFx(x, c.groundY, z, Math.max(1.2, c.rad * 1.6), F.color, 'summon');
+    CRT_sound('summon', c.pos, 1);
+    CRT_notify(c.displayName() + ' erscheint aus dem Geisterreich.', 'tame');
+    G.events.emit('elementalsChanged');
+    G.events.emit('creaturesChanged');
+    return { ok: true, reason: '' };
+  }
+
+  // A free spot beside the player for a body of radius rad (→ _exX / _exZ): 16 directions × 3 rings, land above the
+  // water line, moderate slope, nothing solid there (village / trees / own buildings), no timber between.
+  _summonSpot(rad, collR) {
+    const w = G.world, bl = G.building, P = G.player;
+    const hasB = !!bl && typeof bl.collide === 'function' && !!bl.pieces && bl.pieces.length > 0;
+    const hasR = !!bl && typeof bl.raycast === 'function' && !!bl.pieces && bl.pieces.length > 0;
+    const hasS = typeof w.raycastStatic === 'function';
+    const o = this._pMount ? this._pMount.pos : (P && P.pos ? P.pos : null);
+    const ox = o ? o.x : this._px, oz = o ? o.z : this._pz;
+    const oy = (o ? CRT_num(o.y, this._py) : CRT_num(w.getHeight(ox, oz), this._py)) + 1.0;
+    const base = this._pYaw + Math.PI * 0.5, q = CRT_sv;
+    for (let ri = 0; ri < CRT_SUMMON_RADII.length; ri++) {
+      const r = CRT_SUMMON_RADII[ri] + rad;
+      for (let k = 0; k < 16; k++) {
+        // beside the player first (right, left), then fanning out towards front and back
+        const a = base + ((k & 1) ? Math.PI : 0) + ((k >> 1) & 1 ? -1 : 1) * Math.floor((k + 2) / 4) * (Math.PI / 8);
+        const x = ox + Math.sin(a) * r, z = oz + Math.cos(a) * r;
+        if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) continue;
+        const h = CRT_num(w.getHeight(x, z), NaN);
+        if (!(h >= WATER_LEVEL + 0.1)) continue;
+        if (typeof w.getSlope === 'function' && w.getSlope(x, z) > 0.8) continue;
+        if (typeof w.isWater === 'function' && w.isWater(x, z)) continue;
+        if (typeof w.collide === 'function') {
+          q.set(x, h, z); w.collide(q, collR);
+          if ((q.x - x) * (q.x - x) + (q.z - z) * (q.z - z) > 1e-4) continue;
+        }
+        if (hasB) {
+          q.set(x, h, z); bl.collide(q, Math.max(0.3, rad * 0.8));
+          if ((q.x - x) * (q.x - x) + (q.z - z) * (q.z - z) > 1e-4) continue;
+        }
+        const dx = x - ox, dz = z - oz, dy = h + 0.8 - oy, len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len > 0.3) {
+          if (hasR && bl.raycast(ox, oy, oz, dx / len, dy / len, dz / len, len) < len) continue;
+          if (hasS && w.raycastStatic(ox, oy, oz, dx / len, dy / len, dz / len, len) < len) continue;
+        }
+        this._exX = x; this._exZ = z;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Sends the summoned elemental (or c) back into the spirit realm.
+  dismissElemental(c) {
+    if (c === undefined || c === null) c = this.summonedElemental();
+    if (!(c instanceof Creature) || !c.alive || !c.elem || this.list.indexOf(c) < 0) return { ok: false, reason: 'Kein Elementar-Gefährte ist gerufen.' };
+    if (this._inUpdate) {                                       // (never during the creature loop: after it)
+      if (!c._banishQ) { c._banishQ = 1; this._banishQ.push(c); }
+      return { ok: true, reason: '' };
+    }
+    return this._dismiss(c, false, false);
+  }
+
+  // Into the spirit realm: the record (_saveCreature + elem + rest + maxHp) moves to _spirits, the animal leaves the
+  // world — every reference to it is cleared and the removed object reads alive = false. banish: struck down
+  // (30 % hp, 60 s rest). quiet: no effects / messages / events (load).
+  _dismiss(c, banish, quiet) {
+    const F = c.form();
+    const name = c.displayName(), wasRidden = c.rider || this.mounted === c;
+    if (wasRidden) this.dismount();                             // (the player is set down beside it; emits 'mountChanged')
+    const rec = this._saveCreature(c);
+    rec.elem = c.elem;
+    rec.maxHp = c.maxHp;
+    rec.hp = Math.round((banish ? Math.max(1, c.maxHp * CRT_BANISH_HP) : clamp(c.hp, 1, c.maxHp)) * 100) / 100;
+    rec.rest = banish ? CRT_BANISH_REST : 0;
+    if (this._spiritIndex(rec.id) < 0) this._spirits.push(rec);
+    c.inv.clear();                                              // (its pack lives in the record now — exactly one place)
+    // out of the world (like _removeAt, plus the tame list and every reference)
+    const i = this.list.indexOf(c);
+    if (i >= 0) this.list.splice(i, 1);
+    const ti = this._tamed.indexOf(c);
+    if (ti >= 0) this._tamed.splice(ti, 1);
+    this._reslot();
+    const ni = this._near.indexOf(c);
+    if (ni >= 0) this._near.splice(ni, 1);
+    if (c.bar) c.bar.detach();
+    c.inv.owner = null;
+    this._purgeRefs(c);
+    c.alive = false; c.state = 'dead'; c.rider = false; c._banishQ = 0;
+    c.target = null; c.pack = null; c.forage = null; c.lost = null; c.hitWho = null; c.warnTarget = null; c.burnSrc = null;
+    c.speed = 0; c.running = false; c.stompT = 0;
+    const g = c.model.group;
+    if (quiet || !g.visible) { if (g.parent) g.parent.remove(g); }
+    else this._vanish.push({ g, t: 0, s: g.scale.x > 0 ? g.scale.x : c.scl });
+    if (quiet) return { ok: true, reason: '' };
+    this._playFx(c.pos.x, c.groundY, c.pos.z, Math.max(1.2, c.rad * 1.6), F ? F.color : 0xbfa8ff, 'dismiss');
+    CRT_sound('dismiss', c.pos, 1);
+    if (banish) CRT_notify(name + ' kehrt erschöpft ins Geisterreich zurück.', 'warn');
+    else CRT_notify(name + ' kehrt ins Geisterreich zurück.', 'info');
+    G.events.emit('elementalsChanged');
+    G.events.emit('creaturesChanged');
+    return { ok: true, reason: '' };
+  }
+
+  // Nobody may hold on to a creature that left the world.
+  _purgeRefs(c) {
+    const list = this.list;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      if (o === c) continue;
+      if (o.target === c) this._dropTarget(o);
+      if (o.warnTarget === c) o.warnTarget = null;
+      if (o.hitWho === c) o.hitWho = null;
+      if (o.lost === c) { o.lost = null; o.lostT = 0; }
+      if (o.burnSrc === c) o.burnSrc = c.tamed ? 'player' : null;    // a companion's embers keep burning for its owner
+    }
+    const packs = this._packs;
+    for (let i = 0; i < packs.length; i++) if (packs[i].target === c) packs[i].target = null;
+    if (this._pTarget === c) { this._pTarget = null; this._pTargetT = 0; }
+    if (this._interC === c) this._interC = null;
+    if (this._inter.creature === c) this._inter.creature = null;
+    if (this._lblC === c) this._lblC = null;
+    if (this._gapFor === c) this._gapFor = null;
+    if (this._rumorC === c) { this._rumorC = null; this._rumorT = 0; }
+    if (this._pMount === c) this._pMount = null;
+    if (this.mounted === c) this.mounted = null;
+    for (let i = 0; i < this._bars.length; i++) if (this._bars[i].owner === c) this._bars[i].detach();
+  }
+
+  // Fast travel ('playerTeleported' { fromX, fromZ, x, z }): the summoned elemental (unless ridden) and every companion
+  // in mode follow / aggressive that was within 150 m of the start come along.
+  _playerTeleported(e) {
+    if (!this._ready) return;
+    this._cachePlayer();
+    const fx = CRT_num(e && e.fromX, this._px), fz = CRT_num(e && e.fromZ, this._pz);
+    const el = this.summonedElemental(), tl = this._tamed;
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      if (!c.alive || c.rider || c.state === 'unconscious') continue;
+      if (c !== el) {
+        if (c.mode !== 'follow' && c.mode !== 'aggressive') continue;
+        if (Math.hypot(c.pos.x - fx, c.pos.z - fz) > 150) continue;
+      }
+      if (c.state === 'chase' || c.state === 'attack') this._dropTarget(c);
+      this._teleportToPlayer(c);
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -3742,6 +4343,7 @@ class MountAndTamingSystem {
       hp: r2(c.hp), stamina: r2(c.stamina), level: c.level, xp: r2(c.xp),
       name: c.name, mode: c.mode, saddled: c.saddled, ax: r2(c.ax), az: r2(c.az),
       torpor: r2(c.torpor), tameProgress: r2(c.tameProgress), tameEff: r2(c.tameEff),
+      elem: c.elem || null,                                   // v4: elemental form (null = none)
       inv: c.inv.serialize()
     };
   }
@@ -3762,7 +4364,16 @@ class MountAndTamingSystem {
         alphas.push(e);
       } else if (c.state === 'unconscious') ko.push(this._saveCreature(c));
     }
-    const out = { v: 1, nextId: this._nextId, tamed, ko, alphas };
+    // v4: bound elementals resting in the spirit realm (record + elem + rest + maxHp; copies)
+    const spirits = [];
+    for (let i = 0; i < this._spirits.length; i++) {
+      const r = this._spirits[i], e = Object.assign({}, r);
+      e.hp = Math.round(CRT_num(r.hp, 1) * 100) / 100;
+      e.rest = Math.round(CRT_num(r.rest, 0) * 10) / 10;
+      e.inv = Array.isArray(r.inv) ? r.inv.map((s) => (s ? { id: s.id, count: s.count } : null)) : [];
+      spirits.push(e);
+    }
+    const out = { v: 1, nextId: this._nextId, tamed, ko, alphas, spirits };
     const rc = this.rumorTarget();
     if (rc) out.rumor = { id: rc.id, left: Math.round(this._rumorT * 10) / 10 };
     return out;
@@ -3793,6 +4404,13 @@ class MountAndTamingSystem {
     this._ringT = 0;
     if (this._ring) this._ring.visible = false;
     for (let i = 0; i < this._puffs.length; i++) { this._puffs[i].on = false; this._puffs[i].mesh.visible = false; }
+    // v4: spirit realm, summon state, models still shrinking away
+    this._spirits.length = 0;
+    this._summonCd = 0;
+    this._banishQ.length = 0;
+    for (let i = 0; i < this._vanish.length; i++) { const g = this._vanish[i].g; if (g.parent) g.parent.remove(g); }
+    this._vanish.length = 0;
+    this._sndQ = ''; this._sndQT = 0;
   }
 
   // alpha = true: a wild alpha beast (awake, on its own ground); otherwise tamed, or wild and unconscious.
@@ -3804,6 +4422,11 @@ class MountAndTamingSystem {
       id, tamed, alpha, level: CRT_num(e.level, 1), yaw: CRT_num(e.yaw, 0), name: e.name, mode: e.mode, saddled: !!e.saddled
     });
     if (!c) return null;
+    // v4: a tamed record may carry an elemental form (before hp: the form changes the maximum)
+    if (tamed && typeof e.elem === 'string' && e.elem && typeof ELEMENTALS !== 'undefined') {
+      const F = ELEMENTALS[c.species];
+      if (F && F.id === e.elem) c.setElem(F.id, false);
+    }
     c.hp = clamp(CRT_num(e.hp, c.maxHp), 1, c.maxHp);
     c.stamina = clamp(CRT_num(e.stamina, c.maxStamina), 0, c.maxStamina);
     c.xp = Math.max(0, CRT_num(e.xp, 0));
@@ -3832,6 +4455,15 @@ class MountAndTamingSystem {
       const nid = CRT_num(d.nextId, 1);
       if (nid > this._nextId) this._nextId = Math.floor(nid);
       if (Array.isArray(d.tamed)) for (let i = 0; i < d.tamed.length; i++) this._restore(d.tamed[i], true);
+      // v4: at most one elemental walks the world — any further one (an edited save) rests in the spirit realm
+      let live = null;
+      for (let i = this._tamed.length - 1; i >= 0; i--) {
+        const c = this._tamed[i];
+        if (!c.elem) continue;
+        if (!live) { live = c; continue; }
+        this._dismiss(c, false, true);
+      }
+      if (Array.isArray(d.spirits)) for (let i = 0; i < d.spirits.length; i++) this._restoreSpirit(d.spirits[i]);
       if (Array.isArray(d.ko)) for (let i = 0; i < d.ko.length; i++) this._restore(d.ko[i], false);
       if (Array.isArray(d.alphas)) for (let i = 0; i < d.alphas.length; i++) this._restore(d.alphas[i], false, true);
       const r = d.rumor;
@@ -3842,6 +4474,54 @@ class MountAndTamingSystem {
     }
     this._populate();
     G.events.emit('creaturesChanged');
+    G.events.emit('elementalsChanged');
     G.events.emit('mountChanged', null);
+  }
+
+  // A dropped duplicate spirit's pack (save format [[id, n] | {id, count}]) → the live animal's pack or the kept
+  // spirit record of the same id; currency goes to the wallet. What does not fit is lost (tampered saves only).
+  _mergeSpiritPack(id, inv) {
+    if (!Array.isArray(inv) || !inv.length) return;
+    const live = this.find(id), si = live ? -1 : this._spiritIndex(id);
+    const rec = si >= 0 ? this._spirits[si] : null;
+    if (!live && !rec) return;
+    const cr = G.craft;
+    for (let i = 0; i < inv.length && i < 64; i++) {
+      const e = inv[i];
+      if (!e || typeof e !== 'object') continue;
+      const iid = Array.isArray(e) ? e[0] : e.id, n = Math.floor(CRT_num(Array.isArray(e) ? e[1] : e.count, 0));
+      const def = typeof iid === 'string' ? ITEMS[iid] : null;
+      if (!def || !(n > 0)) continue;
+      if (def.type === 'currency') { if (cr && typeof cr.addCurrency === 'function') cr.addCurrency(iid, n); continue; }
+      if (live && live.inv && typeof live.inv.add === 'function') live.inv.add(iid, n);
+      else if (rec) { if (!Array.isArray(rec.inv)) rec.inv = []; rec.inv.push([iid, n]); }
+    }
+  }
+
+  // v4: one spirit record from a save → _spirits (normalized). Skipped: unknown species / form, and an id that
+  // already lives in the world or in the realm (the same animal twice: its pack must exist in exactly one place).
+  _restoreSpirit(r) {
+    if (!r || typeof r !== 'object' || typeof ELEMENTALS === 'undefined') return null;
+    const def = CREATURE_DEFS[r.species], F = def ? ELEMENTALS[r.species] : null;
+    if (!def || !F || F.id !== r.elem) return null;
+    let id = Math.floor(CRT_num(r.id, 0));
+    if (id > 0 && (this.find(id) || this._spiritIndex(id) >= 0)) {
+      // the same animal twice (edited / imported file): keep the first, but its pack contents are not thrown away
+      this._mergeSpiritPack(id, r.inv);
+      return null;
+    }
+    if (!(id > 0)) id = this._nextId;
+    if (id >= this._nextId) this._nextId = id + 1;
+    const level = clamp(Math.floor(CRT_num(r.level, 1)), 1, CRT_MAX_LEVEL);
+    const maxHp = Math.round(def.hp * (1 + 0.06 * (level - 1)) * CRT_num(F.hpMult, 1));
+    const rec = {
+      id, species: def.id, x: CRT_num(r.x, 0), z: CRT_num(r.z, 0), yaw: CRT_num(r.yaw, 0),
+      hp: clamp(CRT_num(r.hp, maxHp), 1, maxHp), stamina: Math.max(0, CRT_num(r.stamina, def.stamina)), level, xp: Math.max(0, CRT_num(r.xp, 0)),
+      name: this._cleanName(r.name), mode: CRT_MODES.indexOf(r.mode) >= 0 ? r.mode : 'follow', saddled: !!r.saddled,
+      ax: CRT_num(r.ax, 0), az: CRT_num(r.az, 0), torpor: 0, tameProgress: 1, tameEff: 1,
+      elem: F.id, inv: Array.isArray(r.inv) ? r.inv : [], maxHp, rest: clamp(CRT_num(r.rest, 0), 0, CRT_BANISH_REST * 10)
+    };
+    this._spirits.push(rec);
+    return rec;
   }
 }

@@ -72,3 +72,32 @@ constants `AUD_COIN`, `AUD_COIN_NOTES`, `AUD_ANVIL`.
   braziers crackle automatically.
 - No village ambience layer (murmur / creaking) was added — optional in the task, skipped to keep the mix clean.
 - Deviation from §19.4: none. (The name list in §6 does not mention the three new names; they are listed in §19.4.)
+
+## v4 – Elementare, Weltkarte, Schnellreise (CONTRACT §21.12)
+
+Eight new one-shots, built like the old ones (`AUD_SOUNDS.<name>` + `AUD_DEFS.<name>`; valid for `play()` with or
+without `pos`, and for `renderOffline()`). No API change, nothing renamed. New top-level names (all `AUD_`):
+`AUD_SUMMON_NOTES` (D-minor rune chord), `AUD_RITUAL_BELLS`, `AUD_CHANT_FORM`.
+
+| name | what you hear | length | gap | range | reverb | prio | vol |
+|---|---|---|---|---|---|---|---|
+| `summon` | low war horn (D, short hold) swelling up + staggered D-minor rune chord + chime glints + pink "flame column" whoosh 180→1900→420 Hz + sub thump + ember crackles | ≈ 2.1 s | 0.5 s | 96 m (1.6) | 0.55 | 2 | 0.85 |
+| `dismiss` | reverse-swelling chord gliding down ~1.5 octaves (tremolo shimmer), noise rushing inwards 6.5 k→0.7 kHz, soft implosion pop | ≈ 1.05 s | 0.3 s | 72 m (1.2) | 0.45 | 2 | 0.75 |
+| `ritual` | deep saw drone (A 55 Hz + fifth, beating, sub) through an opening low-pass, two chanting male voices A–C–A ("ooo → aah → ooo"), three deep bell strokes, rune glints, rising breath | ≈ 3.5 s | 1.0 s | 96 m (1.6) | 0.6 | 2 | 0.8 |
+| `thunder` | broadband crack + 7 branching snaps, concussion sine 95→30 Hz, long rolling brown-noise rumble (two LFOs) with an echo roll + sub | ≈ 3 s | 0.35 s | 150 m (2.5) | 0.5 | 2 | 0.95 |
+| `frost` | glassy chime (G6 + D7 glint), rising icy whistle, 6 crisp crystal cracks, cold breath, small bite thump | ≈ 0.6 s | 0.15 s | 60 m | 0.3 | 1 | 0.6 |
+| `flame` | soft pink fire whoosh 260→1100→380 Hz, low roar puff, 3 embers | ≈ 0.55 s | 0.25 s | 60 m | 0.05 | 0 | 0.6 |
+| `parchment` | dry swish of the sheet + 7 paper crinkles + soft flap at 0.3 s | ≈ 0.4 s | 0.12 s | 60 m | 0 | 1 | 0.8 |
+| `travel` | rising pink whoosh 160→3200 Hz with highpass air, sine/triangle fifth sweeping 110/165→440/660 Hz, chime at the top | ≈ 1.5 s | 0.5 s | 60 m | 0.35 | 2 | 0.7 |
+
+- Mix checked offline (`renderOffline` through the full chain; RMS dB): horn −15, ritual −17.6, summon −18, thunder −19.7,
+  stomp −21.6, rune −22, travel −25, dismiss −28.5, door −31, mine −33, parchment −35, frost −36, flame −39 (deliberately
+  quiet: combat plays it repeatedly while the fire horse trails embers). No NaN, peaks ≤ 0.71.
+- `travel` and `dismiss` got prio 2 (player-triggered feedback should never be dropped at the voice cap); `flame` is
+  prio 0 (chatter, may be stolen). The contract fixed prio only for summon/ritual/thunder.
+- Rate limits are intentional: `ritual` twice within 1 s, `summon` within 0.5 s etc. return `false`.
+- `ritual` and `summon` are played together by `performRitual` (21.6.2): they are separate names, both start; the summon
+  horn sits under the chant.
+- Silent-safe: without Web Audio (`window.AudioContext` missing) `init()` returns `false`, `available = false`, and every
+  `play()` of the new names returns `false` without throwing or logging (verified with tools/harness.cjs).
+- Deviation from §21.12: none.

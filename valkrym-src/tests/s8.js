@@ -113,7 +113,7 @@ key('Escape'); key('Escape'); ok('Escape toggles pause off', clean());
 { const t0 = G.world.clock; adv(1); ok('time runs again after resume', G.world.clock !== t0); }
 
 // --- M mute + HUD mute button
-{ const m0 = G.audio.muted; key('KeyM'); const m1 = G.audio.muted; ok('M toggles mute', m1 === !m0 && noted(/Ton aus|Ton an/)); domClick('#hud-mute'); ok('HUD mute button toggles back', G.audio.muted === m0); }
+{ const m0 = G.audio.muted; key('KeyK'); const m1 = G.audio.muted; ok('K toggles mute', m1 === !m0 && noted(/Ton aus|Ton an/)); domClick('#hud-mute'); ok('HUD mute button toggles back', G.audio.muted === m0); }
 
 // --- build mode vs. menus
 key('KeyB'); ok('B enters build mode', B.active && vis('hud-build'));

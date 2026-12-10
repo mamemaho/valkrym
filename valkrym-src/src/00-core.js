@@ -503,6 +503,9 @@ class InputManager {
     this._lockFails = 0;              // capture clicks in a row whose lock request was refused
     this._capturing = false;          // a capture click is waiting for its lock
     this.fullscreen = false;          // the page is in (API) fullscreen; browser shortcuts are captured there
+    // v4 (§21.2): mouse-look multiplier, 0.3..2.5 (default 1). Read by the player camera; the raw mouseDX/DY
+    // accumulation (and its spike filter) stays unscaled. Set from the per-machine settings record by G.save.
+    this.sensitivity = 1;
     this._bound = false;
     this._bind();
   }
@@ -1540,7 +1543,10 @@ const BUILD_PIECES = {
   bed:         { name: 'Bett', category: 'free', snap: null, cost: { wood: 14, hide: 4, fiber: 12 }, engram: 'e_bed', needsWorkbench: false, hp: 200,
                  desc: 'Fellbedecktes Lager. Setzt deinen Spawnpunkt und lässt dich die Nacht verschlafen.' },
   karve:       { name: 'Wikinger-Karve', category: 'ship', snap: null, cost: { wood: 80, hide: 12, fiber: 40, iron_ingot: 10 }, engram: 'e_karve', needsWorkbench: true, hp: 800,
-                 desc: 'Kleines geklinkertes Langschiff mit Drachensteven. In mindestens knietiefem Wasser dicht am Ufer (höchstens 15 m) und nahe einer Werkbank zu Wasser lassen.' }
+                 desc: 'Kleines geklinkertes Langschiff mit Drachensteven. In mindestens knietiefem Wasser dicht am Ufer (höchstens 15 m) und nahe einer Werkbank zu Wasser lassen.' },
+  // v4 (§21.5): appended last so the build bar order of all older pieces stays unchanged
+  rune_altar:  { name: 'Runen-Opferaltar', category: 'free', snap: null, cost: { stone: 60, iron_ingot: 8, flint: 12 }, engram: 'e_rune_altar', needsWorkbench: false, hp: 900,
+                 desc: 'Uralter Opferstein mit glühenden Runen. Im Seelen-Ritual bindest du gezähmte Tiere an deinen Runen-Talisman.' }
 };
 
 const ERAS = [
@@ -1612,6 +1618,10 @@ const ENGRAMS = {
   e_iron_armor:     { name: 'Plattnerei', era: 3, level: 10, cost: 8, starter: false, requires: ['e_furnace', 'e_leather'],
                       recipes: ['iron_armor', 'iron_helmet'], pieces: [],
                       desc: 'Kettenhemd und Eisenhelm – der beste Schutz, den Eisen bieten kann.' },
+  // v4 (§21.5): the buildable rune altar (the village altar in Kattegat needs no engram)
+  e_rune_altar:     { name: 'Runenritual', era: 3, level: 9, cost: 6, starter: false, requires: ['e_furnace'],
+                      recipes: [], pieces: ['rune_altar'],
+                      desc: 'Erbaue einen Runen-Opferaltar: das Seelen-Ritual verwandelt Pferd, Wolf, Bär und Mammut in Elementar-Gefährten.' },
   // ── era 4 ──────────────────────────────────────────────────────────────────────────────────
   e_karve:          { name: 'Bootsbau', era: 4, level: 10, cost: 8, starter: false, requires: ['e_furnace'],
                       recipes: [], pieces: ['karve'],
@@ -1706,6 +1716,48 @@ const TAME_FOOD = {
   meat: { raw_meat: 20, cooked_meat: 12 }
 };
 
+// v4 (§21.6): elemental forms, keyed by species. Read-only by convention (never mutate; not frozen, so a stray
+// write can never throw in strict module code). Every entry carries every field: multipliers default to 1,
+// crit to 0, the ability blocks (ember / frost / thunder) to null, freeGallop to false.
+//   species, id (form id = Creature.elem), name, hpMult, speedMult, dmgTakenMult, scale, crit, critMult,
+//   freeGallop, ember { dps, t, r, life }, frost { k, t }, thunder { radius, dmgMult, knock },
+//   color (hex number), css ('#rrggbb'), icon (iconSVG id), desc, ability (mount ability label | null),
+//   tribute { items: { itemId: n }, silver }, xp
+const ELEMENTALS = {
+  horse: {
+    species: 'horse', id: 'fire', name: 'Feuerross',
+    hpMult: 1.25, speedMult: 1.35, dmgTakenMult: 1, scale: 1, crit: 0, critMult: 1,
+    freeGallop: true, ember: { dps: 8, t: 3, r: 1.1, life: 2.5 }, frost: null, thunder: null,
+    color: 0xff6a1e, css: '#ff6a1e', icon: 'elem_fire', ability: 'Flammensprung',
+    desc: 'Glühende Mähne und Hufe: 35 % schneller, Galopp ohne Ausdauer, die Glutspur verbrennt Feinde.',
+    tribute: { items: { iron_ingot: 4, fur: 8, hide: 6 }, silver: 300 }, xp: 150
+  },
+  bear: {
+    species: 'bear', id: 'frost', name: 'Frost-Bär',
+    hpMult: 1.25, speedMult: 1, dmgTakenMult: 0.7, scale: 1, crit: 0, critMult: 1,
+    freeGallop: false, ember: null, frost: { k: 0.6, t: 4 }, thunder: null,
+    color: 0x6fd0ff, css: '#6fd0ff', icon: 'elem_frost', ability: 'Frostgebrüll',
+    desc: 'Eisiger Pelz: nimmt 30 % weniger Schaden, Prankenhiebe und Gebrüll verlangsamen Feinde 4 s lang um 40 %.',
+    tribute: { items: { iron_ingot: 6, bear_pelt: 2, fur: 10 }, silver: 500 }, xp: 250
+  },
+  mammoth: {
+    species: 'mammoth', id: 'thunder', name: 'Donner-Mammut',
+    hpMult: 1.25, speedMult: 1, dmgTakenMult: 1, scale: 1, crit: 0, critMult: 1,
+    freeGallop: false, ember: null, frost: null, thunder: { radius: 10, dmgMult: 2.2, knock: 18 },
+    color: 0xbfe6ff, css: '#bfe6ff', icon: 'elem_thunder', ability: 'Donnerschlag',
+    desc: 'Blitzende Stoßzähne: der Donnerschlag trifft alle Feinde im Umkreis von 10 m mit gewaltigem Schaden und schleudert sie zurück.',
+    tribute: { items: { iron_ingot: 10, mammoth_tusk: 2, fur: 20 }, silver: 800 }, xp: 400
+  },
+  wolf: {
+    species: 'wolf', id: 'shadow', name: 'Schatten-Fenrir',
+    hpMult: 1.25, speedMult: 1.5, dmgTakenMult: 1, scale: 1.35, crit: 0.35, critMult: 2.2,
+    freeGallop: false, ember: null, frost: null, thunder: null,
+    color: 0x8a5cff, css: '#8a5cff', icon: 'elem_shadow', ability: null,
+    desc: 'Riesiger Schattenwolf, auch ohne Sattel reitbar: 50 % schneller, 35 % Chance auf kritische Bisse mit 2,2-fachem Schaden.',
+    tribute: { items: { iron_ingot: 4, wolf_pelt: 3 }, silver: 250 }, xp: 150
+  }
+};
+
 // Stamp ids into every table entry (key = id) and complete derived fields.
 (function CORE_finalizeTables() {
   for (const id in ITEMS) ITEMS[id].id = id;
@@ -1753,6 +1805,124 @@ function formatMoney(silver) {
   if (rest > 0 || gold === 0) out += (out ? ' ' : '') + rest + ' ' + ITEMS.hacksilver.name;
   return neg ? '-' + out : out;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// v4 (§21.2): pure save-file helpers (slots, JSON export/import). No G access; never throws.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function CORE_isPlain(o) { return o !== null && typeof o === 'object' && !Array.isArray(o); }
+function CORE_isObjOrArr(o) { return o !== null && typeof o === 'object'; }
+function CORE_saveFail(reason) { return { ok: false, reason, data: null }; }
+// a version field as a number: numbers as they are, numeric strings ('2' from a hand-edited file) parsed, else NaN
+function CORE_saveVer(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v)) return +v;
+  return NaN;
+}
+// UTF-8 byte length of a string, counting stops as soon as it exceeds max (no allocation)
+function CORE_utf8Over(text, max) {
+  if (text.length > max) return true;
+  if (text.length * 3 <= max) return false;
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length) { n += 4; i++; }
+    else n += 3;
+    if (n > max) return true;
+  }
+  return false;
+}
+
+// required sections (null / undefined = missing) and optional ones (null / undefined = absent)
+const CORE_SAVE_REQUIRED = [['player', CORE_isPlain], ['inv', Array.isArray], ['craft', CORE_isPlain], ['world', CORE_isPlain]];
+const CORE_SAVE_OPTIONAL = [['creatures', CORE_isPlain], ['building', CORE_isObjOrArr], ['boats', CORE_isObjOrArr],
+  ['audio', CORE_isPlain], ['minimap', CORE_isPlain]];
+
+const SaveFormat = {
+  FORMAT: 'valkrym-save', VERSION: 1, GAME: 'VALKRYM', FILE_NAME: 'valkrym-save.json', MAX_BYTES: 8 * 1024 * 1024,
+  SLOTS: 3, SLOT_KEYS: ['valkrym_slot_1', 'valkrym_slot_2', 'valkrym_slot_3'], SETTINGS_KEY: 'valkrym_settings_v1',
+
+  // 0 → SAVE_KEY (autosave), 1..3 → SLOT_KEYS[i-1], anything else → null
+  slotKey(i) {
+    if (i === 0) return SAVE_KEY;
+    if (typeof i === 'number' && i >= 1 && i <= this.SLOTS && Math.floor(i) === i) return this.SLOT_KEYS[i - 1];
+    return null;
+  },
+
+  wrap(data) {
+    let exported = '';
+    try { exported = new Date().toISOString(); } catch (err) { exported = ''; }
+    return { format: this.FORMAT, version: this.VERSION, exported, game: this.GAME, data };
+  },
+
+  // string → { ok, reason, data } (size check → JSON.parse → validate)
+  parse(text) {
+    if (typeof text !== 'string' || text.length === 0 || !/\S/.test(text)) return CORE_saveFail('Die Datei ist leer.');
+    if (CORE_utf8Over(text, this.MAX_BYTES)) return CORE_saveFail('Die Datei ist zu groß (höchstens 8 MB).');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);           // UTF-8 BOM from some editors
+    let obj;
+    try { obj = JSON.parse(text); }
+    catch (err) { return CORE_saveFail('Die Datei ist kein gültiger Spielstand (JSON fehlerhaft).'); }
+    return this.validate(obj);
+  },
+
+  // Accepts the export wrapper or a bare save object; on success data = the bare save. First failure wins.
+  validate(obj) {
+    const noSave = 'Die Datei enthält keinen VALKRYM-Spielstand.';
+    if (!CORE_isPlain(obj)) return CORE_saveFail(noSave);
+    const newer = 'Dieser Spielstand stammt aus einer neueren VALKRYM-Version.';
+    let data = obj;
+    if (obj.format !== undefined) {
+      if (obj.format !== this.FORMAT) return CORE_saveFail('Unbekanntes Dateiformat – erwartet wird ein VALKRYM-Spielstand (.json).');
+      if (CORE_saveVer(obj.version) > this.VERSION) return CORE_saveFail(newer);
+      data = obj.data;
+      if (!CORE_isPlain(data)) return CORE_saveFail(noSave);
+    }
+    if (CORE_saveVer(data.v) > this.VERSION) return CORE_saveFail(newer);
+    for (let i = 0; i < CORE_SAVE_REQUIRED.length; i++) {
+      const k = CORE_SAVE_REQUIRED[i][0];
+      if (data[k] === undefined || data[k] === null) return CORE_saveFail('Der Spielstand ist unvollständig: „' + k + '“ fehlt.');
+    }
+    const bad = (k) => CORE_saveFail('Der Spielstand ist beschädigt: „' + k + '“ hat ein ungültiges Format.');
+    for (let i = 0; i < CORE_SAVE_REQUIRED.length; i++) {
+      const k = CORE_SAVE_REQUIRED[i][0];
+      if (!CORE_SAVE_REQUIRED[i][1](data[k])) return bad(k);
+    }
+    for (let i = 0; i < CORE_SAVE_OPTIONAL.length; i++) {
+      const k = CORE_SAVE_OPTIONAL[i][0], v = data[k];
+      if (v !== undefined && v !== null && !CORE_SAVE_OPTIONAL[i][1](v)) return bad(k);
+    }
+    const pos = data.player.pos;
+    if (pos !== undefined && !(Array.isArray(pos) && pos.length === 3 &&
+        Number.isFinite(pos[0]) && Number.isFinite(pos[1]) && Number.isFinite(pos[2]))) return bad('player.pos');
+    const lvl = data.craft.level;
+    if (lvl !== undefined && !Number.isFinite(lvl)) return bad('craft.level');
+    return { ok: true, reason: '', data };
+  },
+
+  // Bare save (or wrapper) → { day, level, silver, gold, t, play } | null
+  summary(data) {
+    if (CORE_isPlain(data) && data.format === this.FORMAT && CORE_isPlain(data.data)) data = data.data;
+    if (!CORE_isPlain(data)) return null;
+    if (data.player === undefined && data.inv === undefined && data.craft === undefined && data.world === undefined) return null;
+    const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+    const w = CORE_isPlain(data.world) ? data.world : null, c = CORE_isPlain(data.craft) ? data.craft : null;
+    const day = clamp(Math.floor(num(w && w.day, 1)), 1, 999999);
+    const level = clamp(Math.floor(num(c && c.level, 1)), 1, 9999);
+    const silver = clamp(Math.floor(num(c && c.silver, 0)), 0, 1e12);
+    // t: a real date only (a tampered 1e300 would print „Invalid Date“); play capped at 1e8 s (≈ 3 years)
+    const t = num(data.t, 0), play = num(data.play, 0);
+    return { day, level, silver, gold: Math.floor(silver / 100), t: t > 0 && t <= 8.64e15 ? t : 0, play: clamp(play, 0, 1e8) };
+  },
+
+  // summary → 'Tag 4 · Stufe 7 · 3 Goldmünzen 45 Hacksilber' ('' for null)
+  describe(sum) {
+    if (!sum || typeof sum !== 'object') return '';
+    const day = Number.isFinite(sum.day) ? sum.day : 1, level = Number.isFinite(sum.level) ? sum.level : 1;
+    return 'Tag ' + day + ' · Stufe ' + level + ' · ' + formatMoney(sum.silver);
+  }
+};
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // 3. The shared context G

@@ -117,3 +117,77 @@ rate would have dropped to 35 %, and a consumer that ignores `chance` still beha
   converts real seconds to `world.time` must use `G.world.timeRate(t)` instead of `1 / DAY_LENGTH` (in `src/` no such
   code exists outside `20-world.js` today). Likewise `(day + time) · DAY_LENGTH` is no longer elapsed real seconds – the
   release gate `tests/regress/gate.cjs:67` still does this with a hard-coded 480 and must count simulated seconds instead.
+
+## v4 – Savegame-Slots, Elementare, Runenaltar (CONTRACT §21.1 / §21.2 / §21.5 / §21.6)
+
+### `SaveFormat` (shared top-level, pure, no `G`; placed right after `formatMoney`)
+- Constants exactly as §21.2 (`FORMAT`, `VERSION 1`, `GAME`, `FILE_NAME`, `MAX_BYTES = 8 MiB` measured as `text.length`, `SLOTS 3`,
+  `SLOT_KEYS`, `SETTINGS_KEY`). Private helpers `CORE_isPlain`, `CORE_isObjOrArr`, `CORE_saveFail`, `CORE_SAVE_REQUIRED`, `CORE_SAVE_OPTIONAL`.
+- `slotKey(i)`: only the numbers 0..3 (integers) map; `'1'`, `1.5`, `4`, `-1` → `null`.
+- `wrap(data)` → `{ format, version, exported (ISO), game, data }` (data is not copied).
+- `parse(text)`: whitespace-only text counts as empty; a leading UTF-8 BOM is stripped before `JSON.parse`. Every result is
+  `{ ok, reason, data }`; failures have `data: null`, success has `reason: ''` and `data` = the bare save (never the wrapper).
+- `validate(obj)` order (first failure wins): not a plain object → „enthält keinen …“ · `format` present and ≠ `'valkrym-save'` →
+  „Unbekanntes Dateiformat …“ · wrapper `version` > 1 → „neueren VALKRYM-Version“ · wrapper `data` not a plain object → „enthält keinen …“ ·
+  `data.v` > 1 → „neueren …“ · each required section `player, inv, craft, world` that is `undefined` **or `null`** → „unvollständig: „<key>“ fehlt.“ ·
+  wrong type of a required section, then of an optional section (`null`/`undefined` optional sections are accepted – the loop itself writes
+  `null` for a system without `serialize`) → „beschädigt: „<key>“ …“ · `player.pos` (if not `undefined`: array of exactly 3 finite numbers) ·
+  `craft.level` (if not `undefined`: finite number). Keys in the reason: `player.pos`, `craft.level` for the nested checks.
+  „object“ means plain object (not array, not null); `building` / `boats` accept object or array.
+- `summary(data)` also accepts the wrapper; `null` for non-objects and for objects without any of the four big sections (same rule as the
+  lenient `_read`). day ≥ 1, level ≥ 1, silver ≥ 0 (floored), `gold = floor(silver/100)`, `t`/`play` 0 when missing or not finite.
+- `describe(sum)` → `'Tag 4 · Stufe 7 · 3 Goldmünzen 45 Hacksilber'`; `''` for `null`.
+
+#### Self-check (node-free logic; verified by copying the fragment into a scratch script, 38/38 pass)
+`parse` inputs → expected reason (`''` = ok):
+| input | reason |
+|---|---|
+| `42`, `''`, `'  \n'` | Die Datei ist leer. |
+| `'{' + 8 MiB spaces + '}'` | Die Datei ist zu groß (höchstens 8 MB). |
+| `'{"a":'` | Die Datei ist kein gültiger Spielstand (JSON fehlerhaft). |
+| `'[]'`, `'null'`, `'7'`, wrapper with `data: []` | Die Datei enthält keinen VALKRYM-Spielstand. |
+| `{format:'other'}` | Unbekanntes Dateiformat – erwartet wird ein VALKRYM-Spielstand (.json). |
+| wrapper `version: 2`; wrapper with `data.v: 2`; bare `v: 2` | Dieser Spielstand stammt aus einer neueren VALKRYM-Version. |
+| bare without `world` | Der Spielstand ist unvollständig: „world“ fehlt. |
+| `player: null`; `{}` | … „player“ fehlt. |
+| `inv: {}` / `craft: []` / `creatures: []` / `building: 'x'` / `minimap: 3` | Der Spielstand ist beschädigt: „inv“ (… „craft“, „creatures“, „building“, „minimap“) hat ein ungültiges Format. |
+| `player.pos: [1,2]` or `[1,'2',3]` | … „player.pos“ hat ein ungültiges Format. |
+| `craft.level: '5'` | … „craft.level“ hat ein ungültiges Format. |
+| full bare save; `{player:{},inv:[],craft:{},world:{}}`; `wrap(save)`; BOM + JSON; `building: []`; `audio: null` | ok, `data` = bare save |
+Plus: `slotKey(0..3, 4, -1, 1.5, '1')`, `wrap` fields, `summary` of a full / minimal / wrapped / null save, `describe` (incl. 0 → „0 Hacksilber“).
+
+### `ELEMENTALS` (shared top-level, after `TAME_FOOD`)
+Keyed by species `horse, bear, mammoth, wolf` (in that order). Every entry carries every field so consumers need no defaults:
+`species, id, name, hpMult (1.25), speedMult, dmgTakenMult, scale, crit, critMult, freeGallop, ember, frost, thunder, color, css, icon,
+ability, desc, tribute { items, silver }, xp`. Ability blocks that do not apply are `null`, `freeGallop` is `false` except fire.
+Not frozen (a write to a frozen object throws in module strict mode) — treat as read-only.
+| species | id | name | numbers | ability | tribute | xp |
+|---|---|---|---|---|---|---|
+| horse | fire | Feuerross | speedMult 1.35, freeGallop, ember {dps 8, t 3, r 1.1, life 2.5} | Flammensprung | iron_ingot 4, fur 8, hide 6 + 300 | 150 |
+| bear | frost | Frost-Bär | dmgTakenMult 0.7, frost {k 0.6, t 4} | Frostgebrüll | iron_ingot 6, bear_pelt 2, fur 10 + 500 | 250 |
+| mammoth | thunder | Donner-Mammut | thunder {radius 10, dmgMult 2.2, knock 18} | Donnerschlag | iron_ingot 10, mammoth_tusk 2, fur 20 + 800 | 400 |
+| wolf | shadow | Schatten-Fenrir | scale 1.35, speedMult 1.5, crit 0.35, critMult 2.2 | `null` | iron_ingot 4, wolf_pelt 3 + 250 | 150 |
+Colours fire 0xff6a1e, frost 0x6fd0ff, thunder 0xbfe6ff, shadow 0x8a5cff (`css` = same as `#rrggbb`); icons `elem_<id>`.
+`desc` texts (German, effects only): fire = the contract sentence; frost „Eisiger Pelz: nimmt 30 % weniger Schaden, Prankenhiebe und Gebrüll
+verlangsamen Feinde 4 s lang um 40 %.“; thunder „Blitzende Stoßzähne: der Donnerschlag trifft alle Feinde im Umkreis von 10 m mit gewaltigem
+Schaden und schleudert sie zurück.“; shadow „Riesiger Schattenwolf, auch ohne Sattel reitbar: 50 % schneller, 35 % Chance auf kritische Bisse
+mit 2,2-fachem Schaden.“ There is no lookup by form id — use `ELEMENTALS[c.species]` (creature `form()`).
+
+### Input
+`InputManager.sensitivity = 1` set in the constructor (not touched by `reset()` / `endFrame()`); core never clamps or applies it —
+the player applies `clamp(sens || 1, 0.3, 2.5)`, the save system sets it from the settings record. Raw `mouseDX/DY` and the ±600 filter unchanged.
+
+### Rune altar data
+- `BUILD_PIECES.rune_altar` appended **after `karve`** (build-bar / `unlockedPieces()` order of all older pieces unchanged), fields exactly as §21.5.
+- `ENGRAMS.e_rune_altar` („Runenritual“, era 3, level 9, cost 6, requires `e_furnace`) inserted after `e_iron_armor` (era 3 block; era-4
+  entries keep their relative order). `ERAS` has no engram lists, nothing to add there. Engram costs now sum to 111 points
+  (levels 2..16 grant 109, everything is unlockable at level 17; a level-15 character still affords almost everything).
+- 70-building ignores pieces without a `BLD_DEFS` entry, so the data is harmless until the building module adds `BLD_DEFS.rune_altar`.
+
+### Verified
+`node tools/check.mjs src/00-core.js` OK; private build OK; `tests/local.cjs smoke 1 5 7 8 r11` all pass (0 errors / 0 warnings).
+
+v4 final fix round (review of saves): `SaveFormat.validate` reads `version` / `data.v` through `CORE_saveVer` — a numeric string („2“ from a
+hand-edited file) counts like the number. `parse` compares the UTF-8 byte length with `MAX_BYTES` (`CORE_utf8Over`, no allocation, early exit;
+`text.length > MAX_BYTES` still short-circuits). `summary` returns `t = 0` unless `0 < t ≤ 8.64e15` (a valid Date — no „Invalid Date“ in slot
+rows) and clamps `play` to 0..1e8 s, `day` to 1..999999, `level` to 1..9999, `silver` to 0..1e12.

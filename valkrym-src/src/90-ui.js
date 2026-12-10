@@ -35,7 +35,10 @@ const UI_FOOT = {
   craft: '<span><kbd>Klick</kbd> Rezept wählen</span><span><kbd>Doppelklick</kbd> sofort herstellen</span><span>Goldene Rezepte sind herstellbar</span>',
   engrams: '<span><kbd>Klick</kbd> auf ein leuchtendes Engramm erlernt es</span><span>Jede neue Stufe bringt Engrammpunkte</span>',
   character: '<span>Jede Stufe gewährt einen Attributspunkt</span><span>Fertigkeiten wachsen durch Benutzung</span>',
-  companions: '<span><kbd>F</kbd> wechselt den Befehl aller Gefährten in der Nähe</span><span><kbd>E</kbd> am Tier öffnet sein Menü</span>',
+  companions: '<span><kbd>F</kbd> wechselt den Befehl aller Gefährten in der Nähe</span><span><kbd>E</kbd> am Tier öffnet sein Menü</span><span><kbd>H</kbd> ruft Elementar-Gefährten</span>',
+  worldmap: '<span><kbd>Klick</kbd> auf Kattegat oder ein Bett: Schnellreise</span><span>Nicht im Kampf, im Wasser oder vom Boot aus</span><span><kbd>M</kbd> / <kbd>Esc</kbd> schließen</span>',
+  ritual: '<span>Gezähmt und höchstens 12 m vor dem Altar</span><span>Der Tribut wird beim Ritual verbraucht</span><span><kbd>H</kbd> ruft Elementar-Gefährten</span>',
+  summon: '<span><kbd>1</kbd> – <kbd>4</kbd> wählen</span><span>Nur ein Gefährte kann zugleich erscheinen</span><span><kbd>H</kbd> / <kbd>Esc</kbd> schließen</span>',
   chest: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Rechtsklick</kbd> halben Stapel</span><span><kbd>Ziehen</kbd> gezielt ablegen</span>',
   tame: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Rechtsklick</kbd> halben Stapel</span><span><kbd>Ziehen</kbd> gezielt ablegen</span>',
   trader: '<span><kbd>1×</kbd> verkauft ein Stück</span><span><kbd>Shift</kbd>+<kbd>Klick</kbd> oder <kbd>Alle</kbd> verkauft den ganzen Vorrat</span><span>100 Hacksilber sind eine Goldmünze</span>',
@@ -93,9 +96,33 @@ const UI_CONTROLS = [
   ['<kbd>R</kbd> · <kbd>Mausrad</kbd> / <kbd>←</kbd><kbd>→</kbd> · <kbd>X</kbd>', 'Bauteil drehen · wechseln · abreißen'],
   ['<kbd>V</kbd>', 'Schnittansicht: Dach & Wände eigener Gebäude aus-/einblenden'],
   ['<kbd>F</kbd>', 'Gefährten: Folgen / Bleiben / Aggressiv'],
+  ['<kbd>M</kbd>', 'Weltkarte · Schnellreise'],
+  ['<kbd>H</kbd>', 'Elementar-Gefährten rufen / zurückschicken'],
   ['<kbd>Mausrad</kbd>', 'Kamera-Zoom'],
-  ['<kbd>M</kbd>', 'Ton an / aus'],
+  ['<kbd>K</kbd>', 'Ton an / aus'],
   ['<kbd>Esc</kbd>', 'Pause · Menü schließen']
+];
+// ── v4 (§21): save slots, world map, rune altar ritual, elemental summoning ─────────────────────────────────────
+const UI_SLOT_NAMES = ['Automatische Sicherung', 'Slot 1', 'Slot 2', 'Slot 3'];
+const UI_SENS_MIN = 0.3, UI_SENS_MAX = 2.5;
+const UI_WM_DRAW = 0.25;                  // world map redraw period (s) while open
+const UI_FADE_T = 0.35;                   // fast-travel fade: seconds to black and back
+const UI_LIVE_V4 = 0.5;                   // ritual / summon views: live refresh period (s)
+const UI_SUMMON_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4'];
+const UI_ELEM_SPECIES = ['horse', 'wolf', 'bear', 'mammoth'];
+const UI_FORM_FALLBACK = { horse: 'Feuerross', bear: 'Frost-Bär', mammoth: 'Donner-Mammut', wolf: 'Schatten-Fenrir' };
+// world map legend: [kind, label, inline svg (24×24)] — glyphs drawn like the map's own ink
+const UI_WM_LEGEND = [
+  ['player', 'Du', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M12 2.5 19 20l-7-4-7 4z" fill="#f4e7c2" stroke="#3a2a12" stroke-width="1.6" stroke-linejoin="round"/></svg>'],
+  ['village', 'Kattegat-Außenposten <em>(Schnellreise)</em>', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="12" r="10" fill="#1d1508" stroke="#e2bd62" stroke-width="1.8"/><path d="M6.5 15.5c0-4 2.4-7.5 5.5-7.5s5.5 3.5 5.5 7.5z" fill="#e2bd62"/><path d="M6 15.5h12M12 8v7.5" stroke="#1d1508" stroke-width="1.3"/></svg>'],
+  ['bed', 'Bett / Zuhause <em>(Schnellreise)</em>', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M4 12 12 5l8 7v7.5H4z" fill="#3a2a16" stroke="#e2bd62" stroke-width="1.6" stroke-linejoin="round"/><path d="M10 19.5v-4.5h4v4.5" fill="none" stroke="#e2bd62" stroke-width="1.4"/></svg>'],
+  ['boat', 'Karve', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M3 13h18l-3 5H6z" fill="#5a3a1c" stroke="#2a1a0a" stroke-width="1.2" stroke-linejoin="round"/><path d="M12 13V4l5 7h-5" fill="#c8b48a" stroke="#2a1a0a" stroke-width="1.1" stroke-linejoin="round"/><path d="M3 13c-1-2-1-3 .5-4.5M21 13c1-2 1-3-.5-4.5" fill="none" stroke="#5a3a1c" stroke-width="1.4" stroke-linecap="round"/></svg>'],
+  ['companion', 'Gefährte', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="12" r="5.5" fill="#79c24e" stroke="#1d3410" stroke-width="1.8"/></svg>'],
+  ['elemental', 'Elementar-Gefährte', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#b48cff" stroke-width="1.6"/><circle cx="12" cy="12" r="5" fill="#ff6a1e" stroke="#2a1206" stroke-width="1.4"/></svg>'],
+  ['runestone', 'Runenstein', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M8 21V7.5C8 4.5 10 3 12 3s4 1.5 4 4.5V21z" fill="#2a3440" stroke="#7fc4ff" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 7v10M12 10l-2.5-2.5M12 10l2.5-2.5" fill="none" stroke="#9fd6ff" stroke-width="1.4" stroke-linecap="round"/></svg>'],
+  ['altar', 'Runen-Opferaltar', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M12 2.5 21 12l-9 9.5L3 12z" fill="#241634" stroke="#b07cff" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 7v10M12 12l-3-3.5M12 12l3-3.5" fill="none" stroke="#e2c8ff" stroke-width="1.5" stroke-linecap="round"/></svg>'],
+  ['rumor', 'Gerücht', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="10.5" r="7" fill="#6a1410" stroke="#ff8a6a" stroke-width="1.5"/><circle cx="9.4" cy="10" r="1.7" fill="#ffd9c8"/><circle cx="14.6" cy="10" r="1.7" fill="#ffd9c8"/><path d="M9 17.5v3M12 17.5v3M15 17.5v3" stroke="#ff8a6a" stroke-width="1.5" stroke-linecap="round"/></svg>'],
+  ['fog', 'Unerforscht', '<svg viewBox="0 0 24 24" class="vk-icon"><rect x="3" y="4" width="18" height="16" rx="1.5" fill="#221a10" fill-opacity=".92" stroke="#6b5636" stroke-width="1.2"/><path d="M5.5 10q3-2 6 0t6.5 0M5.5 14.5q3-2 6 0t6.5 0" fill="none" stroke="#4a3c26" stroke-width="1.2" stroke-linecap="round"/></svg>']
 ];
 const UI_ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const UI_SVG_WARN = '<svg viewBox="0 0 48 48" class="vk-icon" aria-hidden="true"><path d="M24 6 44 40H4z" fill="#3a130e" stroke="#e0553f" stroke-width="3" stroke-linejoin="round"/><path d="M24 18v12" stroke="#ffb09c" stroke-width="4" stroke-linecap="round"/><circle cx="24" cy="35" r="2.4" fill="#ffb09c"/></svg>';
@@ -126,6 +153,24 @@ function UI_dec(n, digits = 1) {
 }
 
 function UI_icon(id) { return iconSVG(id, 48); }
+
+// v4: the elemental form of a species (ELEMENTALS of core; null while the table is missing)
+function UI_form(species) {
+  return typeof ELEMENTALS !== 'undefined' && ELEMENTALS && species && ELEMENTALS[species] ? ELEMENTALS[species] : null;
+}
+
+// v4: German factor with two decimals: 1 → "1,00×"
+function UI_factor(v) { return UI_num(v, 1).toFixed(2).replace('.', ',') + '×'; }
+
+// v4: seconds played → "2:14 h" (under one minute: "< 1 min", "0:00 h" read like nothing was played)
+function UI_playTime(sec) {
+  const m = Math.max(0, Math.floor(UI_num(sec) / 60)), h = Math.floor(m / 60), r = m - h * 60;
+  if (m < 1) return '< 1 min';
+  return h + (r < 10 ? ':0' : ':') + r + ' h';
+}
+
+// v4: the save system's method if it exists (other modules are written in parallel → always guarded)
+function UI_saveFn(name) { const s = G.save; return s && typeof s[name] === 'function' ? s : null; }
 
 function UI_frac(v, max) {
   v = UI_num(v); max = UI_num(max, 1);
@@ -351,6 +396,7 @@ class UIManager {
   constructor() {
     // public state
     this.modal = null;                  // null | 'menu' | 'station' | 'chest' | 'tame' | 'trader' | 'tavern' | 'captain' | 'quests'
+                                        //   | v4: 'worldmap' | 'ritual' | 'summon'
     this.tab = 'inventory';             // active tab of the character menu
     this.station = null;                // 'campfire' | 'workbench' | 'furnace' (station view)
     this.stationPiece = null;
@@ -423,6 +469,21 @@ class UIManager {
     this._buffs = []; this._buffN = 0; this._buffKnown = -1;
     this._tavBuffRefs = [];
 
+    // v4: save slots / files, world map, ritual, summoning
+    this.altar = null;                  // { x, y, z, kind: 'village' | 'piece', piece } of the open ritual view
+    this._pauseWhich = 'main';          // 'main' | 'keys' | 'slots'
+    this._slotArm = null;               // { act, slot }: armed „Überschreiben?“ / „Wirklich löschen?“ button of the slots view
+    this._importCtx = '';               // 'pause' | 'title': who opened the file picker
+    this._sens = -1;                    // sensitivity shown in the pause slider
+    this._wmT = 0; this._wmShare = -2; this._wmSel = null; this._wmTipKey = ''; this._wmErr = false; this._wmTravel = null;
+    this._fade = { phase: 0, t: 0, x: 0, z: 0, yaw: 0 };     // fast-travel fade: 0 off, 1 to black, 2 back
+    this._v4T = 0;                      // live refresh timer of the ritual / summon / companion views
+    this._dRitual = true; this._dSummon = true;
+    this._ritHtml = ''; this._ritRefs = [];
+    this._sumSig = ''; this._sumRefs = [];
+    this._spiritRefs = []; this._compRest = false;
+    this._mountElem = null;
+
     // slot interaction
     this._press = null;                 // { el, key, idx, x, y, shift, drag }
     this._picked = null;                // { key, idx, el } — click-to-move source
@@ -457,7 +518,8 @@ class UIManager {
       views: {
         inventory: UI_id('view-inventory'), craft: UI_id('view-craft'), engrams: UI_id('view-engrams'), character: UI_id('view-character'),
         companions: UI_id('view-companions'), chest: UI_id('view-chest'), tame: UI_id('view-tame'),
-        trader: UI_id('view-trader'), tavern: UI_id('view-tavern'), captain: UI_id('view-captain'), quests: UI_id('view-quests')
+        trader: UI_id('view-trader'), tavern: UI_id('view-tavern'), captain: UI_id('view-captain'), quests: UI_id('view-quests'),
+        worldmap: UI_id('view-worldmap'), ritual: UI_id('view-ritual'), summon: UI_id('view-summon')
       },
       invStats: UI_id('inv-stats'), craftList: UI_id('craft-list'), craftDetail: UI_id('craft-detail'),
       chestLeft: UI_id('chest-left'), tameLeft: UI_id('tame-left'),
@@ -469,7 +531,16 @@ class UIManager {
       start: UI_id('start-screen'), btnStart: UI_id('btn-start'), btnContinue: UI_id('btn-continue'), startStatus: UI_id('start-status'),
       btnContinueInfo: UI_id('btn-continue-info'), startConfirm: UI_id('start-confirm'), startConfirmText: UI_id('start-confirm-text'),
       startMute: UI_id('start-mute'), startMuteIco: UI_id('start-mute-ico'), startMuteLbl: UI_id('start-mute-lbl'),
-      tip: UI_id('ui-tip'), drag: UI_id('ui-drag')
+      tip: UI_id('ui-tip'), drag: UI_id('ui-drag'),
+      // v4
+      pauseSaves: UI_id('pause-saves'), pauseSens: UI_id('pause-sens'), pauseSensN: UI_id('pause-sens-n'),
+      pauseSlots: UI_id('pause-slots'), pauseSlotsList: UI_id('pause-slots-list'), pauseExport: UI_id('pause-export'),
+      pauseImport: UI_id('pause-import'), pauseSlotsBack: UI_id('pause-slots-back'), saveFile: UI_id('save-file'), fade: UI_id('ui-fade'),
+      startSlots: UI_id('start-slots'), startSlotsList: UI_id('start-slots-list'), startImport: UI_id('start-import'),
+      wmFrame: UI_id('worldmap-frame'), wmCanvas: UI_id('worldmap-canvas'), wmTip: UI_id('worldmap-tip'), wmLegend: UI_id('worldmap-legend'),
+      wmConfirm: UI_id('worldmap-confirm'), wmConfirmIco: UI_id('worldmap-confirm-ico'), wmConfirmText: UI_id('worldmap-confirm-text'),
+      wmConfirmReason: UI_id('worldmap-confirm-reason'), wmGo: UI_id('worldmap-go'), wmCancel: UI_id('worldmap-cancel'),
+      wmShare: UI_id('worldmap-share'), wmShareBar: UI_id('worldmap-share-bar')
     };
     for (const k in d) {
       if (!d[k]) { console.error('[UI] ui.html is missing the element for "' + k + '"'); return; }
@@ -547,6 +618,13 @@ class UIManager {
     let h = '';
     for (let i = 0; i < UI_CONTROLS.length; i++) h += '<div><span>' + UI_CONTROLS[i][0] + '</span><span>' + UI_CONTROLS[i][1] + '</span></div>';
     d.pauseKeysList.innerHTML = h;
+    // v4: world map legend (static)
+    h = '';
+    for (let i = 0; i < UI_WM_LEGEND.length; i++) {
+      const L = UI_WM_LEGEND[i];
+      h += '<div class="wm-leg" data-kind="' + L[0] + '"><span class="ico">' + L[2] + '</span><span>' + L[1] + '</span></div>';
+    }
+    d.wmLegend.innerHTML = h;
   }
 
   _buildMenu() {
@@ -588,7 +666,8 @@ class UIManager {
       '<div class="chest-art"><span class="ico">' + UI_icon('chest') + '</span></div>' +
       '<div class="pane-label">Inhalt</div><div class="slots" data-grid="chest"></div>' +
       '<div class="btn-row"><button class="vk-btn sm" type="button" data-act="take-all">Alles nehmen</button>' +
-      '<button class="vk-btn sm" type="button" data-act="put-all">Rucksack einlagern</button></div>';
+      '<button class="vk-btn sm" type="button" data-act="put-all">Rucksack einlagern</button>' +
+      '<button class="vk-btn sm" type="button" data-act="put-similar" data-tip="text:Ähnliches einlagern|Lagert jeden Stapel aus Schnellleiste und Rucksack ein, von dem schon etwas in der Truhe liegt. Werkzeuge und Waffen in der Schnellleiste bleiben bei dir.">Ähnliches einlagern</button></div>';
     d.chestCount = d.chestLeft.querySelector('#chest-count');
     this._chestGrid = new UI_SlotGrid(d.chestLeft.querySelector('[data-grid="chest"]'), 'o', 16, 0, false);
 
@@ -661,10 +740,39 @@ class UIManager {
       const v = clamp((parseFloat(d.pauseVol.value) || 0) / 100, 0, 1);
       if (G.audio && typeof G.audio.setVolume === 'function') G.audio.setVolume(v);
       this._syncAudioUi(true);
+      this._storeSettings();
     });
     // a focused range input would count as "typing" for the InputManager (Esc would not close the pause menu)
-    d.pauseVol.addEventListener('change', () => { d.pauseVol.blur(); this._sfx('ui', 0.7); });
+    d.pauseVol.addEventListener('change', () => { d.pauseVol.blur(); this._sfx('ui', 0.7); this._storeSettings(); });
     d.pauseVol.addEventListener('keydown', (e) => { if (e.code === 'Escape') { d.pauseVol.blur(); this.closePause(); } });
+
+    // v4: mouse sensitivity (per machine: G.save.storeSettings(), never inside a save)
+    d.pauseSens.addEventListener('input', () => {
+      const v = clamp((parseFloat(d.pauseSens.value) || 100) / 100, UI_SENS_MIN, UI_SENS_MAX);
+      if (G.input) G.input.sensitivity = v;
+      this._syncSensUi(true);
+      this._storeSettings();
+    });
+    d.pauseSens.addEventListener('change', () => { d.pauseSens.blur(); this._sfx('ui', 0.7); this._storeSettings(); });
+    d.pauseSens.addEventListener('keydown', (e) => { if (e.code === 'Escape') { d.pauseSens.blur(); this.closePause(); } });
+
+    // v4: save slots & files (pause), slots + import (title), the shared file picker
+    d.pauseSaves.addEventListener('click', () => { this._pauseView('slots'); this._sfx('ui', 0.6); });
+    d.pauseSlotsBack.addEventListener('click', () => this._pauseView('main'));
+    d.pauseSlotsList.addEventListener('click', (e) => this._onSlotClick(e));
+    d.pauseExport.addEventListener('click', () => this._exportFile());
+    d.pauseImport.addEventListener('click', () => this._pickFile('pause'));
+    d.startImport.addEventListener('click', () => this._pickFile('title'));
+    d.startSlotsList.addEventListener('click', (e) => {
+      const b = e.target instanceof Element ? e.target.closest('button[data-act="start-slot"]') : null;
+      if (b && !b.disabled) this._start(true, parseInt(b.dataset.slot, 10) || 0);
+    });
+    d.saveFile.addEventListener('change', () => this._onFile());
+
+    // v4: world map (hover label, click → travel question)
+    d.wmCanvas.addEventListener('mousemove', (e) => this._wmMove(e));
+    d.wmCanvas.addEventListener('mouseleave', () => this._wmTipHide());
+    d.wmCanvas.addEventListener('click', (e) => this._wmClick(e));
 
     // death screen
     d.deathBtn.addEventListener('click', () => this._respawn());
@@ -677,9 +785,10 @@ class UIManager {
       if (inv === G.inv) {
         this._dHot = true; this._dCraft = true; this._dBuildCost = true; this._dWeight = true; this._dAmmo = true;
         this._dTrade = true; this._dTavern = true;          // sell list, materials / room of offers (gather quests: 5 Hz check in _updQuests)
+        this._dRitual = true;                               // tribute have / need
       }
     });
-    ev.on('walletChanged', () => { this._dWallet = true; this._dTrade = true; this._dTavern = true; this._dCaptain = true; this._dQuest = true; });
+    ev.on('walletChanged', () => { this._dWallet = true; this._dTrade = true; this._dTavern = true; this._dCaptain = true; this._dQuest = true; this._dRitual = true; });
     ev.on('questsChanged', () => { this._dQuest = true; this._dQuestHud = true; });
     ev.on('buffsChanged', () => { this._dBuffs = true; this._dTavern = true; });
     ev.on('equipChanged', () => { this._dEquip = true; this._dChar = true; });
@@ -688,7 +797,8 @@ class UIManager {
     ev.on('levelUp', () => { this._dXp = true; this._dChar = true; this._dEng = true; this._dCraft = true; this._dTabs = true; });
     ev.on('skillUp', () => { this._dChar = true; });
     ev.on('engramUnlocked', () => { this._dEng = true; this._dCraft = true; this._dBuild = true; this._dTabs = true; this._dXp = true; });
-    ev.on('creaturesChanged', () => { this._dComp = true; this._dTame = true; });
+    ev.on('creaturesChanged', () => { this._dComp = true; this._dTame = true; this._dRitual = true; this._dSummon = true; });
+    ev.on('elementalsChanged', () => { this._dComp = true; this._dTame = true; this._dRitual = true; this._dSummon = true; this._mountElem = undefined; });
     ev.on('tamed', () => { this._dComp = true; this._dTame = true; });
     ev.on('mountChanged', () => { this._dComp = true; });
     ev.on('buildModeChanged', () => { this._dBuild = true; });
@@ -699,6 +809,8 @@ class UIManager {
       this._rumor = '';
       this._dirtyAll();
       this._syncAudioUi(true);
+      this._syncSensUi(true);
+      if (this.pauseOpen && this._pauseWhich === 'slots') this._renderSlots();
       const p = G.player;
       if (p && p.dead && !this.dead) this.showDeath();
       else if (p && !p.dead && this.dead) this._hideDeath();
@@ -710,6 +822,7 @@ class UIManager {
     this._dSlots = this._dEquip = this._dCraft = this._dEng = this._dChar = true;
     this._dComp = this._dTame = this._dTabs = this._dWeight = this._dHead = true;
     this._dTrade = this._dTavern = this._dCaptain = this._dQuest = this._dWallet = this._dQuestHud = this._dBuffs = true;
+    this._dRitual = this._dSummon = true; this._mountElem = undefined;
     this._hbSel = -1; this._heldId = null;
     this._tameSig = '';
   }
@@ -717,6 +830,7 @@ class UIManager {
   _resize() {
     this._w = window.innerWidth || 1280;
     this._h = window.innerHeight || 720;
+    this._wmT = 0;                                         // the world map redraws at its new size on the next update
   }
 
   _sfx(name, volume = 1) {
@@ -748,8 +862,42 @@ class UIManager {
     d.btnContinue.classList.toggle('primary', has);
     if (has) d.btnContinue.parentNode.insertBefore(d.btnContinue, d.btnStart);
     d.startStatus.textContent = has ? 'Deine Saga wartet auf dich.' : 'Die Insel erwartet dich.';
+    d.startStatus.classList.remove('bad');
     d.start.classList.add('ready');
+    this._renderStartSlots();
     this._syncAudioUi(true);                              // the stored sound settings were applied during boot
+    this._syncSensUi(true);
+  }
+
+  // v4 (§21.3): one button per filled manual slot (1..3) + "load from file", right below the start buttons.
+  _renderStartSlots() {
+    const d = this._d, s = UI_saveFn('slotInfo');
+    let h = '';
+    for (let i = 1; s && i <= 3; i++) {
+      let info = null;
+      try { info = s.slotInfo(i); } catch (err) { info = null; }
+      if (!info || info.bad) continue;                     // a damaged slot is not offered (the pause view names the reason)
+      const lvl = Math.max(1, Math.round(UI_num(info.level, 1))), day = Math.max(1, Math.round(UI_num(info.day, 1)));
+      let tip = typeof SaveFormat !== 'undefined' ? SaveFormat.describe(info) : '';
+      const t = UI_num(info.t);
+      if (t > 0) { try { tip += (tip ? ' · ' : '') + 'gespeichert ' + new Date(t).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }); } catch (err) { /* no locale */ } }
+      if (UI_num(info.play) > 0) tip += ' · Spielzeit ' + UI_playTime(info.play);
+      h += '<button class="vk-btn sm" type="button" data-act="start-slot" data-slot="' + i + '" data-tip="text:Slot ' + i + ' laden|' + UI_esc(tip) + '">' +
+        'Slot ' + i + ' · Stufe ' + lvl + ' · Tag ' + day + '</button>';
+    }
+    d.startSlotsList.innerHTML = h;
+    d.startSlots.classList.toggle('has', !!h);
+    d.startSlots.classList.remove('ui-hidden');
+    d.startImport.disabled = false;
+  }
+
+  _startButtons(on) {
+    const d = this._d;
+    d.btnStart.disabled = !on;
+    d.btnContinue.disabled = !on || d.btnContinue.classList.contains('ui-hidden');
+    d.startImport.disabled = !on;
+    const bs = d.startSlotsList.children;
+    for (let i = 0; i < bs.length; i++) bs[i].disabled = !on;
   }
 
   _hasSave() {
@@ -767,36 +915,38 @@ class UIManager {
   _startConfirm(show) {
     const d = this._d;
     if (show) {
-      d.startConfirmText.textContent = 'Deine bestehende Saga' + (this._saveLabel ? ' (' + this._saveLabel + ')' : '') +
-        ' wird überschrieben. Wirklich neu beginnen?';
+      // (§21.2) only the autosave goes; the manual slots survive a new saga
+      d.startConfirmText.textContent = 'Die automatische Sicherung' + (this._saveLabel ? ' (' + this._saveLabel + ')' : '') +
+        ' wird überschrieben – deine Slots bleiben erhalten. Wirklich neu beginnen?';
     }
     d.startConfirm.classList.toggle('ui-hidden', !show);
     d.btnStart.classList.toggle('ui-hidden', show);
   }
 
-  _start(load) {
+  // load = continue the autosave; slot 1..3 = start from that manual slot (v4)
+  _start(load, slot = 0) {
     if (!this.ready || this._starting || G.state.started) return;
     const d = this._d;
+    slot = slot >= 1 && slot <= 3 ? slot | 0 : 0;
     this._starting = true;
     this._startConfirm(false);
-    d.btnStart.disabled = true;
-    d.btnContinue.disabled = true;
-    d.startStatus.textContent = load ? 'Die Saga wird fortgesetzt …' : 'Die Segel werden gesetzt …';
+    this._startButtons(false);
+    d.startStatus.classList.remove('bad');
+    d.startStatus.textContent = slot ? 'Slot ' + slot + ' wird geladen …' : (load ? 'Die Saga wird fortgesetzt …' : 'Die Segel werden gesetzt …');
     try {
-      G.loop.start({ load: !!load });
+      G.loop.start(slot ? { load: true, slot } : { load: !!load });
     } catch (err) {
       console.error('[UI] start failed:', err);
       this._starting = false;
-      d.btnStart.disabled = false;
-      d.btnContinue.disabled = d.btnContinue.classList.contains('ui-hidden');
+      this._startButtons(true);
       d.startStatus.textContent = 'Der Start ist fehlgeschlagen – bitte lade die Seite neu.';
     }
   }
 
-  // Title screen keys: M toggles the sound (as the legend says), Esc takes the overwrite question back.
+  // Title screen keys: K toggles the sound (as the legend says; M is the world map since v4), Esc takes the overwrite question back.
   _startKeys() {
     const inp = G.input, d = this._d;
-    if (inp.pressed('KeyM')) { inp.consume('KeyM'); this._toggleMute(true); }
+    if (inp.pressed('KeyK')) { inp.consume('KeyK'); this._toggleMute(true); }
     if (inp.pressed('Escape') && !d.startConfirm.classList.contains('ui-hidden')) { inp.consume('Escape'); this._startConfirm(false); }
   }
 
@@ -831,6 +981,7 @@ class UIManager {
     if (!this._startHidden) this.hideStartScreen();
 
     this._keys();
+    if (this._fade.phase !== 0) this._updFade(dt);
 
     this._slowT += dt;
     const slow = this._slowT >= 0.2;
@@ -846,20 +997,26 @@ class UIManager {
     } else if (this.modal !== null) {
       this._heavyT -= dt;
       if (slow) this._liveModal();
+      if (this.modal === 'worldmap') { this._wmT -= dt; if (this._wmT <= 0) this._wmDraw(); }
+      this._v4T += dt;
+      if (this._v4T >= UI_LIVE_V4) { this._v4T = 0; this._liveV4(); }
       if (this.modal !== null) this._renderModal();
     }
     if (slow && this._tipEl && !this._tipEl.isConnected) this._hideTip();
   }
 
-  // Keys owned by the UI (see the ownership table): Tab / KeyI, Escape, KeyM; E closes an open menu.
+  // Keys owned by the UI (see the ownership table): Tab / KeyI, Escape, KeyK (mute), KeyM (world map), KeyH (elementals)
+  // + Digit1..4 inside the summon menu; E closes an open menu.
   _keys() {
     const inp = G.input;
     if (inp.pressed('Escape')) {
       inp.consume('Escape');
       if (this.dead) { /* the death screen only reacts to its button */ }
-      else if (this.modal !== null) this.closeMenus();
-      else if (this.pauseOpen) {
-        if (!this._d.pauseKeys.classList.contains('ui-hidden')) this._pauseView('main');
+      else if (this.modal !== null) {
+        if (this.modal === 'worldmap' && this._wmSel) this._wmConfirmHide();   // first Esc takes the travel question back
+        else this.closeMenus();
+      } else if (this.pauseOpen) {
+        if (this._pauseWhich !== 'main') this._pauseView('main');
         else this.closePause();
       } else this.openPause();
     }
@@ -875,7 +1032,30 @@ class UIManager {
         this.openMenu('inventory');
       }
     }
-    if (inp.pressed('KeyM')) { inp.consume('KeyM'); this._toggleMute(false); }
+    if (inp.pressed('KeyK')) { inp.consume('KeyK'); this._toggleMute(false); }
+    // v4: M world map, H elementals — not in the pause menu / death screen; ignored while another panel is open
+    const free = !this.pauseOpen && !this.dead;
+    if (inp.pressed('KeyM')) {
+      inp.consume('KeyM');
+      if (free) {
+        if (this.modal === null) this.openWorldMap();
+        else if (this.modal === 'worldmap') this.closeMenus();
+      }
+    }
+    if (inp.pressed('KeyH')) {
+      inp.consume('KeyH');
+      if (free) {
+        if (this.modal === 'summon') this.closeMenus();
+        else if (this.modal === null) this.summonKey();
+      }
+    } else if (this.modal === 'summon') {
+      for (let i = 0; i < UI_SUMMON_KEYS.length; i++) {
+        if (!inp.pressed(UI_SUMMON_KEYS[i])) continue;
+        inp.consume(UI_SUMMON_KEYS[i]);
+        this._summonPick(i);
+        break;
+      }
+    }
   }
 
   _updHud(dt, slow) {
@@ -932,15 +1112,20 @@ class UIManager {
 
     // mount
     const m = p.mount || null;
-    if (m !== this._mount) {
+    if (m !== this._mount || (m && (m.elem || null) !== this._mountElem)) {
       this._mount = m;
+      this._mountElem = m ? (m.elem || null) : null;
       d.mount.classList.toggle('ui-hidden', !m);
       this._mountName = ''; this._mountLvl = -1; this._mountCd = -1; this._mountReady = null;
       if (m) {
-        d.mountIcon.innerHTML = UI_icon(m.species);
-        const ab = m.def ? UI_ABILITY_LABEL[m.def.ability] : null;
+        // v4: an elemental shows its form icon / colour and its ability name from ELEMENTALS (wolf: none → hidden)
+        const f = m.elem ? UI_form(m.species) : null;
+        d.mountIcon.innerHTML = UI_icon(f && f.icon ? f.icon : m.species);
+        const ab = f ? f.ability : (m.def ? UI_ABILITY_LABEL[m.def.ability] : null);
         d.mountAb.classList.toggle('ui-hidden', !ab);
         d.mountAbName.textContent = ab || '';
+        d.mount.classList.toggle('elem', !!f);
+        if (f && f.css) d.mount.style.setProperty('--ec', f.css); else d.mount.style.removeProperty('--ec');
       }
     }
     if (m) {
@@ -1198,11 +1383,32 @@ class UIManager {
     }
   }
 
+  // v4: mouse sensitivity slider of the pause menu (30 … 250 → 0.3× … 2.5×)
+  _syncSensUi(force) {
+    const d = this._d, inp = G.input;
+    if (!d || !inp) return;
+    const v = clamp(UI_num(inp.sensitivity, 1) || 1, UI_SENS_MIN, UI_SENS_MAX);
+    if (!force && v === this._sens) return;
+    this._sens = v;
+    const pc = Math.round(v * 100);
+    if (document.activeElement !== d.pauseSens) d.pauseSens.value = String(pc);
+    d.pauseSens.style.setProperty('--v', ((pc - 30) / 2.2).toFixed(1) + '%');
+    d.pauseSensN.textContent = UI_factor(v);
+  }
+
+  // v4: volume / mute / sensitivity are machine settings (G.save.storeSettings(), §21.2)
+  _storeSettings() {
+    const s = UI_saveFn('storeSettings');
+    if (!s) return;
+    try { s.storeSettings(); } catch (err) { /* storage unavailable: the settings simply stay for this session */ }
+  }
+
   _toggleMute(quiet) {
     const a = G.audio;
     if (!a || typeof a.toggleMute !== 'function') return;
     const m = a.toggleMute();
     this._syncAudioUi(true);
+    this._storeSettings();
     if (!m) this._sfx('ui', 0.7);
     if (!quiet && G.state.started) this.notify(m ? 'Ton aus' : 'Ton an', 'info');
   }
@@ -1340,7 +1546,8 @@ class UIManager {
     f.age = 0; f.life = 1.2;
     f.ox = (Math.random() - 0.5) * 34;
     f.active = true;
-    const big = text.length > 1 && text.charCodeAt(text.length - 1) === 33;      // "…!" = crit / knock-out
+    // "…!" = crit / knock-out; v4: the elemental crit „Kritisch! <n>“ (60-combat) is big too
+    const big = (text.length > 1 && text.charCodeAt(text.length - 1) === 33) || text.startsWith('Kritisch');
     f.el.textContent = text;
     f.el.style.color = color || '#fff';
     f.el.style.opacity = '0';
@@ -1512,9 +1719,66 @@ class UIManager {
     this._openModal('quests');
   }
 
+  // ── v4 modals (CONTRACT §21.4, §21.11) ──────────────────────────────────────────────────────────────────────────
+  // World map with fog of war and fast travel (drawn by G.minimap; redrawn every 0.25 s while open).
+  openWorldMap() {
+    if (!this._canOpen()) return;
+    this._clearCtx();
+    this._wmSel = null; this._wmShare = -2; this._wmTipKey = '';
+    this._wmSerial = (this._wmSerial | 0) + 1;           // a travel confirmed in an earlier map session never fires in this one
+    this._openModal('worldmap');
+    this._sfx('parchment', 0.8);
+    this._wmDraw();
+  }
+
+  // Seelen-Ritual at a rune altar: altar = { x, y, z, kind: 'village' | 'piece', piece }.
+  openRitual(altar) {
+    if (!this._canOpen()) return;
+    const a = altar && typeof altar === 'object' ? altar : null, p = G.player;
+    this._clearCtx();
+    this.altar = {
+      x: UI_num(a && a.x, p ? p.pos.x : 0), y: UI_num(a && a.y, p ? p.pos.y : 0), z: UI_num(a && a.z, p ? p.pos.z : 0),
+      kind: a && a.kind === 'piece' ? 'piece' : 'village', piece: a && a.piece ? a.piece : null
+    };
+    this._ritHtml = '';
+    this._openModal('ritual');
+    this._sfx('rune', 0.5);
+  }
+
+  // Choice of the bound elementals (H with two or more of them).
+  openSummonMenu() {
+    if (!this._canOpen()) return;
+    this._clearCtx();
+    this._sumSig = '';
+    this._openModal('summon');
+  }
+
+  // H (§21.6.4): none bound → hint · one summoned → send it back · exactly one bound → summon it · several → choice.
+  summonKey() {
+    if (!this._inited) return;
+    const cs = G.creatures;
+    const list = cs && typeof cs.boundElementals === 'function' ? cs.boundElementals() : null;
+    if (!list || !list.length) {
+      this.notify('Kein Elementar-Gefährte gebunden – vollziehe das Seelen-Ritual an einem Runen-Opferaltar.', 'warn');
+      return;
+    }
+    const cur = typeof cs.summonedElemental === 'function' ? cs.summonedElemental() : null;
+    if (cur) { this._elemRes(typeof cs.dismissElemental === 'function' ? cs.dismissElemental(cur) : null); return; }
+    if (list.length === 1) { this._elemRes(typeof cs.summonElemental === 'function' ? cs.summonElemental(list[0].id) : null); return; }
+    this.openSummonMenu();
+  }
+
+  // A refused summon / dismiss / ritual reports its reason.
+  _elemRes(res) {
+    if (!res) { this.notify('Die Runen schweigen – das ist gerade nicht möglich.', 'warn'); return false; }
+    if (res.ok === false) { this.notify(res.reason || 'Nicht möglich', 'warn'); return false; }
+    return true;
+  }
+
   // Drops the context of every modal kind (an open* call may replace another kind without closing it first).
   _clearCtx() {
     this.station = null; this.stationPiece = null; this.chest = null; this.creature = null; this.trader = null;
+    this.altar = null;
   }
 
   // Empties the village views: a hidden view must not keep stale buttons / prices, and every opening starts at the top.
@@ -1529,8 +1793,9 @@ class UIManager {
 
   closeMenus() {
     if (!this._inited || this.modal === null) return;
+    const kind = this.modal;
     this._closeModal();
-    this._sfx('ui', 0.45);
+    if (kind === 'worldmap') this._sfx('parchment', 0.7); else this._sfx('ui', 0.45);
     const st = G.state;
     if (st.started && !st.paused && !this.dead) G.input.requestLock();
   }
@@ -1549,12 +1814,13 @@ class UIManager {
       this._openFrame = this._frame;
       G.input.exitLock();
       d.modal.classList.remove('ui-hidden');
-      this._sfx('ui', 0.6);
+      if (kind !== 'worldmap') this._sfx('ui', 0.6);       // the map rustles (parchment) instead
     }
     this._foot.length = 0; this._footDirty = false;
     this._layoutModal();
     this._dSlots = this._dEquip = this._dCraft = this._dEng = this._dChar = this._dComp = this._dTame = this._dTabs = this._dWeight = true;
     this._dTrade = this._dTavern = this._dCaptain = this._dQuest = this._dWallet = true;
+    this._dRitual = this._dSummon = true; this._v4T = 0;
     this._heavyT = 0;
     this._renderModal();
   }
@@ -1570,6 +1836,13 @@ class UIManager {
     this._clearCtx();
     this._clearVillageViews();
     this._tameBars = null; this._tameRefs = null; this._compRefs.length = 0;
+    // v4 views
+    this._wmConfirmHide(true); this._wmTipHide();
+    this._ritRefs.length = 0; this._sumRefs.length = 0; this._spiritRefs.length = 0;
+    this._ritHtml = ''; this._sumSig = '';
+    if (d.views.ritual.firstChild) d.views.ritual.innerHTML = '';
+    if (d.views.summon.firstChild) d.views.summon.innerHTML = '';
+    d.modal.classList.remove('map', 'compact');
     d.modal.classList.add('ui-hidden');
     G.state.menuOpen = false;
   }
@@ -1588,6 +1861,8 @@ class UIManager {
     for (const k in d.views) d.views[k].classList.toggle('ui-hidden', k !== view);
     const menu = this.modal === 'menu';
     d.tabs.classList.toggle('ui-hidden', !menu);
+    d.modal.classList.toggle('map', view === 'worldmap');          // v4: the map panel takes ≈ 96 vw × 92 vh
+    d.modal.classList.toggle('compact', view === 'summon');        // v4: small summon choice
     if (menu) for (const k in d.tabEls) d.tabEls[k].classList.toggle('on', k === this.tab);
     const host = d.views[view].querySelector('.pinv-host');
     if (host && d.pinv.parentNode !== host) host.appendChild(d.pinv);
@@ -1605,9 +1880,9 @@ class UIManager {
     } else if (this.modal === 'chest') {
       icon = 'chest'; main = 'Vorratstruhe'; sub = 'Sicherer Stauraum';
     } else if (this.modal === 'tame' && this.creature) {
-      const c = this.creature;
-      icon = c.species; main = c.tamed && c.name ? c.name : c.def.name;
-      sub = c.tamed ? 'Gefährte · Stufe ' + (c.level | 0) : 'Zähmung · Stufe ' + (c.level | 0);
+      const c = this.creature, f = c.elem ? UI_form(c.species) : null;
+      icon = f && f.icon ? f.icon : c.species; main = c.tamed && c.name ? c.name : c.def.name;
+      sub = f ? 'Elementar-Gefährte · ' + f.name + ' · Stufe ' + (c.level | 0) : (c.tamed ? 'Gefährte · Stufe ' + (c.level | 0) : 'Zähmung · Stufe ' + (c.level | 0));
     } else if (this.modal === 'trader') {
       const n = this._npcInfo(this.trader);
       icon = n.icon; main = n.name; sub = n.title + ' · ' + this._villageName();
@@ -1619,6 +1894,12 @@ class UIManager {
       icon = n.icon; main = 'Fernfahrten'; sub = n.name + ' · ' + n.title;
     } else if (this.modal === 'quests') {
       icon = 'quest'; main = 'Queststein'; sub = 'Aufträge des Außenpostens';
+    } else if (this.modal === 'worldmap') {
+      icon = 'worldmap'; main = 'Weltkarte'; sub = this._wmSubText();
+    } else if (this.modal === 'ritual') {
+      icon = 'rune_altar'; main = 'Seelen-Ritual'; sub = 'Runen-Opferaltar';
+    } else if (this.modal === 'summon') {
+      icon = 'summon'; main = 'Elementar-Gefährten'; sub = 'Seelengebunden an deinen Runen-Talisman';
     }
     d.titleIco.innerHTML = UI_icon(icon);
     d.titleMain.textContent = main;
@@ -1658,7 +1939,11 @@ class UIManager {
       if (v === 'tame' && this._dTame) { this._dTame = false; this._renderTame(); }
       return;
     }
+    if (v === 'worldmap') return;                          // drawn by its own 0.25 s timer (_wmDraw)
     if (this._heavyT > 0) return;                          // innerHTML rebuilds: at most ~8 per second (village views: see UI_VILLAGE_GAP)
+    // v4 ritual / summon views: rebuilt after events and by the 0.5 s live timer (DOM only touched when something changed)
+    if (v === 'ritual') { if (this._dRitual) { this._dRitual = false; this._heavyT = UI_VILLAGE_GAP; this._renderRitual(); } return; }
+    if (v === 'summon') { if (this._dSummon) { this._dSummon = false; this._heavyT = UI_VILLAGE_GAP; this._renderSummon(); } return; }
     // v2 village views: rebuilt on the next update after an event (trades, wallet, bag, quest progress, buffs)
     if (v === 'trader') { if (this._dTrade) { this._dTrade = false; this._heavyT = UI_VILLAGE_GAP; this._renderTrader(); } return; }
     if (v === 'tavern') { if (this._dTavern) { this._dTavern = false; this._heavyT = UI_VILLAGE_GAP; this._renderTavern(); } return; }
@@ -1699,6 +1984,9 @@ class UIManager {
       this._liveCompanions();
     } else if (v === 'tavern') {
       this._liveTavern();
+    } else if (v === 'ritual') {
+      const a = this.altar, b = G.building, pc = a ? a.piece : null;
+      if (!a || (pc && (pc._dead || (b && Array.isArray(b.pieces) && b.pieces.indexOf(pc) < 0)))) { this.closeMenus(); return; }
     }
     if (this._releaseArm > 0) {
       this._releaseArm -= 0.2;
@@ -1992,6 +2280,28 @@ class UIManager {
     const d = this._d, cs = G.creatures, p = G.player;
     const list = cs ? cs.tamedList() : null;
     this._compRefs.length = 0;
+    this._spiritRefs.length = 0;
+    // v4: elementals resting in the spirit realm (not in the tamed list while they are not summoned)
+    const bound = cs && typeof cs.boundElementals === 'function' ? cs.boundElementals() : UI_NONE;
+    let spirits = '';
+    this._compRest = false;
+    for (let i = 0; i < bound.length; i++) {
+      const r = bound[i];
+      if (!r || r.summoned) continue;
+      const f = UI_form(r.species), rest = UI_num(r.rest), id = UI_esc(r.id);
+      if (rest > 0) this._compRest = true;
+      const fname = f ? f.name : (UI_FORM_FALLBACK[r.species] || 'Elementar');
+      spirits += '<div class="ccard spirit elem" data-sid="' + id + '" style="--ec:' + (f && f.css ? f.css : '#b48cff') + '"><span class="c-ico">' + UI_icon(f && f.icon ? f.icon : r.species) +
+        '</span><div class="c-main"><div class="c-name">' + UI_esc(r.name || fname) + '</div><div class="c-sub">' + UI_esc(fname) + ' · Stufe ' + (r.level | 0) + ' · Im Geisterreich</div>' +
+        UI_barHTML('bar-hp', UI_frac(r.hp, r.maxHp), Math.ceil(UI_num(r.hp)) + ' / ' + Math.round(UI_num(r.maxHp, 1))) + '</div><div class="c-side"><span class="c-state" data-rest>' +
+        (rest > 0 ? 'erholt sich ' + UI_clock(rest) : 'bereit') + '</span><button class="vk-btn sm" type="button" data-act="summon" data-cid="' + id + '"' + (rest > 0 ? ' disabled' : '') +
+        ' data-tip="text:Rufen|' + UI_esc(fname) + ' erscheint an deiner Seite. Es kann nur ein Elementar-Gefährte zugleich erscheinen.">Rufen</button></div></div>';
+    }
+    if ((!list || !list.length) && spirits) {
+      d.views.companions.innerHTML = '<div class="comp-list">' + spirits + '</div>';
+      this._collectSpiritRefs();
+      return;
+    }
     if (!list || !list.length) {
       d.views.companions.innerHTML = '<div class="empty"><div class="ico">' + UI_icon('beastmaster') + '</div><h3>Noch keine Gefährten</h3>' +
         'Betäube ein Tier mit der Betäubungskeule oder Betäubungspfeilen. Lege ihm Futter ins Inventar, solange es schläft – ' +
@@ -2003,8 +2313,10 @@ class UIManager {
       const c = list[i];
       if (!c || !c.def) continue;
       const dist = p ? Math.hypot(c.pos.x - p.pos.x, c.pos.z - p.pos.z) : 0;
-      let sub = c.def.name + ' · Stufe ' + (c.level | 0);
-      if (c.def.rideable) sub += c.saddled ? ' · gesattelt' : ' · ohne Sattel';
+      const f = c.elem ? UI_form(c.species) : null;
+      let sub = (f ? f.name : c.def.name) + ' · Stufe ' + (c.level | 0);
+      if (f) sub += ' · gerufen';                          // v4: elementals carry no saddle
+      else if (c.def.rideable) sub += c.saddled ? ' · gesattelt' : ' · ohne Sattel';
       if (c.rider) sub += ' · geritten';
       let modes = '<div class="modes">';
       for (let m = 0; m < UI_MODES.length; m++) {
@@ -2013,17 +2325,29 @@ class UIManager {
           (md === 'follow' ? 'Bleibt in deiner Nähe und verteidigt dich.' : md === 'stay' ? 'Wartet an Ort und Stelle.' : 'Greift Raubtiere und wehrhaftes Wild in der Umgebung von sich aus an.') + '">' + UI_icon(md) + '</button>';
       }
       modes += '</div>';
-      h += '<div class="ccard" data-cid="' + c.id + '"><span class="c-ico">' + UI_icon(c.species) + '</span><div class="c-main"><div class="c-name">' + UI_esc(c.name || c.def.name) +
+      h += '<div class="ccard' + (f ? ' elem" style="--ec:' + (f.css || '#b48cff') : '') + '" data-cid="' + c.id + '"><span class="c-ico">' + UI_icon(f && f.icon ? f.icon : c.species) +
+        '</span><div class="c-main"><div class="c-name">' + UI_esc(c.name || c.def.name) +
         '</div><div class="c-sub">' + UI_esc(sub) + '</div>' + '<div class="bar bar-hp"><i class="bar-fill" style="transform:scaleX(' + UI_frac(c.hp, c.maxHp).toFixed(3) + ')"></i><b class="bar-txt">' +
         Math.ceil(UI_num(c.hp)) + ' / ' + Math.round(UI_num(c.maxHp, 1)) + '</b></div></div><div class="c-side">' + modes +
         '<button class="vk-btn sm" type="button" data-act="open-tame" data-cid="' + c.id + '"' + (dist <= 14 ? '' : ' disabled') + '>' + (dist <= 14 ? 'Öffnen' : Math.round(dist) + ' m entfernt') + '</button></div></div>';
     }
-    h += '</div>';
+    h += spirits + '</div>';
     d.views.companions.innerHTML = h;
-    const cards = d.views.companions.querySelectorAll('.ccard');
+    const cards = d.views.companions.querySelectorAll('.ccard[data-cid]');
     for (let i = 0; i < cards.length; i++) {
       const c = this._creatureById(cards[i].dataset.cid);
       if (c) this._compRefs.push({ c, fill: cards[i].querySelector('.bar-fill'), txt: cards[i].querySelector('.bar-txt'), btn: cards[i].querySelector('[data-act="open-tame"]'), hp: -1, near: null, dist: -1 });
+    }
+    this._collectSpiritRefs();
+  }
+
+  // v4: live parts of the spirit cards (hp regenerates, rest counts down) — updated in place by _liveV4.
+  _collectSpiritRefs() {
+    const els = this._d.views.companions.querySelectorAll('.ccard.spirit');
+    this._spiritRefs.length = 0;
+    for (let i = 0; i < els.length; i++) {
+      this._spiritRefs.push({ id: els[i].dataset.sid, fill: els[i].querySelector('.bar-fill'), txt: els[i].querySelector('.bar-txt'),
+        state: els[i].querySelector('[data-rest]'), btn: els[i].querySelector('button'), hp: -1, s: -2 });
     }
   }
 
@@ -2075,7 +2399,8 @@ class UIManager {
     if (!c || !c.def) return;
     const def = c.def, wild = !c.tamed;
     const arm = this._releaseArm > 0;
-    const sig = c.id + '|' + c.tamed + '|' + c.saddled + '|' + c.mode + '|' + c.name + '|' + c.level + '|' + arm + '|' + c.inv.size;
+    const form = c.elem ? UI_form(c.species) : null;           // v4: elemental companion (no saddle, no release)
+    const sig = c.id + '|' + c.tamed + '|' + c.saddled + '|' + c.mode + '|' + c.name + '|' + c.level + '|' + arm + '|' + c.inv.size + '|' + (c.elem || '');
     // never rebuild the header while the player is typing a new name
     const ae = document.activeElement;
     if (sig === this._tameSig) return;
@@ -2084,11 +2409,12 @@ class UIManager {
     this._dHead = true;
 
     const food = TAME_FOOD[def.diet] || {};
-    let h = '<div class="t-head"><span class="t-ico">' + UI_icon(c.species) + '</span><div class="t-id">' +
+    let h = '<div class="t-head"><span class="t-ico"' + (form && form.css ? ' style="--ec:' + form.css + '"' : '') + '>' + UI_icon(form && form.icon ? form.icon : c.species) + '</span><div class="t-id">' +
       (wild ? '<div class="t-name">' + UI_esc(def.name) + '</div>'
         : '<input class="t-input" type="text" maxlength="22" spellcheck="false" autocomplete="off" value="' + UI_esc(c.name || def.name) + '" aria-label="Name" data-tip="text:Name ändern|Tippe einen neuen Namen und bestätige mit Enter.">') +
-      '<div class="t-sub">' + UI_esc(def.name) + ' · Stufe ' + (c.level | 0) + ' · ' + (UI_DIET_LABEL[def.diet] || '') + '</div></div>' +
-      '<span class="t-state' + (wild ? '' : ' tamed') + '">' + (wild ? 'Bewusstlos' : 'Gezähmt') + '</span></div><div class="t-bars">';
+      '<div class="t-sub">' + UI_esc(form ? form.name : def.name) + ' · Stufe ' + (c.level | 0) + ' · ' + (UI_DIET_LABEL[def.diet] || '') + '</div></div>' +
+      (form ? '<span class="t-state elem" style="--ec:' + (form.css || '#b48cff') + '">Seelengebunden</span></div><div class="t-bars">'
+        : '<span class="t-state' + (wild ? '' : ' tamed') + '">' + (wild ? 'Bewusstlos' : 'Gezähmt') + '</span></div><div class="t-bars">');
     const bar = (key, cls, label) => '<label>' + label + '</label><div class="bar ' + cls + '" data-b="' + key + '"><i class="bar-lag"></i><i class="bar-fill"></i><b class="bar-txt"></b></div>';
     h += bar('hp', 'bar-hp', 'Leben');
     if (!wild) h += bar('st', 'bar-st', 'Ausdauer');
@@ -2114,7 +2440,8 @@ class UIManager {
       ctl += '<span class="t-sub">Lege Futter in sein Inventar. Sinkt die Betäubung auf null, wacht es auf – und der Fortschritt ist verloren.</span>' +
         '<span class="grow"></span><button class="vk-btn sm primary" type="button" data-act="feed">Futter einlegen</button>';
     } else {
-      if (def.rideable && def.saddle) {
+      // an elemental needs no saddle (the ritual returns it); one still wearing a saddle (older saves) can take it off here
+      if ((!form || c.saddled) && def.rideable && def.saddle) {
         ctl += '<div class="t-saddle"><div class="slot' + (c.saddled ? ' filled' : '') + '" data-inv="s" data-idx="0" data-tip="' + (c.saddled ? 'item:' + def.saddle : 'text:Sattelplatz|Benötigt: ' + UI_esc(itemName(def.saddle)) + '. Mit Sattel kannst du aufsitzen.') +
           '"><span class="slot-icon">' + UI_icon(def.saddle) + '</span></div><button class="vk-btn sm" type="button" data-act="saddle">' + (c.saddled ? 'Sattel abnehmen' : 'Sattel anlegen') + '</button></div>';
       }
@@ -2123,7 +2450,9 @@ class UIManager {
         const md = UI_MODES[m];
         ctl += '<button class="mode' + (c.mode === md ? ' on' : '') + '" type="button" data-act="mode" data-mode="' + md + '"><span class="ico">' + UI_icon(md) + '</span>' + UI_MODE_LABEL[md] + '</button>';
       }
-      ctl += '</div><span class="grow"></span><button class="vk-btn sm danger" type="button" data-act="release">' + (arm ? 'Wirklich freilassen?' : 'Freilassen') + '</button>';
+      ctl += '</div><span class="grow"></span>' + (form
+        ? '<button class="vk-btn sm" type="button" data-act="dismiss" data-tip="text:Ins Geisterreich schicken|' + UI_esc(form.name) + ' ruht dort und kehrt mit [H] zurück. Seelengebundene Tiere lassen sich nicht freilassen.">Ins Geisterreich schicken</button>'
+        : '<button class="vk-btn sm danger" type="button" data-act="release">' + (arm ? 'Wirklich freilassen?' : 'Freilassen') + '</button>');
     }
     ctl += '</div>';
     d.tameCtl.innerHTML = ctl;
@@ -2159,7 +2488,7 @@ class UIManager {
     const c = this.creature, cs = G.creatures;
     if (!c || !cs) return;
     if (act === 'saddle') {
-      if (c.saddled) cs.unequipSaddle(c); else cs.equipSaddle(c);
+      if (c.saddled) cs.unequipSaddle(c); else if (!c.elem) cs.equipSaddle(c);
       this._dTame = true; this._dSlots = true;
     } else if (act === 'release') {
       if (this._releaseArm > 0) {
@@ -2497,6 +2826,397 @@ class UIManager {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v4: world map + fast travel (§21.4), rune altar ritual and elemental summoning (§21.11)
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _wmSubText() {
+    const mm = G.minimap;
+    if (!mm || typeof mm.exploredShare !== 'function') return 'Insel von Valkrym';
+    let sh = 0;
+    try { sh = UI_num(mm.exploredShare()); } catch (err) { sh = 0; }
+    return 'Insel von Valkrym · ' + Math.round(clamp(sh, 0, 1) * 100) + ' % erkundet';
+  }
+
+  // Draws the map (G.minimap sizes the backing store itself), the explored share, and keeps an open travel question honest.
+  _wmDraw() {
+    const d = this._d, mm = G.minimap;
+    this._wmT = UI_WM_DRAW;
+    if (this.modal !== 'worldmap') return;
+    if (mm && typeof mm.drawWorldMap === 'function') {
+      try { mm.drawWorldMap(d.wmCanvas); }
+      catch (err) { if (!this._wmErr) { this._wmErr = true; console.error('[UI] world map drawing failed:', err); } }
+    }
+    let share = -1;
+    if (mm && typeof mm.exploredShare === 'function') {
+      try { share = Math.round(clamp(UI_num(mm.exploredShare()), 0, 1) * 100); } catch (err) { share = -1; }
+    }
+    if (share !== this._wmShare) {
+      this._wmShare = share;
+      d.titleSub.textContent = share >= 0 ? 'Insel von Valkrym · ' + share + ' % erkundet' : 'Insel von Valkrym';
+      d.wmShare.textContent = share >= 0 ? share + ' %' : '—';
+      d.wmShareBar.style.transform = 'scaleX(' + (share >= 0 ? share / 100 : 0).toFixed(3) + ')';
+    }
+    if (this._wmSel && this._fade.phase === 0) this._wmConfirmState();
+  }
+
+  _wmHit(e) {
+    const mm = G.minimap, cv = this._d.wmCanvas;
+    if (!mm || typeof mm.worldMapHit !== 'function') return null;
+    const r = cv.getBoundingClientRect();
+    let poi = null;
+    try { poi = mm.worldMapHit(cv, e.clientX - r.left, e.clientY - r.top); } catch (err) { poi = null; }
+    return poi && typeof poi === 'object' ? poi : null;
+  }
+
+  _wmMove(e) {
+    if (this.modal !== 'worldmap') return;
+    const d = this._d, poi = this._wmHit(e);
+    const travel = !!(poi && poi.travel);
+    d.wmCanvas.classList.toggle('go', travel);
+    if (!poi) { this._wmTipHide(); return; }
+    const key = String(poi.kind) + ':' + String(poi.id);
+    if (key !== this._wmTipKey) {
+      this._wmTipKey = key;
+      const p = G.player, tx = travel ? UI_num(poi.travel.x, poi.x) : UI_num(poi.x), tz = travel ? UI_num(poi.travel.z, poi.z) : UI_num(poi.z);
+      const dist = p && poi.kind !== 'player' ? Math.round(Math.hypot(tx - p.pos.x, tz - p.pos.z)) : -1;
+      d.wmTip.innerHTML = '<b>' + UI_esc(poi.label || '') + '</b>' + (dist >= 0 ? '<span>' + dist + ' m entfernt</span>' : '') +
+        (travel ? '<em><kbd>Klick</kbd> Schnellreise</em>' : '');
+      d.wmTip.classList.remove('ui-hidden');
+    }
+    // place beside the cursor, inside the map frame
+    const r = d.wmFrame.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const tw = d.wmTip.offsetWidth, th = d.wmTip.offsetHeight;
+    let tx = x + 16, ty = y + 14;
+    if (tx + tw > r.width - 6) tx = x - tw - 12;
+    if (ty + th > r.height - 6) ty = y - th - 10;
+    d.wmTip.style.transform = 'translate3d(' + Math.round(Math.max(4, tx)) + 'px,' + Math.round(Math.max(4, ty)) + 'px,0)';
+  }
+
+  _wmTipHide() {
+    const d = this._d;
+    if (!d || !this._wmTipKey) return;
+    this._wmTipKey = '';
+    d.wmTip.classList.add('ui-hidden');
+    d.wmCanvas.classList.remove('go');
+  }
+
+  _wmClick(e) {
+    if (this.modal !== 'worldmap' || this._fade.phase !== 0) return;
+    const poi = this._wmHit(e);
+    if (!poi || !poi.travel) { if (this._wmSel) this._wmConfirmHide(); return; }
+    const t = poi.travel;
+    this._wmSel = { kind: String(poi.kind), id: String(poi.id), label: String(poi.label || ''),
+      x: UI_num(t.x, poi.x), z: UI_num(t.z, poi.z), yaw: typeof t.yaw === 'number' && t.yaw === t.yaw ? t.yaw : undefined };
+    const s = this._wmSel, p = G.player, d = this._d;
+    const dist = p ? Math.round(Math.hypot(s.x - p.pos.x, s.z - p.pos.z)) : 0;
+    // the distance never breaks apart („(464“ / „m)“): own nowrap span, textContent stays „… (464 m)“
+    d.wmConfirmText.innerHTML = UI_esc(s.kind === 'bed' ? 'Schnellreise zum Bett?'
+      : s.kind === 'home' ? 'Schnellreise zum Bett (Zuhause)?'
+        : 'Schnellreise nach ' + (s.label || 'dorthin') + '?') + ' <span class="nowrap">(' + dist + ' m)</span>';
+    d.wmConfirmIco.innerHTML = UI_icon(s.kind === 'bed' || s.kind === 'home' ? 'bed' : 'travel');
+    this._wmConfirmState();
+    this._wmTipHide();
+    // the question must not cover its target: southern half → show it at the top edge of the map
+    d.wmConfirm.classList.toggle('top', UI_num(poi.cy) > d.wmFrame.clientHeight * 0.5);
+    d.wmConfirm.classList.remove('ui-hidden');
+    this._sfx('ui', 0.5);
+  }
+
+  // Go button + reason line from G.player.canFastTravel() (re-checked at every redraw while the question is open).
+  _wmConfirmState() {
+    const d = this._d, p = G.player;
+    const chk = p && typeof p.canFastTravel === 'function' ? p.canFastTravel() : null;
+    const ok = !!(chk && chk.ok);
+    const reason = ok ? '' : String((chk && chk.reason) || 'Schnellreise ist gerade nicht möglich.');
+    if (d.wmGo.disabled !== !ok) d.wmGo.disabled = !ok;
+    if (d.wmConfirmReason.textContent !== reason) d.wmConfirmReason.textContent = reason;
+    d.wmConfirmReason.classList.toggle('ui-hidden', ok);
+  }
+
+  _wmConfirmHide(quiet) {
+    if (!this._d) return;
+    this._wmSel = null;
+    this._d.wmConfirm.classList.add('ui-hidden');
+    if (!quiet) this._d.wmGo.disabled = false;
+  }
+
+  // "Reisen": re-check, then fade to black (advanced in update, so G.loop.step drives it), travel at full black, fade back.
+  _wmGo() {
+    const s = this._wmSel, p = G.player, f = this._fade, d = this._d;
+    if (!s || !p || f.phase !== 0 || this.modal !== 'worldmap') return;
+    const chk = typeof p.canFastTravel === 'function' ? p.canFastTravel() : null;
+    if (!chk || !chk.ok) {
+      this.notify((chk && chk.reason) || 'Schnellreise ist gerade nicht möglich.', 'warn');
+      this._wmConfirmState();
+      this._sfx('error', 0.6);
+      return;
+    }
+    f.phase = 1; f.t = 0; f.x = s.x; f.z = s.z; f.yaw = s.yaw; f.serial = this._wmSerial | 0;
+    this._wmConfirmHide(true);
+    d.fade.style.opacity = '0';
+    d.fade.classList.remove('ui-hidden');
+  }
+
+  _updFade(dt) {
+    const f = this._fade, d = this._d;
+    f.t += dt;
+    if (f.phase === 1) {
+      // the map session that confirmed the travel is gone (Esc / M / death / pause, also M,M = closed and reopened):
+      // cancel the travel and fade back at once from the current darkness (no pointless black-out)
+      const live = this.modal === 'worldmap' && (this._wmSerial | 0) === (f.serial | 0) && !this.pauseOpen && !this.dead;
+      if (!live) {
+        const k0 = f.t - dt >= UI_FADE_T ? 1 : Math.max(0, (f.t - dt) / UI_FADE_T);
+        f.phase = 2; f.t = (1 - k0) * UI_FADE_T;
+        d.fade.style.opacity = k0.toFixed(3);
+        return;
+      }
+      const k = f.t >= UI_FADE_T ? 1 : f.t / UI_FADE_T;
+      d.fade.style.opacity = k.toFixed(3);
+      if (k < 1) return;
+      // full black: travel (the map session is still the one that confirmed it, see above)
+      if (live) {
+        const p = G.player;
+        let ok = false;
+        try { ok = !!(p && typeof p.fastTravel === 'function' && (f.yaw === undefined ? p.fastTravel(f.x, f.z) : p.fastTravel(f.x, f.z, f.yaw))); }
+        catch (err) { console.error('[UI] fast travel failed:', err); ok = false; }
+        if (ok) this.closeMenus();
+        else if (p && typeof p.canFastTravel === 'function') {
+          const chk = p.canFastTravel();
+          if (chk && !chk.ok) this.notify(chk.reason, 'warn');    // (no free spot: the player module reports that itself)
+        }
+      }
+      f.phase = 2; f.t = 0;
+    } else if (f.phase === 2) {
+      const k = f.t >= UI_FADE_T ? 0 : 1 - f.t / UI_FADE_T;
+      d.fade.style.opacity = k.toFixed(3);
+      if (k > 0) return;
+      f.phase = 0; f.t = 0;
+      d.fade.classList.add('ui-hidden');
+    }
+  }
+
+  // 0.5 s: live parts of the ritual / summon views and the spirit cards of the companions tab.
+  _liveV4() {
+    const v = this._view;
+    if (v === 'ritual') this._dRitual = true;
+    else if (v === 'summon') this._dSummon = true;
+    else if (v === 'companions' && this._spiritRefs.length) this._liveSpirits();
+  }
+
+  _boundById(id) {
+    const cs = G.creatures, list = cs && typeof cs.boundElementals === 'function' ? cs.boundElementals() : UI_NONE;
+    for (let i = 0; i < list.length; i++) if (list[i] && String(list[i].id) === String(id)) return list[i];
+    return null;
+  }
+
+  _liveSpirits() {
+    const cs = G.creatures, list = cs && typeof cs.boundElementals === 'function' ? cs.boundElementals() : UI_NONE, refs = this._spiritRefs;
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i];
+      let rec = null;
+      for (let k = 0; k < list.length; k++) if (list[k] && String(list[k].id) === r.id) { rec = list[k]; break; }
+      if (!rec || rec.summoned) { this._dComp = true; return; }       // summoned / gone → the card list changes
+      const hp = Math.ceil(UI_num(rec.hp));
+      if (hp !== r.hp && r.fill) {
+        r.hp = hp;
+        r.fill.style.transform = 'scaleX(' + UI_frac(rec.hp, rec.maxHp).toFixed(3) + ')';
+        if (r.txt) r.txt.textContent = hp + ' / ' + Math.round(UI_num(rec.maxHp, 1));
+      }
+      const rest = UI_num(rec.rest), sec = rest > 0 ? Math.ceil(rest) : 0;
+      if (sec !== r.s) {
+        r.s = sec;
+        if (r.state) r.state.textContent = sec > 0 ? 'erholt sich ' + UI_clock(sec) : 'bereit';
+        if (r.btn) r.btn.disabled = sec > 0;
+      }
+    }
+  }
+
+  // summon / dismiss from the summon menu, the companions tab or the companion view
+  _elemAct(act, cid) {
+    const cs = G.creatures;
+    const from = this.modal;
+    if (!cs) return;
+    let res = null;
+    if (act === 'summon') {
+      const rec = cid !== undefined ? this._boundById(cid) : null;
+      if (!rec) return;
+      res = typeof cs.summonElemental === 'function' ? cs.summonElemental(rec.id) : null;
+    } else {
+      let c = from === 'tame' && cid === undefined ? this.creature : null;
+      if (!c) {
+        const cur = typeof cs.summonedElemental === 'function' ? cs.summonedElemental() : null;
+        if (cur && (cid === undefined || String(cur.id) === String(cid))) c = cur;
+        else if (cid !== undefined) c = this._creatureById(cid);
+      }
+      if (!c) return;
+      res = typeof cs.dismissElemental === 'function' ? cs.dismissElemental(c) : null;
+    }
+    const ok = !!(res && res.ok);
+    if (from === 'summon' || (from === 'tame' && act === 'dismiss' && ok)) this.closeMenus();      // choosing closes the menu
+    else { this._dComp = true; this._dTame = true; }
+    this._elemRes(res);
+  }
+
+  // Digit1..4 in the summon menu: the button of card n (Rufen / Zurückschicken)
+  _summonPick(i) {
+    const cs = G.creatures, list = cs && typeof cs.boundElementals === 'function' ? cs.boundElementals() : UI_NONE;
+    const r = list[i];
+    if (!r) { this._sfx('error', 0.5); return; }
+    this._elemAct(r.summoned ? 'dismiss' : 'summon', String(r.id));
+  }
+
+  _renderSummon() {
+    const view = this._d.views.summon, cs = G.creatures;
+    const list = cs && typeof cs.boundElementals === 'function' ? cs.boundElementals() : UI_NONE;
+    // signature without the live numbers (hp, rest seconds): those are written in place, so buttons survive a refresh
+    let sig = '';
+    for (let i = 0; i < list.length; i++) { const r = list[i]; if (r) sig += r.id + '|' + r.summoned + '|' + (UI_num(r.rest) > 0) + '|' + r.name + '|' + r.level + ';'; }
+    if (sig !== this._sumSig || !view.firstChild) {
+      this._sumSig = sig;
+      let h = '<div class="sm-intro">Die Runen deines Talismans glühen. Wen rufst du aus dem Geisterreich?</div><div class="sm-cards">';
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        if (!r) continue;
+        const f = UI_form(r.species), id = UI_esc(r.id), rest = UI_num(r.rest), fname = f ? f.name : (UI_FORM_FALLBACK[r.species] || 'Elementar');
+        h += '<div class="summon-card' + (r.summoned ? ' on' : (rest > 0 ? ' rest' : '')) + '" data-cid="' + id + '" style="--ec:' + (f && f.css ? f.css : '#b48cff') + '">' +
+          '<span class="sc-num">' + (i < 4 ? '<kbd>' + (i + 1) + '</kbd>' : '') + '</span><span class="sc-ico">' + UI_icon(f && f.icon ? f.icon : r.species) + '</span>' +
+          '<div class="sc-main"><div class="sc-name">' + UI_esc(r.name || fname) + '</div><div class="sc-sub">' + UI_esc(fname) + ' · Stufe ' + (r.level | 0) +
+          (f && f.ability ? ' · ' + UI_esc(f.ability) : '') + '</div>' + UI_barHTML('bar-hp', UI_frac(r.hp, r.maxHp), Math.ceil(UI_num(r.hp)) + ' / ' + Math.round(UI_num(r.maxHp, 1))) +
+          '</div><div class="sc-side"><span class="sc-state">' + (r.summoned ? 'gerufen' : (rest > 0 ? 'erholt sich ' + UI_clock(rest) : 'bereit')) + '</span>' +
+          (r.summoned ? '<button class="vk-btn sm" type="button" data-act="dismiss" data-cid="' + id + '">Zurückschicken</button>'
+            : '<button class="vk-btn sm primary" type="button" data-act="summon" data-cid="' + id + '"' + (rest > 0 ? ' disabled' : '') + '>Rufen</button>') + '</div></div>';
+      }
+      if (!list.length) h += '<div class="empty"><div class="ico">' + UI_icon('summon') + '</div><h3>Kein Gefährte gebunden</h3>Vollziehe das Seelen-Ritual an einem Runen-Opferaltar.</div>';
+      view.innerHTML = h + '</div>';
+      const els = view.querySelectorAll('.summon-card');
+      this._sumRefs.length = 0;
+      for (let i = 0; i < els.length; i++) {
+        this._sumRefs.push({ id: els[i].dataset.cid, fill: els[i].querySelector('.bar-fill'), txt: els[i].querySelector('.bar-txt'), state: els[i].querySelector('.sc-state') });
+      }
+    }
+    // live numbers in place
+    const refs = this._sumRefs;
+    for (let i = 0; i < refs.length; i++) {
+      const ref = refs[i];
+      let r = null;
+      for (let k = 0; k < list.length; k++) if (list[k] && String(list[k].id) === ref.id) { r = list[k]; break; }
+      if (!r) continue;
+      const rest = UI_num(r.rest), st = r.summoned ? 'gerufen' : (rest > 0 ? 'erholt sich ' + UI_clock(rest) : 'bereit');
+      if (ref.state && ref.state.textContent !== st) ref.state.textContent = st;
+      const t = Math.ceil(UI_num(r.hp)) + ' / ' + Math.round(UI_num(r.maxHp, 1));
+      if (ref.txt && ref.txt.textContent !== t) { ref.txt.textContent = t; ref.fill.style.transform = 'scaleX(' + UI_frac(r.hp, r.maxHp).toFixed(3) + ')'; }
+    }
+  }
+
+  // One tribute line: item (have / need) — class ok / miss.
+  _tributeRows(cost) {
+    let h = '';
+    if (!cost) return h;
+    const items = cost.items || null;
+    if (items) {
+      for (const id in items) {
+        const need = Math.max(0, Math.round(UI_num(items[id]))), have = G.inv.count(id);
+        if (!(need > 0)) continue;
+        h += '<div class="cost-row ' + (have >= need ? 'ok' : 'miss') + '" data-item="' + UI_esc(id) + '" data-tip="item:' + UI_esc(id) + '"><span class="ico">' + UI_icon(id) +
+          '</span><span class="cr-name">' + UI_esc(itemName(id)) + '</span><b>' + have + '</b><em>/ ' + need + '</em></div>';
+      }
+    }
+    const sv = Math.max(0, Math.round(UI_num(cost.silver)));
+    if (sv > 0) {
+      const have = UI_silver();
+      h += '<div class="cost-row silver ' + (have >= sv ? 'ok' : 'miss') + '" data-item="silver"><span class="ico">' + UI_icon(sv >= 100 ? 'gold_coin' : 'hacksilver') +
+        '</span><span class="cr-name">Opfersilber</span><b>' + UI_esc(UI_moneyText(have)) + '</b><em>/ ' + UI_esc(UI_moneyText(sv)) + '</em></div>';
+    }
+    return h;
+  }
+
+  _renderRitual() {
+    const view = this._d.views.ritual, cs = G.creatures, a = this.altar;
+    let cands = UI_NONE;
+    if (a && cs && typeof cs.ritualCandidates === 'function') {
+      try { const l = cs.ritualCandidates(a.x, a.z); if (Array.isArray(l)) cands = l; } catch (err) { cands = UI_NONE; }
+    }
+    let h = '<div class="rt-left"><div class="rt-altar"><span class="ico">' + UI_icon('rune_altar') + '</span></div>' +
+      '<div class="rt-lore">„Bring den Göttern Eisen, Fell und Silber dar – und die Seele deines Gefährten verschmilzt mit den Urgewalten. Für immer ist er an deinen Runen-Talisman gebunden.“</div>' +
+      '<ol class="rt-steps"><li>Führe ein gezähmtes Tier an den Altar.</li><li>Lege den Tribut bereit.</li><li>Vollziehe das Ritual.</li><li>Rufe es fortan mit <kbd>H</kbd> herbei.</li></ol>' +
+      UI_walletHTML(UI_silver()) + '</div><div class="rt-right"><div class="trade-head"><h3>Tiere am Altar</h3><span class="line"></span><span class="hint">höchstens 12 m entfernt</span></div>';
+    const refs = [];
+    let cards = '';
+    for (let i = 0; i < cands.length; i++) {
+      const e = cands[i], c = e ? e.creature : null;
+      if (!c) continue;
+      const f = e.form || UI_form(c.species);
+      const cost = (f && f.tribute) || (typeof cs.ritualCost === 'function' ? cs.ritualCost(c.species) : null);
+      const ok = !!e.ok, id = UI_esc(c.id);
+      refs.push(c);
+      const fname = f ? f.name : (UI_FORM_FALLBACK[c.species] || 'Elementar');
+      cards += '<div class="ritual-animal' + (ok ? ' ok' : '') + (c.elem ? ' bound' : '') + '" data-cid="' + id + '" style="--ec:' + (f && f.css ? f.css : '#b48cff') + '"><div class="ra-top">' +
+        '<span class="ra-ico">' + UI_icon(c.species) + '</span><span class="ra-arrow"></span><span class="ra-ico form">' + UI_icon(f && f.icon ? f.icon : 'summon') + '</span>' +
+        '<div class="ra-id"><div class="ra-name">' + UI_esc(c.name || (c.def ? c.def.name : '')) + '</div><div class="ra-sub">' + UI_esc(c.def ? c.def.name : '') + ' · Stufe ' + (c.level | 0) +
+        ' <span class="nowrap">→ <b>' + UI_esc(fname) + '</b></span></div></div></div>' +
+        (f && f.desc ? '<div class="ra-desc">' + UI_esc(f.desc) + '</div>' : '') +
+        (f && f.ability ? '<div class="ra-chips"><span class="chip">Fähigkeit <b>' + UI_esc(f.ability) + '</b></span></div>' : '') +
+        // an already bound animal needs no tribute: red have/need rows would read as „something is missing“
+        (c.elem ? '<div class="ra-bound">Bereits an deinen Runen-Talisman gebunden.</div>'
+          : '<div class="ra-cost"><div class="ra-lbl">Tribut</div>' + this._tributeRows(cost) + '</div>') +
+        (ok ? '' : '<div class="ra-reason">' + UI_esc(e.reason || 'Nicht möglich') + '</div>') +
+        '<button class="vk-btn sm' + (ok ? ' primary' : '') + '" type="button" data-act="ritual" data-cid="' + id + '"' + (ok ? '' : ' disabled') + '>Seelen-Ritual vollziehen</button></div>';
+    }
+    if (cards) h += '<div class="rt-list">' + cards + '</div>';
+    else {
+      h += '<div class="rt-empty"><p>Führe ein gezähmtes Pferd, einen Wolf, Bären oder ein Mammut an den Altar (höchstens 12 m).</p><div class="rt-forms">';
+      for (let i = 0; i < UI_ELEM_SPECIES.length; i++) {
+        const sp = UI_ELEM_SPECIES[i], f = UI_form(sp), def = CREATURE_DEFS[sp];
+        if (!f) continue;
+        h += '<div class="rt-form" style="--ec:' + (f.css || '#b48cff') + '"><span class="ico">' + UI_icon(f.icon || sp) + '</span><div><div class="rf-name">' + UI_esc(f.name) +
+          '</div><div class="rf-from">aus ' + UI_esc(def ? def.name : sp) + '</div><div class="rf-desc">' + UI_esc(f.desc || '') + '</div></div></div>';
+      }
+      h += '</div></div>';
+    }
+    h += '</div>';
+    if (h === this._ritHtml) return;                      // unchanged: keep the DOM (a click must not land on a replaced button)
+    const list = view.querySelector('.rt-list'), top = list ? list.scrollTop : 0;
+    this._ritHtml = h;
+    view.innerHTML = h;
+    this._ritRefs = refs;
+    const nl = view.querySelector('.rt-list');
+    if (nl && top) nl.scrollTop = top;
+  }
+
+  _ritual(cid) {
+    const cs = G.creatures, a = this.altar;
+    if (!cs || typeof cs.performRitual !== 'function' || !a) { this._deny('Die Runen schweigen.'); return; }
+    let c = null;
+    for (let i = 0; i < this._ritRefs.length; i++) if (String(this._ritRefs[i].id) === String(cid)) { c = this._ritRefs[i]; break; }
+    if (!c) return;
+    let res = null;
+    try { res = cs.performRitual(c, a.x, a.z); } catch (err) { console.error('[UI] ritual failed:', err); res = null; }
+    if (res && res.ok) { this.closeMenus(); return; }     // the ritual fx plays at the altar → free view
+    this._dRitual = true; this._ritHtml = '';              // (the creature system already played the error sound)
+    this._elemRes(res);
+  }
+
+  // Chest „Ähnliches einlagern“: every player stack (slots 0..31) whose item already lies in the chest goes in.
+  _putSimilar() {
+    const chest = this.modal === 'chest' && this.chest ? this.chest.inv : null, inv = G.inv;
+    if (!chest) return;
+    const ids = {};
+    for (let i = 0; i < chest.size; i++) { const s = chest.slots[i]; if (s) ids[s.id] = true; }
+    let moved = 0, left = false;
+    const hb = inv.hotbarSize > 0 ? inv.hotbarSize : 8;
+    for (let i = 0; i < inv.size; i++) {
+      const s = inv.slots[i];
+      if (!s || !ids[s.id]) continue;
+      // the loadout stays: tools and weapons on the hotbar (the axe in hand …) are never stored away
+      if (i < hb) { const it = ITEMS[s.id]; if (it && (it.type === 'tool' || it.type === 'weapon')) continue; }
+      moved += inv.transferTo(chest, i);
+      if (inv.slots[i] && ids[inv.slots[i].id]) left = true;
+    }
+    if (moved > 0) { this._sfx('pickup', 0.7); this._footNote(moved + (moved === 1 ? ' Gegenstand' : ' Gegenstände') + ' eingelagert', 'item'); }
+    if (left) { this._footNote('Kein Platz mehr', 'warn'); if (!moved) this._sfx('error', 0.6); }
+    else if (!moved) { this._footNote('Nichts Passendes im Gepäck', 'info'); this._sfx('error', 0.5); }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
   // modal events
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   _onModalClick(e) {
@@ -2582,6 +3302,12 @@ class UIManager {
       case 'tavern-rumor': this._tavernAct('rumor'); break;
       case 'voyage': this._voyage(el.dataset.voyage); break;
       case 'quest-claim': this._claimQuests(); break;
+      // v4
+      case 'put-similar': this._putSimilar(); break;
+      case 'travel-go': this._wmGo(); break;
+      case 'travel-cancel': this._wmConfirmHide(); this._sfx('ui', 0.4); break;
+      case 'ritual': this._ritual(el.dataset.cid); break;
+      case 'summon': case 'dismiss': this._elemAct(name, el.dataset.cid); break;
       default: break;
     }
   }
@@ -3029,6 +3755,7 @@ class UIManager {
     try { has = !!(G.save && G.save.hasSave()); } catch (err) { has = false; }
     d.pauseLoad.disabled = !has;
     this._syncAudioUi(true);
+    this._syncSensUi(true);
     d.pause.classList.remove('ui-hidden');
     this._sfx('ui', 0.5);
   }
@@ -3046,14 +3773,218 @@ class UIManager {
     }
   }
 
+  // which: 'main' | 'keys' | 'slots' (v4: save slots & files)
   _pauseView(which) {
-    const d = this._d, keys = which === 'keys';
-    d.pauseMain.classList.toggle('ui-hidden', keys);
+    const d = this._d, keys = which === 'keys', slots = which === 'slots';
+    this._pauseWhich = keys || slots ? which : 'main';
+    this._slotArm = null;                                  // an armed overwrite / delete never survives a view change
+    d.pauseMain.classList.toggle('ui-hidden', keys || slots);
     d.pauseKeys.classList.toggle('ui-hidden', !keys);
-    d.pausePanel.classList.toggle('wide', keys);
-    d.pauseTitle.textContent = keys ? 'Steuerung' : 'Rast';
-    d.pauseSub.textContent = keys ? 'So bewegst du dich durch den Norden' : 'Das Spiel ist angehalten';
-    if (keys) this._pauseStatus('', false);
+    d.pauseSlots.classList.toggle('ui-hidden', !slots);
+    d.pausePanel.classList.toggle('wide', keys || slots);
+    d.pausePanel.classList.toggle('slots', slots);
+    d.pauseTitle.textContent = keys ? 'Steuerung' : (slots ? 'Spielstände' : 'Rast');
+    d.pauseSub.textContent = keys ? 'So bewegst du dich durch den Norden' : (slots ? 'Automatische Sicherung, drei Slots und Dateien' : 'Das Spiel ist angehalten');
+    if (keys || slots) this._pauseStatus('', false);
+    if (slots) {
+      if (G.input) G.input.exitLock();                     // the pause menu released it already; stays free for the buttons
+      this._renderSlots();
+    }
+  }
+
+  // ── v4 (§21.3): save slots ─────────────────────────────────────────────────────────────────────────────────────
+  _slotInfo(i) {
+    const s = UI_saveFn('slotInfo');
+    if (!s) return null;
+    try { return s.slotInfo(i) || null; } catch (err) { return null; }
+  }
+
+  _renderSlots() {
+    const d = this._d, arm = this._slotArm;
+    let h = '';
+    for (let i = 0; i <= 3; i++) {
+      const info = this._slotInfo(i), filled = !!info, bad = filled && typeof info.bad === 'string' && !!info.bad;
+      const desc = !filled ? 'Leer' : bad ? 'Beschädigt – ' + info.bad
+        : (typeof SaveFormat !== 'undefined' ? SaveFormat.describe(info) : 'Tag ' + info.day + ' · Stufe ' + info.level);
+      let time = '';
+      if (filled && UI_num(info.t) > 0) {
+        try { time = new Date(info.t).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }); } catch (err) { time = ''; }
+      }
+      if (filled && UI_num(info.play) > 0) time += (time ? ' · ' : '') + 'Spielzeit ' + UI_playTime(info.play);
+      const armSave = !!arm && arm.act === 'slot-save' && arm.slot === i, armDel = !!arm && arm.act === 'slot-delete' && arm.slot === i;
+      if (bad) time = '';
+      h += '<div class="save-slot' + (filled ? ' filled' : ' vacant') + (bad ? ' bad' : '') + (i === 0 ? ' auto' : '') + '" data-slot="' + i + '">' +
+        '<span class="ss-ico">' + UI_icon('save_slot') + '<b>' + (i === 0 ? 'A' : i) + '</b></span>' +
+        '<div class="ss-main"><div class="ss-name">' + UI_SLOT_NAMES[i] + (i === 0 ? '<small>wird regelmäßig überschrieben</small>' : '') + '</div>' +
+        '<div class="ss-info">' + UI_esc(desc) + '</div><div class="ss-time">' + UI_esc(time) + '</div></div><div class="ss-btns">' +
+        (i > 0 ? '<button class="vk-btn sm' + (armSave ? ' danger' : '') + '" type="button" data-act="slot-save" data-slot="' + i + '">' + (armSave ? 'Überschreiben?' : 'Speichern') + '</button>' : '') +
+        '<button class="vk-btn sm primary" type="button" data-act="slot-load" data-slot="' + i + '"' + (filled && !bad ? '' : ' disabled') + '>Laden</button>' +
+        (i > 0 ? '<button class="vk-btn sm' + (armDel ? ' danger armed' : ' danger') + '" type="button" data-act="slot-delete" data-slot="' + i + '"' + (filled ? '' : ' disabled') + '>' +
+          (armDel ? 'Wirklich löschen?' : 'Löschen') + '</button>' : '') + '</div></div>';
+    }
+    // v4 fix round: one level of undo for whatever replaced the autosave (slot load, file import, Neue Saga)
+    const sp = UI_saveFn('prevInfo');
+    let prev = null;
+    try { prev = sp ? sp.prevInfo() : null; } catch (err) { prev = null; }
+    if (prev && !prev.bad) {
+      let time = '';
+      if (UI_num(prev.t) > 0) { try { time = new Date(prev.t).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }); } catch (err) { time = ''; } }
+      if (UI_num(prev.play) > 0) time += (time ? ' · ' : '') + 'Spielzeit ' + UI_playTime(prev.play);
+      h += '<div class="ss-prev"><div class="ss-main"><div class="ss-name">Stand vor dem letzten Laden<small>Rückgängig: tauscht ihn mit dem aktuellen Spiel</small></div>' +
+        '<div class="ss-info">' + UI_esc(typeof SaveFormat !== 'undefined' ? SaveFormat.describe(prev) : 'Tag ' + prev.day + ' · Stufe ' + prev.level) + '</div>' +
+        '<div class="ss-time">' + UI_esc(time) + '</div></div><div class="ss-btns">' +
+        '<button class="vk-btn sm" type="button" data-act="slot-restore">Wiederherstellen</button></div></div>';
+    }
+    d.pauseSlotsList.innerHTML = h;
+  }
+
+  _onSlotClick(e) {
+    const b = e.target instanceof Element ? e.target.closest('button[data-act]') : null;
+    if (!b || b.disabled || !this.pauseOpen) return;
+    const act = b.dataset.act, i = parseInt(b.dataset.slot, 10);
+    if (act === 'slot-restore') {
+      this._slotArm = null;
+      const sr = UI_saveFn('restorePrev');
+      let ok = false;
+      try { ok = !!(sr && sr.restorePrev()); } catch (err) { console.error('[UI] restoring the earlier state failed:', err); }
+      if (ok) { this._pauseStatus('Früherer Stand wiederhergestellt.', false); this.closePause(); return; }
+      this._renderSlots();
+      this._pauseStatus('Wiederherstellen fehlgeschlagen.', true);
+      this._sfx('error', 0.6);
+      return;
+    }
+    if (!(i >= 0 && i <= 3)) return;
+    const s = G.save, arm = this._slotArm, armed = !!arm && arm.act === act && arm.slot === i;
+    const filled = !!this._slotInfo(i), name = UI_SLOT_NAMES[i];
+    if (act === 'slot-save') {
+      if (i < 1) return;
+      if (filled && !armed) {                              // overwriting needs a second click
+        this._slotArm = { act, slot: i };
+        this._renderSlots();
+        this._pauseStatus(name + ' ist belegt – noch ein Klick überschreibt ihn.', false);
+        this._sfx('ui', 0.6);
+        return;
+      }
+      this._slotArm = null;
+      let ok = false;
+      try { ok = !!(s && typeof s.saveSlot === 'function' && s.saveSlot(i)); } catch (err) { console.error('[UI] saving the slot failed:', err); }
+      this._renderSlots();
+      this._pauseStatus(ok ? 'In ' + name + ' gespeichert.' : 'Speichern fehlgeschlagen – ist der Browser-Speicher verfügbar?', !ok);
+      if (!ok) this._sfx('error', 0.6);
+    } else if (act === 'slot-load') {
+      this._slotArm = null;
+      let ok = false;
+      try { ok = !!(s && typeof s.loadSlot === 'function' && s.loadSlot(i)); } catch (err) { console.error('[UI] loading the slot failed:', err); }
+      if (ok) { this._pauseStatus(i === 0 ? 'Spielstand geladen.' : name + ' geladen.', false); this.closePause(); return; }
+      const inf = this._slotInfo(i);
+      this._renderSlots();
+      this._pauseStatus(inf && inf.bad ? name + ' ist beschädigt: ' + inf.bad : (filled ? 'Laden fehlgeschlagen.' : name + ' ist leer.'), true);
+      this._sfx('error', 0.6);
+    } else if (act === 'slot-delete') {
+      if (i < 1) return;
+      if (!armed) {
+        this._slotArm = { act, slot: i };
+        this._renderSlots();
+        this._pauseStatus('Noch ein Klick löscht ' + name + ' unwiderruflich.', true);
+        this._sfx('ui', 0.6);
+        return;
+      }
+      this._slotArm = null;
+      let ok = false;
+      try { ok = !!(s && typeof s.deleteSlot === 'function' && s.deleteSlot(i)); } catch (err) { console.error('[UI] deleting the slot failed:', err); }
+      this._renderSlots();
+      this._pauseStatus(ok ? name + ' gelöscht.' : 'Löschen fehlgeschlagen.', !ok);
+    }
+  }
+
+  // ── v4: JSON files (export as download, import through the shared <input type=file id=save-file>) ──────────────
+  _exportFile() {
+    if (!this.pauseOpen) return;
+    const s = UI_saveFn('exportText');
+    this._slotArm = null;
+    let text = null;
+    try { text = s ? s.exportText() : null; } catch (err) { console.error('[UI] export failed:', err); text = null; }
+    if (typeof text !== 'string' || !text) { this._pauseStatus('Es gibt noch keinen Spielstand, der gespeichert werden könnte.', true); this._sfx('error', 0.6); return; }
+    const name = typeof SaveFormat !== 'undefined' && SaveFormat.FILE_NAME ? SaveFormat.FILE_NAME : 'valkrym-save.json';
+    let url = '';
+    try {
+      url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = name; a.rel = 'noopener'; a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      this._pauseStatus('Spielstand als Datei gespeichert (' + name + ').', false);
+      this._sfx('ui', 0.7);
+    } catch (err) {
+      this._pauseStatus('Die Datei konnte nicht erstellt werden.', true);
+      this._sfx('error', 0.6);
+    }
+    if (url) setTimeout(() => { try { URL.revokeObjectURL(url); } catch (err) { /* already gone */ } }, 1500);
+  }
+
+  // Opens the file picker (must run synchronously inside the click). ctx: 'pause' | 'title'.
+  _pickFile(ctx) {
+    const d = this._d;
+    if (ctx === 'title' ? (!this.ready || this._starting || G.state.started) : !this.pauseOpen) return;
+    this._importCtx = ctx;
+    this._slotArm = null;
+    if (G.input) G.input.exitLock();
+    try { d.saveFile.value = ''; } catch (err) { /* read-only in old engines */ }
+    try { d.saveFile.click(); }
+    catch (err) { this._importResult({ ok: false, reason: 'Die Dateiauswahl konnte nicht geöffnet werden.' }, ctx); }
+  }
+
+  _onFile() {
+    const d = this._d, inp = d.saveFile;
+    const ctx = this._importCtx || (G.state.started ? 'pause' : 'title');
+    const f = inp.files && inp.files.length ? inp.files[0] : null;
+    const reset = () => { try { inp.value = ''; } catch (err) { /* ignore */ } inp.blur(); };
+    if (!f) { reset(); return; }
+    const max = typeof SaveFormat !== 'undefined' && SaveFormat.MAX_BYTES > 0 ? SaveFormat.MAX_BYTES : 8 * 1024 * 1024;
+    if (f.size > max) { reset(); this._importResult({ ok: false, reason: 'Die Datei ist zu groß (höchstens 8 MB).' }, ctx); return; }
+    let rd = null;
+    try { rd = new FileReader(); } catch (err) { rd = null; }
+    if (!rd) { reset(); this._importResult({ ok: false, reason: 'Die Datei konnte nicht gelesen werden.' }, ctx); return; }
+    rd.onload = () => this._importText(typeof rd.result === 'string' ? rd.result : '', ctx);
+    rd.onerror = () => this._importResult({ ok: false, reason: 'Die Datei konnte nicht gelesen werden.' }, ctx);
+    try { rd.readAsText(f); }
+    catch (err) { this._importResult({ ok: false, reason: 'Die Datei konnte nicht gelesen werden.' }, ctx); }
+    reset();                                               // the reader keeps its own File reference
+  }
+
+  _importText(text, ctx) {
+    const s = UI_saveFn('importText');
+    if (!s) { this._importResult({ ok: false, reason: 'Das Laden aus Dateien ist gerade nicht möglich.' }, ctx); return; }
+    // the title screen may have been left (or the pause closed) while the file was read: the import still counts
+    if (ctx === 'title' && G.state.started) ctx = 'pause';
+    const calls = this._noteCalls;
+    let res = null;
+    try { res = s.importText(text); } catch (err) { console.error('[UI] import failed:', err); res = null; }
+    if (!res || typeof res !== 'object') res = { ok: false, reason: 'Der Spielstand konnte nicht geladen werden.' };
+    this._importResult(res, ctx, calls);
+  }
+
+  _importResult(res, ctx, calls = -1) {
+    const d = this._d, ok = !!res.ok, reason = String(res.reason || (ok ? '' : 'Der Spielstand konnte nicht geladen werden.'));
+    if (ctx === 'title' && !G.state.started) {
+      if (ok) {                                            // written as the autosave → start the saga from it
+        this._start(true);
+        if (G.state.started && this._noteCalls === calls) this.notify('Spielstand aus Datei geladen', 'info');
+      } else {
+        d.startStatus.textContent = reason;
+        d.startStatus.classList.add('bad');
+        this._sfx('error', 0.6);
+      }
+      return;
+    }
+    if (ok) {
+      if (this.pauseOpen) { this._pauseStatus('Spielstand aus Datei geladen', false); this.closePause(); }
+      if (this._noteCalls === calls || calls < 0) this.notify('Spielstand aus Datei geladen', 'info');
+    } else if (this.pauseOpen) {
+      this._pauseStatus(reason, true);
+      this._sfx('error', 0.6);
+    } else this.notify(reason, 'warn');
   }
 
   _pauseStatus(text, bad) {
@@ -3077,6 +4008,8 @@ class UIManager {
   }
 
   _newSaga() {
+    // the old saga stays restorable once („Stand vor dem letzten Laden“ in the slots view)
+    try { if (G.save && typeof G.save.backupAuto === 'function') G.save.backupAuto(); } catch (err) { console.error('[UI] backing up the save failed:', err); }
     // Stop the running game first so that an autosave on unload cannot bring the old saga back.
     G.state.started = false;
     try { if (G.save) G.save.clear(); } catch (err) { console.error('[UI] clearing the save failed:', err); }

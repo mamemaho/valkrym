@@ -42,6 +42,10 @@ const MAP_COL_SLEEP_EDGE = '#1e0c34';
 const MAP_COL_BOAT = '#68b8f4';
 const MAP_COL_BOAT_HI = '#d4ecff';
 const MAP_COL_BOAT_EDGE = '#06182a';
+const MAP_COL_SHIP = '#6a4420';         // world map: the legend's brown karve
+const MAP_COL_SHIP_SAIL = '#e4d3a6';
+const MAP_COL_SHIP_EDGE = '#24160a';
+const MAP_WM_NUDGE = 18;                // world map: small POIs under the player arrow move out to this ring (px × g)
 const MAP_COL_BED = '#f3e1b2';
 const MAP_COL_HOME = '#ffd35a';
 const MAP_COL_FIRE = '#ffc266';
@@ -138,7 +142,9 @@ function MAP_hash(i, j) {
   return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
 }
 
-function MAP_buildBase(world, N) {
+// aux (optional, v4): receives the terrain node grid { H, B, BN } (heights, biome ids, nodes per axis) so that the
+// fog's land mask and the world map's label anchors need no second terrain sampling.
+function MAP_buildBase(world, N, aux) {
   const cv = document.createElement('canvas');
   cv.width = N; cv.height = N;
   const ctx = cv.getContext('2d');
@@ -401,6 +407,7 @@ function MAP_buildBase(world, N) {
 
   // 6) the trading village (v2): palisade ring, pier, moored longships
   MAP_inkVillage(ctx, world.village, N);
+  if (aux) { aux.H = H; aux.B = B; aux.BN = BN; }
   return cv;
 }
 
@@ -922,6 +929,33 @@ function MAP_hull(ctx, k) {
   ctx.stroke();
 }
 
+// World-map ship glyph (side view, matching the legend's „Karve“): brown hull with curled stems and a cream sail.
+// Drawn around (0, 0) in a 24-unit box; the caller translates/scales.
+function MAP_shipGlyph(ctx) {
+  ctx.save();
+  ctx.translate(-12, -12.5);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  // ink halo so it reads on blue water and on the parchment
+  ctx.lineWidth = 3.4; ctx.strokeStyle = 'rgba(244, 231, 194, 0.85)';
+  ctx.beginPath(); ctx.moveTo(3, 13); ctx.lineTo(21, 13); ctx.lineTo(18, 18); ctx.lineTo(6, 18); ctx.closePath(); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(12, 13); ctx.lineTo(12, 4); ctx.lineTo(17, 11); ctx.lineTo(12, 11); ctx.stroke();
+  // stems
+  ctx.lineWidth = 1.5; ctx.strokeStyle = MAP_COL_SHIP;
+  ctx.beginPath();
+  ctx.moveTo(3, 13); ctx.bezierCurveTo(2, 11, 2, 10, 3.5, 8.5);
+  ctx.moveTo(21, 13); ctx.bezierCurveTo(22, 11, 22, 10, 20.5, 8.5);
+  ctx.stroke();
+  // hull
+  ctx.beginPath(); ctx.moveTo(3, 13); ctx.lineTo(21, 13); ctx.lineTo(18, 18); ctx.lineTo(6, 18); ctx.closePath();
+  ctx.fillStyle = MAP_COL_SHIP; ctx.fill();
+  ctx.lineWidth = 1.2; ctx.strokeStyle = MAP_COL_SHIP_EDGE; ctx.stroke();
+  // sail + mast
+  ctx.beginPath(); ctx.moveTo(12, 13); ctx.lineTo(12, 4); ctx.lineTo(17, 11); ctx.lineTo(12, 11);
+  ctx.fillStyle = MAP_COL_SHIP_SAIL; ctx.fill();
+  ctx.lineWidth = 1.1; ctx.strokeStyle = MAP_COL_SHIP_EDGE; ctx.stroke();
+  ctx.restore();
+}
+
 function MAP_anchor(ctx, x, y, color) {
   for (let pass = 0; pass < 2; pass++) {
     ctx.lineWidth = pass === 0 ? 2.6 : 1.15;
@@ -1129,6 +1163,422 @@ function MAP_chest(ctx, x, y, k) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
+// v4 – fog of war + world map (CONTRACT §21.4)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MAP_FOG_N = 256;                  // fog cells per axis over the whole chart (x, z ∈ [−550, 550]; cell ≈ 4.30 m)
+const MAP_FOG_R = 60;                   // reveal radius around the player (m)
+const MAP_FOG_BYTES = 8192;             // MAP_FOG_N² bits; bit (j·256 + i) = cell (i, j) revealed, LSB first
+const MAP_FOG_EVERY = 0.25;             // reveal period (s)
+const MAP_FOG_PAD = 4;                  // opaque rim of the fog mask canvas (the blur must not thin the chart edge)
+const MAP_COL_FOG = 'rgba(34,26,16,0.88)';
+const MAP_WM_MAX = 2048;                // max. backing-store edge of the world-map canvas
+const MAP_WM_HIT = 14;                  // hit radius (CSS px)
+const MAP_WM_INK = '#3a2413';
+const MAP_WM_INK_SEA = '#22404a';
+const MAP_WM_HALO = 'rgba(244,230,196,0.82)';
+const MAP_WM_FONT = 'Georgia, "Times New Roman", "DejaVu Serif", serif';
+const MAP_COL_ALTAR = '#c49aff';
+const MAP_COL_ALTAR_STONE = '#4a3a5c';
+const MAP_POP = (() => { const t = new Uint8Array(256); for (let i = 1; i < 256; i++) t[i] = (i & 1) + t[i >> 1]; return t; })();
+const MAP_WM_WORDS = ['valkrym', 'nordmeer', 'fjordland', 'sagaheim', 'kattegat'];
+
+// Periodic value noise (period Lx × Ly lattice cells) → tileable textures.
+function MAP_pnoise(x, y, Lx, Ly, seed) {
+  const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+  const x0 = ((xi % Lx) + Lx) % Lx, y0 = ((yi % Ly) + Ly) % Ly;
+  const x1 = (x0 + 1) % Lx, y1 = (y0 + 1) % Ly;
+  const a = MAP_hash(x0 + seed, y0), b = MAP_hash(x1 + seed, y0), c = MAP_hash(x0 + seed, y1), d = MAP_hash(x1 + seed, y1);
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+
+// Seamless parchment tile (n × n): mottled warm paper, long fibres, grain, a few specks.
+function MAP_parchmentTile(n) {
+  const cv = document.createElement('canvas');
+  cv.width = n; cv.height = n;
+  const ctx = cv.getContext('2d');
+  const img = ctx.createImageData(n, n), D = img.data;
+  let o = 0;
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++, o += 4) {
+      let v = 0, w = 0.5, sum = 0;
+      for (let L = 4, s = 0; L <= 64; L *= 2, s++) {
+        v += MAP_pnoise(i / n * L, j / n * L, L, L, 101 + s * 977) * w;
+        sum += w; w *= 0.56;
+      }
+      v /= sum;
+      let t = (v - 0.3) / 0.42; t = t < 0 ? 0 : (t > 1 ? 1 : t); t = t * t * (3 - 2 * t);
+      const fib = (MAP_pnoise(i / n * 12, j / n * 160, 12, 160, 5003) - 0.5) * 11;
+      const gr = (MAP_hash(i + 7, j + 13) - 0.5) * 9;
+      let r = 238 - 44 * t + fib + gr, g = 221 - 54 * t + fib + gr, b = 180 - 64 * t + fib * 0.8 + gr;
+      if (MAP_hash(i * 3 + 1, j + 911) > 0.9992) { r -= 46; g -= 50; b -= 46; }        // specks
+      D[o] = r; D[o + 1] = g; D[o + 2] = b; D[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv;
+}
+
+// Recoloured copy of the minimap chart for the parchment (read back once with willReadFrequently: no warning):
+// the dark sea becomes an ink-wash blue-green, the land a little sepia.
+function MAP_parchmentChart(base) {
+  const n = base.width;
+  const cv = document.createElement('canvas');
+  cv.width = n; cv.height = base.height;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(base, 0, 0);
+  let img = null;
+  try { img = ctx.getImageData(0, 0, n, cv.height); } catch (e) { img = null; }
+  if (!img) return cv;
+  const D = img.data;
+  for (let o = 0; o < D.length; o += 4) {
+    const r = D[o], g = D[o + 1], b = D[o + 2];
+    let w = (b - r - 2) / 14; w = w < 0 ? 0 : (w > 1 ? 1 : w);               // sea weight (sea is the only blue)
+    const l = 0.3 * r + 0.59 * g + 0.11 * b;
+    // land: warm sepia shift
+    const lr = r * 0.82 + l * 0.22 + 6, lg = g * 0.82 + l * 0.16 + 2, lb = b * 0.8 + l * 0.06 - 4;
+    // sea: deep (11,24,36) → (92,116,112), shallow (54,94,100) → (150,170,150), light ink lines lighter still
+    const sr = 92 + (r - 11) * 1.35, sg = 116 + (g - 24) * 0.8, sb = 112 + (b - 36) * 0.6;
+    D[o] = lr + (sr - lr) * w; D[o + 1] = lg + (sg - lg) * w; D[o + 2] = lb + (sb - lb) * w;
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv;
+}
+
+// Rune glyphs along the segment (x0, y0) → (x1, y1) (upright relative to the direction), words separated by
+// dividers, centred. Adds to the current path.
+function MAP_runeRow(ctx, x0, y0, x1, y1, hh, start) {
+  const dx = x1 - x0, dy = y1 - y0, len = Math.sqrt(dx * dx + dy * dy);
+  if (!(len > hh * 4)) return;
+  const ux = dx / len, uy = dy / len, rot = Math.atan2(dy, dx), hw = hh * 0.62, pitch = hw * 2.75;
+  const count = Math.floor(len / pitch);
+  const off = (len - count * pitch) * 0.5 + pitch * 0.5;
+  let wi = start % MAP_WM_WORDS.length, ci = 0;
+  for (let c = 0; c < count; c++) {
+    const word = MAP_WM_WORDS[wi];
+    const cx = x0 + ux * (off + c * pitch), cy = y0 + uy * (off + c * pitch);
+    if (ci < word.length) {
+      const glyph = MAP_RUNES[word[ci]];
+      if (glyph) MAP_glyphPath(ctx, glyph, cx, cy, hw, hh, rot);
+      ci++;
+    } else {                                              // divider: two pips across the row
+      const px = -uy * hh * 0.45, py = ux * hh * 0.45;
+      ctx.moveTo(cx + px - 0.01, cy + py); ctx.lineTo(cx + px + 0.01, cy + py);
+      ctx.moveTo(cx - px - 0.01, cy - py); ctx.lineTo(cx - px + 0.01, cy - py);
+      ci = 0; wi = (wi + 1) % MAP_WM_WORDS.length;
+    }
+  }
+}
+
+// Nordic compass rose: two rings with 32 ticks, eight points (the four main ones split light / dark, north in
+// red), N / O / S / W in the margin. R = ring radius (px), u = line unit.
+function MAP_compassRose(ctx, x, y, R, u) {
+  ctx.save();
+  const g = ctx.createRadialGradient(x, y, R * 0.2, x, y, R * 1.55);
+  g.addColorStop(0, 'rgba(240,224,186,0.92)'); g.addColorStop(0.7, 'rgba(232,212,168,0.75)'); g.addColorStop(1, 'rgba(232,212,168,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, R * 1.55, 0, MAP_TAU); ctx.fill();
+  ctx.strokeStyle = MAP_WM_INK;
+  ctx.lineWidth = 1.5 * u;
+  ctx.beginPath(); ctx.arc(x, y, R, 0, MAP_TAU); ctx.stroke();
+  ctx.lineWidth = 0.8 * u;
+  ctx.beginPath(); ctx.arc(x, y, R * 0.88, 0, MAP_TAU); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, R * 0.36, 0, MAP_TAU); ctx.stroke();
+  ctx.beginPath();
+  for (let q = 0; q < 32; q++) {
+    const a = q / 32 * MAP_TAU, co = Math.cos(a), si = Math.sin(a), r0 = q % 4 === 0 ? R * 0.8 : R * 0.88;
+    ctx.moveTo(x + co * r0, y + si * r0); ctx.lineTo(x + co * R, y + si * R);
+  }
+  ctx.stroke();
+  ctx.lineJoin = 'miter';
+  for (let pass = 0; pass < 2; pass++) {                  // diagonals first, then the main points on top
+    for (let q = pass === 0 ? 1 : 0; q < 8; q += 2) {
+      const a = -Math.PI / 2 + q * Math.PI / 4, main = q % 2 === 0;
+      const len = main ? R * 1.18 : R * 0.7, w = main ? R * 0.17 : R * 0.12;
+      const tx = x + Math.cos(a) * len, ty = y + Math.sin(a) * len;
+      const lx = x + Math.cos(a - Math.PI / 2) * w, ly = y + Math.sin(a - Math.PI / 2) * w;
+      const rx = x + Math.cos(a + Math.PI / 2) * w, ry = y + Math.sin(a + Math.PI / 2) * w;
+      const north = q === 0;
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(x, y); ctx.lineTo(lx, ly); ctx.closePath();
+      ctx.fillStyle = north ? '#f0c96e' : (main ? '#f2e6c6' : '#e2d2a8');
+      ctx.fill();
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(x, y); ctx.lineTo(rx, ry); ctx.closePath();
+      ctx.fillStyle = north ? '#8c2214' : (main ? '#3a2413' : '#6a4a2c');
+      ctx.fill();
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(lx, ly); ctx.lineTo(x, y); ctx.lineTo(rx, ry); ctx.closePath();
+      ctx.lineWidth = 0.9 * u;
+      ctx.strokeStyle = MAP_WM_INK;
+      ctx.stroke();
+    }
+  }
+  ctx.beginPath(); ctx.arc(x, y, R * 0.075, 0, MAP_TAU);
+  ctx.fillStyle = '#e8b54e'; ctx.fill();
+  ctx.lineWidth = 0.9 * u; ctx.stroke();
+  // letters
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const fp = Math.max(8, R * 0.3);
+  ctx.font = 'bold ' + fp.toFixed(1) + 'px ' + MAP_WM_FONT;
+  ctx.lineJoin = 'round';
+  for (let q = 0; q < 4; q++) {
+    const a = -Math.PI / 2 + q * Math.PI / 2, d = R * 1.42;
+    const lx = x + Math.cos(a) * d, ly = y + Math.sin(a) * d + fp * 0.04;
+    ctx.lineWidth = fp * 0.28;
+    ctx.strokeStyle = MAP_WM_HALO;
+    ctx.strokeText(MAP_CARDINALS[q], lx, ly);
+    ctx.fillStyle = q === 0 ? '#8c2214' : MAP_WM_INK;
+    ctx.fillText(MAP_CARDINALS[q], lx, ly);
+  }
+  ctx.restore();
+}
+
+// Scale bar of `len` px = 100 m with four alternating segments, starting at (x, y) (left end, bar centre line).
+function MAP_scaleBar(ctx, x, y, len, u) {
+  ctx.save();
+  const h = 4.2 * u, fp = Math.max(8, 11.5 * u);
+  ctx.font = 'italic bold ' + fp.toFixed(1) + 'px ' + MAP_WM_FONT;
+  const tw = ctx.measureText('100 m').width;
+  ctx.save();                                              // soft elliptical paper plate (reads above the fog)
+  ctx.translate(x + len / 2, y - fp * 0.45);
+  ctx.scale(len * 0.5 + tw * 1.15, fp * 2.3);
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  g.addColorStop(0, 'rgba(240,224,186,0.92)'); g.addColorStop(0.6, 'rgba(232,212,168,0.72)'); g.addColorStop(1, 'rgba(232,212,168,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, 1, 0, MAP_TAU); ctx.fill();
+  ctx.restore();
+  for (let q = 0; q < 4; q++) {
+    ctx.fillStyle = q & 1 ? '#efe2bf' : MAP_WM_INK;
+    ctx.fillRect(x + q * len / 4, y - h / 2, len / 4, h);
+  }
+  ctx.lineWidth = 0.9 * u;
+  ctx.strokeStyle = MAP_WM_INK;
+  ctx.strokeRect(x, y - h / 2, len, h);
+  ctx.beginPath();
+  ctx.moveTo(x, y - h * 1.4); ctx.lineTo(x, y + h * 1.1);
+  ctx.moveTo(x + len / 2, y - h); ctx.lineTo(x + len / 2, y + h * 0.9);
+  ctx.moveTo(x + len, y - h * 1.4); ctx.lineTo(x + len, y + h * 1.1);
+  ctx.stroke();
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = MAP_WM_INK;
+  ctx.textAlign = 'center';
+  ctx.fillText('0', x, y - h * 1.7);
+  ctx.fillText('100 m', x + len, y - h * 1.7);
+  ctx.restore();
+}
+
+// Region / sea label: italic serif ink with a paper halo, letter-spaced. Restores alpha and spacing.
+function MAP_wmLabel(ctx, text, x, y, px, a, sea, align) {
+  if (!(a > 0.01)) return;
+  ctx.font = (sea ? 'italic ' : 'italic bold ') + px.toFixed(1) + 'px ' + MAP_WM_FONT;
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'middle';
+  const sp = 'letterSpacing' in ctx;
+  if (sp) ctx.letterSpacing = (px * (sea ? 0.32 : 0.12)).toFixed(1) + 'px';
+  ctx.globalAlpha = a;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = px * 0.3;
+  ctx.strokeStyle = MAP_WM_HALO;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = sea ? MAP_WM_INK_SEA : MAP_WM_INK;
+  ctx.fillText(text, x, y);
+  if (sp) ctx.letterSpacing = '0px';
+  ctx.globalAlpha = 1;
+}
+
+// Map title „VALKRYM“ with its subtitle and a rule, centred on (x, y), fitted into maxW (cap height ≈ maxPx).
+function MAP_wmTitle(ctx, x, y, maxW, maxPx, u) {
+  ctx.save();
+  const sp = 'letterSpacing' in ctx;
+  let tp = maxPx;
+  ctx.font = 'bold ' + tp.toFixed(1) + 'px ' + MAP_WM_FONT;
+  if (sp) ctx.letterSpacing = (tp * 0.22).toFixed(1) + 'px';
+  const w = ctx.measureText('VALKRYM').width;
+  if (w > maxW && w > 0) {
+    tp *= maxW / w;
+    ctx.font = 'bold ' + tp.toFixed(1) + 'px ' + MAP_WM_FONT;
+    if (sp) ctx.letterSpacing = (tp * 0.22).toFixed(1) + 'px';
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = MAP_WM_INK;
+  ctx.fillText('VALKRYM', x + (sp ? tp * 0.11 : 0), y);    // the spacing trails the last letter → re-centre
+  ctx.font = 'italic ' + (tp * 0.42).toFixed(1) + 'px ' + MAP_WM_FONT;
+  if (sp) ctx.letterSpacing = (tp * 0.06).toFixed(1) + 'px';
+  ctx.fillText('Insel im Nordmeer', x, y + tp * 0.85);
+  if (sp) ctx.letterSpacing = '0px';
+  ctx.lineWidth = Math.max(1, 1.2 * u);
+  ctx.strokeStyle = MAP_WM_INK;
+  const rw = Math.min(maxW * 0.4, tp * 2.6);
+  ctx.beginPath();
+  ctx.moveTo(x - rw, y + tp * 1.35); ctx.lineTo(x + rw, y + tp * 1.35);
+  ctx.stroke();
+  ctx.fillStyle = '#8c2214';
+  ctx.beginPath(); ctx.arc(x, y + tp * 1.35, Math.max(1.5, tp * 0.06), 0, MAP_TAU); ctx.fill();
+  ctx.restore();
+}
+
+// Margin vignette: a longship under sail, side view, in sepia ink (centre (x, y), length L, line unit u).
+function MAP_longshipSketch(ctx, x, y, L, u) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  // waves
+  ctx.strokeStyle = 'rgba(46,72,80,0.55)';
+  ctx.lineWidth = 1.1 * u;
+  ctx.beginPath();
+  for (let r = 0; r < 3; r++) {
+    const wy = L * (0.13 + r * 0.045), x0 = -L * (0.62 - r * 0.08), x1 = L * (0.62 - r * 0.1), st = L * 0.07;
+    ctx.moveTo(x0, wy);
+    for (let wx = x0; wx < x1; wx += st) {
+      ctx.quadraticCurveTo(wx + st * 0.25, wy - L * 0.018, wx + st * 0.5, wy);
+      ctx.quadraticCurveTo(wx + st * 0.75, wy + L * 0.018, wx + st, wy);
+    }
+  }
+  ctx.stroke();
+  // oars
+  ctx.strokeStyle = 'rgba(58,36,19,0.8)';
+  ctx.lineWidth = 1 * u;
+  ctx.beginPath();
+  for (let i = 0; i < 9; i++) { const ox = -L * 0.3 + i * L * 0.075; ctx.moveTo(ox, L * 0.03); ctx.lineTo(ox - L * 0.06, L * 0.17); }
+  ctx.stroke();
+  // mast, yard, striped sail
+  ctx.lineWidth = 2 * u;
+  ctx.strokeStyle = MAP_WM_INK;
+  ctx.beginPath(); ctx.moveTo(0, L * 0.02); ctx.lineTo(0, -L * 0.6); ctx.moveTo(-L * 0.23, -L * 0.52); ctx.lineTo(L * 0.23, -L * 0.52); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-L * 0.22, -L * 0.52); ctx.lineTo(L * 0.22, -L * 0.52);
+  ctx.quadraticCurveTo(L * 0.27, -L * 0.3, L * 0.21, -L * 0.1);
+  ctx.quadraticCurveTo(0, -L * 0.05, -L * 0.21, -L * 0.1);
+  ctx.quadraticCurveTo(-L * 0.17, -L * 0.3, -L * 0.22, -L * 0.52);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(240,226,190,0.95)';
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = 'rgba(150,48,28,0.85)';
+  for (let k = 0; k < 6; k += 2) ctx.fillRect(-L * 0.25 + k * L * 0.085 + L * 0.03, -L * 0.6, L * 0.085, L * 0.6);
+  ctx.restore();
+  ctx.lineWidth = 1.2 * u;
+  ctx.stroke();
+  // rigging
+  ctx.lineWidth = 0.7 * u;
+  ctx.beginPath(); ctx.moveTo(0, -L * 0.6); ctx.lineTo(L * 0.42, -L * 0.03); ctx.moveTo(0, -L * 0.6); ctx.lineTo(-L * 0.4, -L * 0.03); ctx.stroke();
+  // hull with stern curl and dragon prow
+  ctx.beginPath();
+  ctx.moveTo(-L * 0.4, 0);
+  ctx.lineTo(L * 0.4, 0);
+  ctx.quadraticCurveTo(L * 0.47, -L * 0.02, L * 0.5, -L * 0.2);
+  ctx.quadraticCurveTo(L * 0.5, L * 0.04, L * 0.3, L * 0.1);
+  ctx.quadraticCurveTo(0, L * 0.14, -L * 0.3, L * 0.1);
+  ctx.quadraticCurveTo(-L * 0.5, L * 0.04, -L * 0.5, -L * 0.16);
+  ctx.quadraticCurveTo(-L * 0.47, -L * 0.02, -L * 0.4, 0);
+  ctx.closePath();
+  ctx.fillStyle = '#6e4726';
+  ctx.fill();
+  ctx.lineWidth = 1.6 * u;
+  ctx.strokeStyle = MAP_WM_INK;
+  ctx.stroke();
+  ctx.lineWidth = 0.8 * u;                                  // strakes
+  ctx.strokeStyle = 'rgba(30,16,6,0.7)';
+  ctx.beginPath();
+  ctx.moveTo(-L * 0.44, L * 0.035); ctx.quadraticCurveTo(0, L * 0.085, L * 0.45, L * 0.03);
+  ctx.moveTo(-L * 0.4, L * 0.07); ctx.quadraticCurveTo(0, L * 0.12, L * 0.4, L * 0.065);
+  ctx.stroke();
+  // dragon head and stern curl
+  ctx.lineWidth = 1.6 * u;
+  ctx.strokeStyle = MAP_WM_INK;
+  ctx.beginPath();
+  ctx.moveTo(L * 0.5, -L * 0.2);
+  ctx.quadraticCurveTo(L * 0.52, -L * 0.27, L * 0.575, -L * 0.255);
+  ctx.lineTo(L * 0.545, -L * 0.225);
+  ctx.moveTo(-L * 0.5, -L * 0.16);
+  ctx.arc(-L * 0.47, -L * 0.17, L * 0.03, Math.PI, Math.PI * 2.6);
+  ctx.stroke();
+  ctx.fillStyle = '#8c2214';
+  ctx.beginPath(); ctx.arc(L * 0.535, -L * 0.245, L * 0.006 + 0.6 * u, 0, MAP_TAU); ctx.fill();
+  // shields along the gunwale
+  for (let i = 0; i < 9; i++) {
+    const sx = -L * 0.3 + i * L * 0.075, r = L * 0.026;
+    ctx.beginPath(); ctx.arc(sx, -L * 0.005, r, 0, MAP_TAU);
+    ctx.fillStyle = i % 2 ? '#e3c98e' : '#a8402a';
+    ctx.fill();
+    ctx.lineWidth = 0.9 * u;
+    ctx.strokeStyle = MAP_WM_INK;
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(sx, -L * 0.005, r * 0.28, 0, MAP_TAU);
+    ctx.fillStyle = MAP_WM_INK; ctx.fill();
+  }
+  ctx.restore();
+}
+
+// Margin vignette: a ring of runes around a valknut (centre (x, y), radius R).
+function MAP_runeSeal(ctx, x, y, R, u) {
+  ctx.save();
+  ctx.strokeStyle = MAP_WM_INK;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = 'rgba(126,82,36,0.12)';
+  ctx.beginPath(); ctx.arc(x, y, R, 0, MAP_TAU); ctx.fill();
+  ctx.lineWidth = 1.8 * u;
+  ctx.beginPath(); ctx.arc(x, y, R, 0, MAP_TAU); ctx.stroke();
+  ctx.lineWidth = 0.9 * u;
+  ctx.beginPath(); ctx.arc(x, y, R * 0.95, 0, MAP_TAU); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, R * 0.7, 0, MAP_TAU); ctx.stroke();
+  // runes round the ring (reading clockwise from the top)
+  const text = 'valkrym.sagaheim.nordmeer.';
+  const hh = R * 0.085, n = text.length;
+  ctx.beginPath();
+  for (let c = 0; c < n; c++) {
+    const a = -Math.PI / 2 + (c + 0.5) / n * MAP_TAU, rr = R * 0.825;
+    const cx = x + Math.cos(a) * rr, cy = y + Math.sin(a) * rr;
+    const glyph = MAP_RUNES[text[c]];
+    if (glyph) MAP_glyphPath(ctx, glyph, cx, cy, hh * 0.62, hh, a + Math.PI / 2);
+    else { ctx.moveTo(cx - 0.01, cy); ctx.lineTo(cx + 0.01, cy); }
+  }
+  ctx.lineWidth = Math.max(0.9, hh * 0.3);
+  ctx.stroke();
+  // valknut: three interlocked triangles
+  ctx.lineWidth = 2.2 * u;
+  for (let k = 0; k < 3; k++) {
+    const oa = -Math.PI / 2 + k * MAP_TAU / 3, ox = x + Math.cos(oa) * R * 0.13, oy = y + Math.sin(oa) * R * 0.13;
+    ctx.beginPath();
+    for (let q = 0; q < 3; q++) {
+      const a = -Math.PI / 2 + q * MAP_TAU / 3 + Math.PI, r = R * 0.36;
+      if (q === 0) ctx.moveTo(ox + Math.cos(a) * r, oy + Math.sin(a) * r); else ctx.lineTo(ox + Math.cos(a) * r, oy + Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// Altar POI: octagonal plinth with a glowing violet Algiz rune (drawn at the origin, unit scale ≈ minimap units).
+function MAP_altarGlyph(ctx) {
+  ctx.beginPath();
+  for (let q = 0; q < 8; q++) {
+    const a = (q + 0.5) / 8 * MAP_TAU;
+    if (q === 0) ctx.moveTo(Math.cos(a) * 5.2, Math.sin(a) * 5.2); else ctx.lineTo(Math.cos(a) * 5.2, Math.sin(a) * 5.2);
+  }
+  ctx.closePath();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = MAP_INK;
+  ctx.stroke();
+  ctx.fillStyle = MAP_COL_ALTAR_STONE;
+  ctx.fill();
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  MAP_glyphPath(ctx, MAP_RUNES.y, 0, 0.2, 2.6, 3.4, 0);
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = 'rgba(30,10,50,0.9)';
+  ctx.stroke();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = MAP_COL_ALTAR;
+  ctx.stroke();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
 // MinimapRenderer
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 class MinimapRenderer {
@@ -1169,6 +1619,18 @@ class MinimapRenderer {
     this._rumOn = false; this._rumX = 0; this._rumY = 0; this._rumT = 0; this._rumUx = 0; this._rumUy = 0;
     this._inkedVillage = null;                           // village object whose ink is on the base chart
     this._onDirty = () => { this._dirty = true; };
+    // v4 – fog of war (§21.4): bitset over MAP_FOG_N² cells, land mask (same layout) from the chart's node grid
+    this.fog = new Uint8Array(MAP_FOG_BYTES);
+    this._land = null;
+    this._landN = 0;
+    this._fogAcc = MAP_FOG_EVERY;                        // reveal on the first started frame
+    this._fogImg = null;                                 // 256² ImageData, alpha 255 = unexplored (written incrementally)
+    this._fogDirty = true;
+    this._baseVer = 0;                                   // bumped whenever the base chart changes
+    this._lblNorth = null;                               // anchor of „Nordtundra“ (tundra centroid north of the centre)
+    this._wm = null;                                     // world-map caches (built on the first drawWorldMap)
+    this._wmPois = [];
+    this._onTeleport = () => { this._fogAcc = MAP_FOG_EVERY; };
   }
 
   // ── setup ──────────────────────────────────────────────────────────────────────────────────
@@ -1186,8 +1648,11 @@ class MinimapRenderer {
     if (!(cv.height > 0)) cv.height = MAP_LOGICAL;
     this.canvas = cv;
     this.ctx = cv.getContext('2d');
-    this.base = MAP_buildBase(G.world, MAP_BASE_N);
+    const aux = {};
+    this.base = MAP_buildBase(G.world, MAP_BASE_N, aux);
+    this._baseVer++;
     this._inkedVillage = (G.world && G.world.village) || null;
+    this._fogLand(aux);
     this._setupSize();
     this._fitResolution();
 
@@ -1197,6 +1662,9 @@ class MinimapRenderer {
     ev.on('creaturesChanged', this._onDirty);
     ev.on('mountChanged', this._onDirty);
     ev.on('playerRespawned', this._onDirty);
+    ev.on('playerTeleported', this._onTeleport);
+    // the parchment for the world map is prepared on the loading screen (≈ 40 ms) rather than on the first M press
+    try { this._wmTextures(); } catch (e) { /* built lazily on the first draw instead */ }
 
     this._zoomCur = this.zoom = clamp(this.zoom, MAP_ZOOM_MIN, MAP_ZOOM_MAX);
     this.radius = MAP_VIEW_RADIUS / this._zoomCur;
@@ -1273,8 +1741,11 @@ class MinimapRenderer {
   // Re-samples the island chart (only needed if the terrain itself changed).
   rebuild() {
     if (!this.ready) return;
-    this.base = MAP_buildBase(G.world, MAP_BASE_N);
+    const aux = {};
+    this.base = MAP_buildBase(G.world, MAP_BASE_N, aux);
+    this._baseVer++;
     this._inkedVillage = (G.world && G.world.village) || null;
+    this._fogLand(aux);
     this._dirty = true;
   }
 
@@ -1284,7 +1755,7 @@ class MinimapRenderer {
     const v = G.world ? G.world.village : null;
     if (!v || v === this._inkedVillage || !this.base) return;
     this._inkedVillage = v;
-    if (MAP_inkVillage(this.base.getContext('2d'), v, this.base.width)) this._dirty = true;
+    if (MAP_inkVillage(this.base.getContext('2d'), v, this.base.width)) { this._dirty = true; this._baseVer++; }
   }
 
   // World position → logical canvas position (0..220). Writes into `out` ({x, y}) and returns it.
@@ -1304,6 +1775,14 @@ class MinimapRenderer {
     this._fitT += dt;
     if (this._fitT > 1.5) { this._fitT = 0; this._fitResolution(); this._inkLate(); }
 
+    // v4 fog of war: reveal around the player (on foot, mounted or rowing — player.pos follows all of them)
+    this._fogAcc += dt;
+    if (this._fogAcc >= MAP_FOG_EVERY) {
+      const st = G.state, p = G.player ? G.player.pos : null;
+      if (st && st.started && p) { this._fogAcc = 0; this.revealAt(p.x, p.z, MAP_FOG_R); }
+      else this._fogAcc = MAP_FOG_EVERY;
+    }
+
     if (this._zoomCur !== this.zoom) {
       if (!Number.isFinite(this.zoom)) this.zoom = 1;                       // `zoom` was written directly
       else if (this.zoom < MAP_ZOOM_MIN) this.zoom = MAP_ZOOM_MIN;
@@ -1314,6 +1793,7 @@ class MinimapRenderer {
       this._dirty = true;                               // animate the zoom every frame
     }
     if (!this.visible) return;
+    if (G.state && G.state.menuOpen) return;              // v4: hidden behind a modal (world map …) → no redraw
     if (this._acc < MAP_INTERVAL && !this._dirty) return;
     this._acc = this._acc >= MAP_INTERVAL * 2 ? 0 : Math.max(0, this._acc - MAP_INTERVAL);
     this._draw();
@@ -1871,5 +2351,778 @@ class MinimapRenderer {
     ctx.fillStyle = dead ? MAP_COL_ARROW_DEAD_L : MAP_COL_ARROW_L;
     ctx.fill();
     ctx.setTransform(S, 0, 0, S, OX, OY);
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════════════════════════
+  // v4 – fog of war (CONTRACT §21.4)
+  // ═════════════════════════════════════════════════════════════════════════════════════════════
+
+  // Land mask (bitset like `fog`): a cell is land when any of the chart nodes around its centre is above the shore
+  // line. Also finds the anchor of the „Nordtundra“ label. Falls back to sampling the world if no node grid is given.
+  _fogLand(aux) {
+    const land = new Uint8Array(MAP_FOG_BYTES), N = MAP_FOG_N;
+    const H = aux ? aux.H : null, B = aux ? aux.B : null, BN = aux ? aux.BN : 0;
+    let n = 0;
+    if (H && BN > 2) {
+      const f = (BN - 1) / N;
+      for (let j = 0; j < N; j++) {
+        const v = (j + 0.5) * f, v0 = Math.min(BN - 2, Math.floor(v));
+        for (let i = 0; i < N; i++) {
+          const u = (i + 0.5) * f, u0 = Math.min(BN - 2, Math.floor(u)), q = v0 * BN + u0;
+          if (H[q] >= MAP_SHORE || H[q + 1] >= MAP_SHORE || H[q + BN] >= MAP_SHORE || H[q + BN + 1] >= MAP_SHORE) {
+            const idx = j * N + i;
+            land[idx >> 3] |= 1 << (idx & 7);
+            n++;
+          }
+        }
+      }
+      // tundra in the northern half → label anchor
+      if (B) {
+        const half = WORLD_SIZE * 0.5, cstep = WORLD_SIZE / (BN - 1);
+        let sx = 0, sz = 0, sn = 0;
+        for (let bj = 0; bj < BN; bj++) {
+          const z = -half + bj * cstep;
+          if (z > -40) break;
+          for (let bi = 0; bi < BN; bi++) {
+            const q = bj * BN + bi;
+            if (B[q] === 4 && H[q] >= 2) { sx += -half + bi * cstep; sz += z; sn++; }
+          }
+        }
+        this._lblNorth = sn > 40 ? { x: sx / sn, z: sz / sn } : null;
+      }
+    } else {
+      const w = G.world, cs = WORLD_SIZE / N, half = WORLD_SIZE * 0.5;
+      const ok = w && typeof w.getHeight === 'function';
+      for (let idx = 0; idx < N * N; idx++) {
+        const h = ok ? w.getHeight(-half + ((idx % N) + 0.5) * cs, -half + (((idx / N) | 0) + 0.5) * cs) : 1;
+        if (!(h < MAP_SHORE)) { land[idx >> 3] |= 1 << (idx & 7); n++; }
+      }
+    }
+    this._land = land;
+    this._landN = n;
+  }
+
+  // Reveals every cell whose centre lies within r metres of (x, z) (the cell under the point always).
+  // Returns the number of newly revealed cells. No allocation.
+  revealAt(x, z, r) {
+    x = Number(x); z = Number(z); r = Number(r);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return 0;
+    if (!(r > 0)) r = 0;
+    if (r > WORLD_SIZE * 1.5) r = WORLD_SIZE * 1.5;
+    const N = MAP_FOG_N, cs = WORLD_SIZE / N, half = WORLD_SIZE * 0.5, fog = this.fog;
+    const fi = (x + half) / cs, fj = (z + half) / cs, rc = r / cs, rc2 = rc * rc;
+    const ci = Math.floor(fi), cj = Math.floor(fj);
+    const i0 = Math.max(0, Math.floor(fi - rc)), i1 = Math.min(N - 1, Math.floor(fi + rc));
+    const j0 = Math.max(0, Math.floor(fj - rc)), j1 = Math.min(N - 1, Math.floor(fj + rc));
+    const D = this._fogImg ? this._fogImg.data : null;
+    let n = 0;
+    for (let j = j0; j <= j1; j++) {
+      const dz = j + 0.5 - fj, dz2 = dz * dz;
+      for (let i = i0; i <= i1; i++) {
+        const dx = i + 0.5 - fi;
+        if (dx * dx + dz2 > rc2 && (i !== ci || j !== cj)) continue;
+        const idx = j * N + i, byte = idx >> 3, bit = 1 << (idx & 7);
+        if (fog[byte] & bit) continue;
+        fog[byte] |= bit;
+        if (D) D[idx * 4 + 3] = 0;
+        n++;
+      }
+    }
+    if (n) this._fogDirty = true;
+    return n;
+  }
+
+  isRevealed(x, z) {
+    x = Number(x); z = Number(z);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+    const N = MAP_FOG_N, cs = WORLD_SIZE / N, half = WORLD_SIZE * 0.5;
+    const i = Math.floor((x + half) / cs), j = Math.floor((z + half) / cs);
+    if (i < 0 || j < 0 || i >= N || j >= N) return false;
+    const idx = j * N + i;
+    return (this.fog[idx >> 3] & (1 << (idx & 7))) !== 0;
+  }
+
+  // Share of the island's land cells that has been revealed (0..1). Sea cells do not count.
+  exploredShare() {
+    const fog = this.fog, land = this._land;
+    let seen = 0, total = this._landN;
+    if (land && total > 0) {
+      for (let b = 0; b < MAP_FOG_BYTES; b++) seen += MAP_POP[fog[b] & land[b]];
+    } else {
+      for (let b = 0; b < MAP_FOG_BYTES; b++) seen += MAP_POP[fog[b]];
+      total = MAP_FOG_N * MAP_FOG_N;
+    }
+    const s = seen / total;
+    return s > 1 ? 1 : (s > 0 ? s : 0);
+  }
+
+  // Extensions (debug / tests): everything revealed, everything hidden.
+  revealAll() { this.fog.fill(255); this._fogImg = null; this._fogDirty = true; return this.exploredShare(); }
+  clearFog() { this.fog.fill(0); this._fogImg = null; this._fogDirty = true; }
+
+  serialize() {
+    const f = this.fog;
+    let s = '';
+    for (let i = 0; i < f.length; i += 1024) s += String.fromCharCode.apply(null, f.subarray(i, i + 1024));
+    let b64 = '';
+    try { b64 = btoa(s); } catch (e) { b64 = ''; }
+    return { v: 1, n: MAP_FOG_N, fog: b64 };
+  }
+
+  // Clears the fog, decodes a stored one (only n === 256 with exactly 8192 bytes), then always reveals the
+  // surroundings of the player, the landing beach and the village. Missing / damaged section = empty fog.
+  deserialize(d) {
+    const fog = this.fog;
+    fog.fill(0);
+    if (d && typeof d === 'object' && d.n === MAP_FOG_N && typeof d.fog === 'string' && d.fog.length) {
+      let raw = null;
+      try { raw = atob(d.fog); } catch (e) { raw = null; }
+      if (raw && raw.length === MAP_FOG_BYTES) for (let i = 0; i < MAP_FOG_BYTES; i++) fog[i] = raw.charCodeAt(i) & 255;
+    }
+    this._fogImg = null;                                 // repainted from the bitset on the next world-map draw
+    this._fogDirty = true;
+    const w = G.world, p = G.player ? G.player.pos : null;
+    if (p) this.revealAt(p.x, p.z, MAP_FOG_R);
+    if (w && w.spawnPoint) this.revealAt(w.spawnPoint.x, w.spawnPoint.z, MAP_FOG_R);
+    if (w && w.village) this.revealAt(w.village.x, w.village.z, MAP_FOG_R);
+    this._fogAcc = MAP_FOG_EVERY;
+  }
+
+  // The 256² fog ImageData (alpha 255 = unexplored), created / repainted from the bitset when needed.
+  _fogImage() {
+    if (this._fogImg) return this._fogImg;
+    let img = null;
+    try { img = new ImageData(MAP_FOG_N, MAP_FOG_N); } catch (e) { img = null; }
+    if (!img) return null;
+    const D = img.data, fog = this.fog, n = MAP_FOG_N * MAP_FOG_N;
+    for (let idx = 0, o = 0; idx < n; idx++, o += 4) {
+      D[o] = 255; D[o + 1] = 255; D[o + 2] = 255;
+      D[o + 3] = fog[idx >> 3] & (1 << (idx & 7)) ? 0 : 255;
+    }
+    this._fogImg = img;
+    this._fogDirty = true;
+    return img;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════════════════════════
+  // v4 – world map (CONTRACT §21.4)
+  // ═════════════════════════════════════════════════════════════════════════════════════════════
+
+  // Size-independent caches: parchment tile + recoloured chart (rebuilt when the base chart changes).
+  _wmTextures() {
+    let wm = this._wm;
+    if (!wm) {
+      wm = this._wm = {
+        tile: null, chart: null, chartVer: -1, cv: null, W: 0, H: 0, ratio: 1, qx: 0, qy: 0, S: 0, U: 1,
+        under: null, over: null, fogMask: null, fogSoft: null, fogComp: null, fogHash: -1, fogS: 0, sheet: null
+      };
+    }
+    if (!wm.tile) wm.tile = MAP_parchmentTile(384);
+    if (this.base && wm.chartVer !== this._baseVer) {
+      wm.chart = MAP_parchmentChart(this.base);
+      wm.chartVer = this._baseVer;
+      wm.under = null;                                   // the sheet shows the chart → rebuild it
+    }
+    return wm;
+  }
+
+  // World → canvas backing-store pixels of the current world-map layout.
+  _wmX(x) { const wm = this._wm; return wm.qx + (x + WORLD_SIZE * 0.5) / WORLD_SIZE * wm.S; }
+  _wmY(z) { const wm = this._wm; return wm.qy + (z + WORLD_SIZE * 0.5) / WORLD_SIZE * wm.S; }
+
+  // Layout for a W × H backing store: chart square centred, framed by the rune band, on a torn parchment sheet.
+  _wmLayout(W, H) {
+    const wm = this._wm, mn = Math.min(W, H);
+    wm.W = W; wm.H = H;
+    wm.pad = Math.round(mn * 0.022);                     // sheet inset from the canvas edge
+    wm.band = Math.max(8, Math.round(mn * 0.042));       // rune band
+    const S = Math.max(16, Math.floor(mn - 2 * wm.pad - 2 * wm.band - mn * 0.05));
+    wm.S = S;
+    wm.qx = Math.round((W - S) / 2);
+    wm.qy = Math.round((H - S) / 2);
+    wm.U = S / 800;
+    // torn outline of the sheet (deterministic)
+    const rng = new SeededRNG(7123), pts = [];
+    const x0 = wm.pad, y0 = wm.pad, x1 = W - wm.pad, y1 = H - wm.pad, st = Math.max(6, mn * 0.018), j = mn * 0.0045;
+    for (let x = x0; x < x1; x += st) pts.push(x, y0 + rng.range(-j, j));
+    for (let y = y0; y < y1; y += st) pts.push(x1 + rng.range(-j, j), y);
+    for (let x = x1; x > x0; x -= st) pts.push(x, y1 + rng.range(-j, j));
+    for (let y = y1; y > y0; y -= st) pts.push(x0 + rng.range(-j, j), y);
+    wm.sheet = pts;
+    wm.under = null; wm.over = null; wm.fogComp = null; wm.fogHash = -1;
+  }
+
+  _wmSheetPath(ctx) {
+    const p = this._wm.sheet;
+    ctx.beginPath();
+    for (let i = 0; i < p.length; i += 2) { if (i === 0) ctx.moveTo(p[i], p[i + 1]); else ctx.lineTo(p[i], p[i + 1]); }
+    ctx.closePath();
+  }
+
+  // Static lower layer: the parchment sheet with stains, folds and burnt edges, and the chart printed onto it.
+  _wmBuildUnder() {
+    const wm = this._wm, W = wm.W, H = wm.H, mn = Math.min(W, H), U = wm.U;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    const pat = ctx.createPattern(wm.tile, 'repeat');
+    // sheet with a soft drop shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = mn * 0.018;
+    ctx.shadowOffsetY = mn * 0.004;
+    this._wmSheetPath(ctx);
+    ctx.fillStyle = '#d8bf8c';
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    this._wmSheetPath(ctx);
+    ctx.clip();
+    ctx.fillStyle = pat || '#e6d2a4';
+    ctx.fillRect(0, 0, W, H);
+    // large, soft tone variation + stains (deterministic)
+    const rng = new SeededRNG(9241);
+    for (let q = 0; q < 9; q++) {
+      const x = rng.range(0, W), y = rng.range(0, H), r = rng.range(0.12, 0.35) * mn;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      const dark = q % 3 !== 0;
+      g.addColorStop(0, dark ? 'rgba(140,96,44,0.10)' : 'rgba(255,246,220,0.12)');
+      g.addColorStop(1, dark ? 'rgba(140,96,44,0)' : 'rgba(255,246,220,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    for (let q = 0; q < 2; q++) {                          // mead rings
+      const x = rng.range(0.1, 0.9) * W, y = rng.range(0.1, 0.9) * H, r = rng.range(0.035, 0.06) * mn;
+      ctx.lineWidth = r * 0.12;
+      ctx.strokeStyle = 'rgba(120,74,30,0.10)';
+      ctx.beginPath(); ctx.arc(x, y, r, rng.range(0, 6), rng.range(0, 6) + 4.6); ctx.stroke();
+      ctx.lineWidth = r * 0.05;
+      ctx.strokeStyle = 'rgba(110,64,24,0.12)';
+      ctx.beginPath(); ctx.arc(x + r * 0.05, y, r * 1.04, 0, MAP_TAU); ctx.stroke();
+    }
+    // the chart, then the paper grain multiplied over it so that it looks printed onto the sheet
+    if (wm.chart) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(wm.chart, wm.qx, wm.qy, wm.S, wm.S);
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = pat || '#e6d2a4';
+      ctx.fillRect(wm.qx, wm.qy, wm.S, wm.S);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    } else {
+      ctx.fillStyle = 'rgba(92,116,112,0.5)';
+      ctx.fillRect(wm.qx, wm.qy, wm.S, wm.S);
+    }
+    // fold creases
+    ctx.lineWidth = Math.max(1, 1.4 * U);
+    for (let q = 0; q < 2; q++) {
+      ctx.strokeStyle = q ? 'rgba(255,246,222,0.16)' : 'rgba(80,50,20,0.13)';
+      const o = q ? 1.6 * U : 0;
+      ctx.beginPath();
+      ctx.moveTo(W / 2 + o, 0); ctx.lineTo(W / 2 + o, H);
+      ctx.moveTo(0, H / 2 + o); ctx.lineTo(W, H / 2 + o);
+      ctx.stroke();
+    }
+    // wide sheet: title + longship in the left margin, rune seal in the right one; tall sheet: title above,
+    // longship below the chart
+    const side = wm.qx - wm.band - wm.pad, top = wm.qy - wm.band - wm.pad;
+    if (side > H * 0.2) {
+      const lx = wm.pad + side * 0.5, rx = W - wm.pad - side * 0.5;
+      MAP_wmTitle(ctx, lx, H * 0.2, side * 0.84, H * 0.075, U);
+      MAP_longshipSketch(ctx, lx, H * 0.6, Math.min(side * 0.7, H * 0.36), U);
+      MAP_runeSeal(ctx, rx, H * 0.42, Math.min(side * 0.36, H * 0.19), U);
+    } else if (top > W * 0.16) {
+      MAP_wmTitle(ctx, W * 0.5, wm.pad + top * 0.42, W * 0.7, top * 0.36, U);
+      const L = Math.min(W * 0.5, top * 0.9);
+      MAP_longshipSketch(ctx, W * 0.5, H - wm.pad - top * 0.5 + L * 0.2, L, U);
+    }
+    // burnt, darkened edges (the clip keeps the inner half of each stroke)
+    this._wmSheetPath(ctx);
+    for (let q = 0; q < 6; q++) {
+      ctx.lineWidth = mn * (0.11 - q * 0.017);
+      ctx.strokeStyle = 'rgba(92,52,18,' + (0.05 + q * 0.018).toFixed(3) + ')';
+      ctx.stroke();
+    }
+    ctx.lineWidth = Math.max(1.5, 2.4 * U);
+    ctx.strokeStyle = 'rgba(46,22,6,0.85)';
+    ctx.stroke();
+    ctx.restore();
+    wm.under = cv;
+  }
+
+  // Static upper layer: double ink border with the rune band, corner knots, the 100 m graticule ticks, compass
+  // rose, scale bar and the sea name. Drawn above the fog so it always reads.
+  _wmBuildOver() {
+    const wm = this._wm, W = wm.W, H = wm.H, U = wm.U, S = wm.S, b = wm.band;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    const x0 = wm.qx, y0 = wm.qy, x1 = x0 + S, y1 = y0 + S;
+    const ox0 = x0 - b, oy0 = y0 - b, ox1 = x1 + b, oy1 = y1 + b;
+    // band tint
+    ctx.beginPath();
+    ctx.rect(ox0, oy0, ox1 - ox0, oy1 - oy0);
+    ctx.rect(x0, y0, S, S);
+    ctx.fillStyle = 'rgba(126,82,36,0.13)';
+    ctx.fill('evenodd');
+    // double ink lines
+    ctx.strokeStyle = MAP_WM_INK;
+    ctx.lineJoin = 'miter';
+    ctx.lineWidth = Math.max(1.5, 3 * U);
+    ctx.strokeRect(ox0, oy0, ox1 - ox0, oy1 - oy0);
+    ctx.lineWidth = Math.max(0.8, 1 * U);
+    ctx.strokeRect(ox0 + 4.5 * U, oy0 + 4.5 * U, ox1 - ox0 - 9 * U, oy1 - oy0 - 9 * U);
+    ctx.lineWidth = Math.max(1.2, 2 * U);
+    ctx.strokeRect(x0, y0, S, S);
+    ctx.lineWidth = Math.max(0.7, 0.8 * U);
+    ctx.strokeRect(x0 - 3.5 * U, y0 - 3.5 * U, S + 7 * U, S + 7 * U);
+    // graticule: a tick every 100 m on the inner line
+    ctx.beginPath();
+    const tl = b * 0.22;
+    for (let m = 50; m < WORLD_SIZE; m += 100) {
+      const t = m / WORLD_SIZE * S;
+      ctx.moveTo(x0 + t, y0); ctx.lineTo(x0 + t, y0 - tl);
+      ctx.moveTo(x0 + t, y1); ctx.lineTo(x0 + t, y1 + tl);
+      ctx.moveTo(x0, y0 + t); ctx.lineTo(x0 - tl, y0 + t);
+      ctx.moveTo(x1, y0 + t); ctx.lineTo(x1 + tl, y0 + t);
+    }
+    ctx.lineWidth = Math.max(0.7, 0.9 * U);
+    ctx.stroke();
+    // rune band (between the corner knots)
+    const mid = b * 0.5 + 1.5 * U, hh = b * 0.2;
+    ctx.beginPath();
+    MAP_runeRow(ctx, x0 + 2 * U, y0 - mid, x1 - 2 * U, y0 - mid, hh, 0);
+    MAP_runeRow(ctx, x1 + mid, y0 + 2 * U, x1 + mid, y1 - 2 * U, hh, 1);
+    MAP_runeRow(ctx, x1 - 2 * U, y1 + mid, x0 + 2 * U, y1 + mid, hh, 2);
+    MAP_runeRow(ctx, x0 - mid, y1 - 2 * U, x0 - mid, y0 + 2 * U, hh, 3);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(0.9, hh * 0.3);
+    ctx.strokeStyle = 'rgba(58,36,19,0.88)';
+    ctx.stroke();
+    // corner knots: a square plate with a ring and a woven diamond
+    for (let q = 0; q < 4; q++) {
+      const cx = q & 1 ? x1 + b / 2 : x0 - b / 2, cy = q & 2 ? y1 + b / 2 : y0 - b / 2, h = b * 0.5;
+      ctx.fillStyle = 'rgba(126,82,36,0.22)';
+      ctx.fillRect(cx - h, cy - h, b, b);
+      ctx.lineWidth = Math.max(0.8, 1.1 * U);
+      ctx.strokeStyle = MAP_WM_INK;
+      ctx.strokeRect(cx - h, cy - h, b, b);
+      ctx.beginPath(); ctx.arc(cx, cy, h * 0.62, 0, MAP_TAU); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - h * 0.86); ctx.lineTo(cx + h * 0.86, cy); ctx.lineTo(cx, cy + h * 0.86); ctx.lineTo(cx - h * 0.86, cy); ctx.closePath();
+      ctx.moveTo(cx - h * 0.43, cy - h * 0.43); ctx.lineTo(cx + h * 0.43, cy + h * 0.43);
+      ctx.moveTo(cx + h * 0.43, cy - h * 0.43); ctx.lineTo(cx - h * 0.43, cy + h * 0.43);
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, h * 0.16, 0, MAP_TAU);
+      ctx.fillStyle = '#8c2214'; ctx.fill(); ctx.stroke();
+    }
+    // compass rose in the north-eastern sea, scale bar in the south-western sea
+    MAP_compassRose(ctx, this._wmX(405), this._wmY(-405), S * 0.07, U);
+    MAP_scaleBar(ctx, this._wmX(-505), this._wmY(495), 100 / WORLD_SIZE * S, U);
+    MAP_wmLabel(ctx, 'Nordmeer', this._wmX(-330), this._wmY(-500), S * 0.026, 0.9, true);
+    wm.over = cv;
+  }
+
+  // Fog layer (chart square, backing px): unexplored = dark sepia veil with paper mottling, soft edges.
+  _wmBuildFog() {
+    const wm = this._wm, S = wm.S, P = MAP_FOG_PAD, N = MAP_FOG_N;
+    const img = this._fogImage();
+    if (!wm.fogMask) {
+      const c = document.createElement('canvas');
+      c.width = N + 2 * P; c.height = N + 2 * P;
+      const cx = c.getContext('2d');
+      cx.fillStyle = '#fff';
+      cx.fillRect(0, 0, c.width, c.height);              // opaque rim = unexplored beyond the chart edge
+      wm.fogMask = c;
+      const s = document.createElement('canvas');
+      s.width = c.width; s.height = c.height;
+      wm.fogSoft = s;
+    }
+    if (img) wm.fogMask.getContext('2d').putImageData(img, P, P);
+    const sx = wm.fogSoft.getContext('2d');
+    sx.clearRect(0, 0, wm.fogSoft.width, wm.fogSoft.height);
+    const blur = 'filter' in sx;
+    if (blur) sx.filter = 'blur(1.3px)';
+    sx.drawImage(wm.fogMask, 0, 0);
+    if (blur) sx.filter = 'none';
+    if (!wm.fogComp || wm.fogS !== S) {
+      wm.fogComp = document.createElement('canvas');
+      wm.fogComp.width = S; wm.fogComp.height = S;
+      wm.fogS = S;
+    }
+    const ctx = wm.fogComp.getContext('2d');
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, S, S);
+    ctx.fillStyle = MAP_COL_FOG;
+    ctx.fillRect(0, 0, S, S);
+    const pat = wm.tile ? ctx.createPattern(wm.tile, 'repeat') : null;
+    if (pat) {                                            // mottled like old, smoke-darkened paper
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = pat;
+      ctx.fillRect(0, 0, S, S);
+      ctx.globalAlpha = 1;
+    }
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(wm.fogSoft, P, P, N, N, 0, 0, S, S);
+    ctx.globalCompositeOperation = 'source-over';
+    this._fogDirty = false;
+  }
+
+  _fogHash() {
+    const f = this.fog;
+    let h = 2166136261;
+    for (let i = 0; i < MAP_FOG_BYTES; i++) h = Math.imul(h ^ f[i], 16777619);
+    return h >>> 0;
+  }
+
+  // Share of revealed sample cells around (x, z) (labels fade in as their region is explored).
+  _seenAround(x, z, r) {
+    let n = 0;
+    for (let q = 0; q < 9; q++) {
+      const dx = q % 3 - 1, dz = ((q / 3) | 0) - 1;
+      if (this.isRevealed(x + dx * r, z + dz * r)) n++;
+    }
+    return n / 9;
+  }
+
+  // Draws the whole world map into `canvas` (CONTRACT §21.4). Cheap enough for 4 calls per second: three cached
+  // layers (sheet + chart, fog, frame) plus labels and POIs. Returns true if something was drawn.
+  drawWorldMap(canvas) {
+    if (!canvas || typeof canvas.getContext !== 'function') return false;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    const wm = this._wmTextures();
+    // backing store = CSS size × DPR (≤ 2048), only touched when it changes
+    const cw = canvas.clientWidth, ch = canvas.clientHeight;
+    let ratio = 1;
+    if (cw > 0 && ch > 0) {
+      ratio = clamp(window.devicePixelRatio || 1, 1, 3);
+      if (cw * ratio > MAP_WM_MAX) ratio = MAP_WM_MAX / cw;
+      if (ch * ratio > MAP_WM_MAX) ratio = MAP_WM_MAX / ch;
+      const bw = Math.max(1, Math.round(cw * ratio)), bh = Math.max(1, Math.round(ch * ratio));
+      if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
+      ratio = canvas.width / cw;
+    }
+    const W = canvas.width, H = canvas.height;
+    if (!(W > 8) || !(H > 8)) return false;
+    if (wm.cv !== canvas || wm.W !== W || wm.H !== H) { wm.cv = canvas; this._wmLayout(W, H); }
+    wm.ratio = ratio > 0 ? ratio : 1;
+    if (!wm.under) this._wmBuildUnder();
+    if (!wm.over) this._wmBuildOver();
+    const fh = this._fogHash();
+    if (fh !== wm.fogHash || !wm.fogComp || this._fogDirty) {
+      if (fh !== wm.fogHash && !this._fogDirty) this._fogImg = null;   // somebody wrote `fog` directly → repaint
+      this._wmBuildFog();
+      wm.fogHash = fh;
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(wm.under, 0, 0);
+    ctx.drawImage(wm.fogComp, wm.qx, wm.qy);
+    ctx.drawImage(wm.over, 0, 0);
+    this._wmLabels(ctx);
+    this._wmDrawPois(ctx);
+    return true;
+  }
+
+  // Region names: fade in with the exploration of their surroundings (faintly legible under the fog).
+  _wmLabels(ctx) {
+    const wm = this._wm, w = G.world, px = wm.S * 0.024;
+    if (!w) return;
+    const v = w.village;
+    if (v && Number.isFinite(v.x) && Number.isFinite(v.z)) {
+      // the bay south of the outpost: between the moored ships, or just off the village
+      let bx = v.x, bz = v.z + 62, n = 0, sx = 0, sz = 0;
+      const ships = v.ships;
+      if (ships && ships.length) {
+        for (let i = 0; i < ships.length; i++) { const s = ships[i]; if (s && Number.isFinite(s.x) && Number.isFinite(s.z)) { sx += s.x; sz += s.z; n++; } }
+        if (n) { bx = sx / n - 10; bz = sz / n + 34; }
+      }
+      MAP_wmLabel(ctx, 'Kattegat-Bucht', this._wmX(bx), this._wmY(bz), px, 0.3 + 0.7 * this._seenAround(bx, bz - 20, 25), true);
+    }
+    const sp = w.spawnPoint;
+    if (sp && Number.isFinite(sp.x) && Number.isFinite(sp.z)) {
+      MAP_wmLabel(ctx, 'Strand der Ankunft', this._wmX(sp.x + 36), this._wmY(sp.z + 6), px * 0.86, 0.3 + 0.7 * this._seenAround(sp.x, sp.z, 25), false, 'left');
+    }
+    const nt = this._lblNorth || { x: 0, z: -300 };
+    MAP_wmLabel(ctx, 'Nordtundra', this._wmX(nt.x), this._wmY(nt.z), px * 1.15, 0.3 + 0.7 * this._seenAround(nt.x, nt.z, 40), false);
+  }
+
+  // Collects and draws every point of interest; the list is kept for worldMapPois() / worldMapHit().
+  _wmDrawPois(ctx) {
+    const wm = this._wm, w = G.world, bld = G.building, crs = G.creatures, boats = G.boats, player = G.player;
+    const g = clamp(wm.S / 470, 0.6, 5), ratio = wm.ratio;
+    const pois = [];
+    const add = (kind, id, x, z, label, travel) => {
+      const p = { kind, id, x, z, label, travel: travel || null, cx: this._wmX(x) / ratio, cy: this._wmY(z) / ratio };
+      pois.push(p);
+      return p;
+    };
+    const glow = (spr, x, y, r, a) => { if (!spr) return; ctx.globalAlpha = a; ctx.drawImage(spr, x - r, y - r, r * 2, r * 2); ctx.globalAlpha = 1; };
+    const at = (x, y, k) => { ctx.save(); ctx.translate(x, y); ctx.scale(k, k); };
+    const fin = Number.isFinite;
+    const gl = this._wmGlows();
+
+    // Small POIs that would vanish under the player arrow (bed, companions, own boat nearby …) move out to a ring
+    // around it along their true bearing; several of them fan out so they never stack. Sets nx/ny (drawn position).
+    const pl = player && player.pos && fin(player.pos.x) && fin(player.pos.z) ? player : null;
+    const pmx = pl ? this._wmX(pl.pos.x) : 0, pmy = pl ? this._wmY(pl.pos.z) : 0, nudgeR = MAP_WM_NUDGE * g;
+    const used = this._wmNudgeA || (this._wmNudgeA = new Float32Array(16));
+    let nUsed = 0, nx = 0, ny = 0;
+    const nudge = (mx, my) => {
+      nx = mx; ny = my;
+      if (!pl) return;
+      const dx = mx - pmx, dy = my - pmy, d = Math.sqrt(dx * dx + dy * dy);
+      if (d >= nudgeR) return;
+      let a = d > 0.5 * g ? Math.atan2(dy, dx) : -0.75;
+      for (let t = 0; t < 10; t++) {
+        let clash = false;
+        for (let j = 0; j < nUsed; j++) {
+          let da = Math.abs(a - used[j]) % MAP_TAU;
+          if (da > Math.PI) da = MAP_TAU - da;
+          if (da < 0.62) { clash = true; break; }
+        }
+        if (!clash) break;
+        a += 0.66;
+      }
+      if (nUsed < used.length) used[nUsed++] = a;
+      nx = pmx + Math.cos(a) * nudgeR; ny = pmy + Math.sin(a) * nudgeR;
+    };
+    const drawnAt = (p) => { p.cx = nx / ratio; p.cy = ny / ratio; return p; };
+
+    // runestones: read ones grey, unread ones glowing — only where the fog is lifted (or once read)
+    const stones = w ? w.runestones : null;
+    if (stones) {
+      for (let i = 0; i < stones.length; i++) {
+        const rs = stones[i];
+        if (!rs || !rs.pos || !fin(rs.pos.x) || !fin(rs.pos.z)) continue;
+        if (!rs.read && !this.isRevealed(rs.pos.x, rs.pos.z)) continue;
+        nudge(this._wmX(rs.pos.x), this._wmY(rs.pos.z));
+        const x = nx, y = ny;
+        const orange = rs.color === 0xff7a1e;
+        if (!rs.read) glow(orange ? gl.orange : gl.blue, x, y, 13 * g, 0.75);
+        at(x, y, g * 1.15);
+        MAP_runeMark(ctx, 0, 0, rs.read ? MAP_COL_RUNE_READ : (orange ? MAP_COL_RUNE_ORANGE : MAP_COL_RUNE_BLUE));
+        ctx.restore();
+        drawnAt(add('runestone', 'runestone:' + (rs.id !== undefined ? rs.id : i), rs.pos.x, rs.pos.z, 'Runenstein', null));
+      }
+    }
+
+    // rune altars: the village altar + own `rune_altar` pieces
+    const v = w ? w.village : null;
+    const altar = v ? v.altar : null;
+    const drawAltar = (x, z, id, mx0, my0) => {
+      nudge(mx0, my0);
+      const mx = nx, my = ny;
+      glow(gl.violet, mx, my, 12 * g, 0.8);
+      at(mx, my, g * 1.05);
+      MAP_altarGlyph(ctx);
+      ctx.restore();
+      const p = add('altar', id, x, z, 'Runen-Opferaltar', null);
+      p.cx = mx / ratio; p.cy = my / ratio;                 // where it is drawn (may sit on the village badge's rim)
+    };
+    const pieces = bld && bld.pieces;
+    if (pieces) {
+      for (let i = 0; i < pieces.length; i++) {
+        const p = pieces[i];
+        if (!p || p.id !== 'rune_altar' || p._dead || !p.pos || !fin(p.pos.x) || !fin(p.pos.z)) continue;
+        drawAltar(p.pos.x, p.pos.z, 'altar:' + (p.uid !== undefined ? p.uid : i), this._wmX(p.pos.x), this._wmY(p.pos.z));
+      }
+    }
+
+    // beds (the home bed within 3.4 m of the respawn point golden) — fast-travel targets
+    const beds = bld && typeof bld.beds === 'function' ? bld.beds() : null;
+    if (beds && beds.length) {
+      const spn = player && player.spawn ? player.spawn : null;
+      let home = -1;
+      if (spn && fin(spn.x) && fin(spn.z)) {
+        let best = 3.4 * 3.4;
+        for (let i = 0; i < beds.length; i++) {
+          const b = beds[i];
+          if (!b) continue;
+          const dx = b.x - spn.x, dz = b.z - spn.z, d2 = dx * dx + dz * dz;
+          if (d2 < best) { best = d2; home = i; }
+        }
+      }
+      for (let i = 0; i < beds.length; i++) {
+        const b = beds[i];
+        if (!b || !fin(b.x) || !fin(b.z) || i === home) continue;
+        nudge(this._wmX(b.x), this._wmY(b.z));
+        at(nx, ny, g * 1.05);
+        MAP_house(ctx, 0, 0, 1, MAP_COL_BED);
+        ctx.restore();
+        drawnAt(add('bed', 'bed:' + i, b.x, b.z, 'Bett', { x: b.x, z: b.z, yaw: 0 }));
+      }
+      if (home >= 0) {
+        const b = beds[home];
+        nudge(this._wmX(b.x), this._wmY(b.z));
+        const mx = nx, my = ny;
+        glow(gl.gold, mx, my, 11 * g, 0.8);
+        at(mx, my, g * 1.2);
+        MAP_house(ctx, 0, 0, 1, MAP_COL_HOME);
+        ctx.restore();
+        drawnAt(add('home', 'bed:' + home, b.x, b.z, 'Zuhause (Bett)', { x: b.x, z: b.z, yaw: 0 }));
+      }
+    }
+
+    // boats (not the one the player sits in)
+    const own = player ? player.boat : null;
+    const bl = boats ? boats.list : null;
+    if (bl) {
+      for (let i = 0; i < bl.length; i++) {
+        const b = bl[i];
+        if (!b || b === own || !b.pos || !fin(b.pos.x) || !fin(b.pos.z)) continue;
+        // the legend's brown karve with its sail (upright; the blue minimap hull read like a runestone mark)
+        nudge(this._wmX(b.pos.x), this._wmY(b.pos.z));
+        at(nx, ny, g * 0.95);
+        MAP_shipGlyph(ctx);
+        ctx.restore();
+        drawnAt(add('boat', 'boat:' + (b.id !== undefined ? b.id : i), b.pos.x, b.pos.z, 'Karve', null));
+      }
+    }
+
+    // tamed companions (green) and elementals (their element colour with a ring)
+    const list = crs ? crs.list : null;
+    if (list) {
+      const EL = typeof ELEMENTALS !== 'undefined' ? ELEMENTALS : null;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || !c.tamed || c.alive === false || c.state === 'dead' || !c.pos || !fin(c.pos.x) || !fin(c.pos.z)) continue;
+        nudge(this._wmX(c.pos.x), this._wmY(c.pos.z));
+        const mx = nx, my = ny;
+        const form = c.elem && EL ? EL[c.species] : null;
+        const name = typeof c.displayName === 'function' ? c.displayName() : (c.name || (c.def && c.def.name) || 'Gefährte');
+        if (form) {
+          const col = form.css || '#b48cff';
+          at(mx, my, g);
+          ctx.lineWidth = 3.4; ctx.strokeStyle = MAP_INK;
+          ctx.beginPath(); ctx.arc(0, 0, 6.4, 0, MAP_TAU); ctx.stroke();
+          ctx.lineWidth = 1.7; ctx.strokeStyle = col;
+          ctx.beginPath(); ctx.arc(0, 0, 6.4, 0, MAP_TAU); ctx.stroke();
+          MAP_dot(ctx, 0, 0, 3.4, col, MAP_INK);
+          ctx.restore();
+          drawnAt(add('elemental', 'creature:' + (c.id !== undefined ? c.id : i), c.pos.x, c.pos.z, name, null));
+        } else {
+          at(mx, my, g);
+          MAP_dot(ctx, 0, 0, 3.3, MAP_COL_TAMED, MAP_COL_TAMED_EDGE);
+          ctx.restore();
+          drawnAt(add('companion', 'creature:' + (c.id !== undefined ? c.id : i), c.pos.x, c.pos.z, name, null));
+        }
+      }
+    }
+
+    // the outpost (always visible) — fast-travel target
+    if (v && fin(v.x) && fin(v.z)) {
+      const mx = this._wmX(v.x), my = this._wmY(v.z);
+      glow(gl.gold, mx, my, 16 * g, 0.85);
+      at(mx, my, g * 1.55);
+      MAP_villageBadge(ctx, 0, 0, 1, 1, -0.9);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+      if (altar && fin(altar.x) && fin(altar.z)) {
+        // the altar stands inside the outpost: under the badge it moves out to the badge's rim (true bearing)
+        let ax = this._wmX(altar.x), ay = this._wmY(altar.z);
+        const dx = ax - mx, dy = ay - my, d = Math.sqrt(dx * dx + dy * dy), rim = (MAP_VIL_R + 0.75) * 1.55 * g + 3.2 * g;
+        if (d < rim) {
+          const ux = d > 0.5 ? dx / d : -0.6, uy = d > 0.5 ? dy / d : 0.8;
+          ax = mx + ux * rim; ay = my + uy * rim;
+        }
+        drawAltar(altar.x, altar.z, 'altar:village', ax, ay);
+      }
+      const tr = v.travel;
+      const travel = tr && fin(tr.x) && fin(tr.z) ? { x: tr.x, z: tr.z, yaw: fin(tr.yaw) ? tr.yaw : 0 } : { x: v.x, z: v.z, yaw: 0 };
+      // hit radius = the drawn badge (its rim reaches ≈ 16 CSS px on large windows, more than MAP_WM_HIT)
+      add('village', 'village', v.x, v.z, 'Kattegat-Außenposten', travel).hr = (MAP_VIL_R * 1.55 * g + 1.5) / ratio;
+    }
+
+    // the alpha beast of the tavern rumour (always visible)
+    const rc = crs && typeof crs.rumorTarget === 'function' ? crs.rumorTarget() : null;
+    if (rc && rc.alive !== false && rc.state !== 'dead' && rc.pos && fin(rc.pos.x) && fin(rc.pos.z)) {
+      const mx = this._wmX(rc.pos.x), my = this._wmY(rc.pos.z);
+      glow(gl.red, mx, my, 18 * g, 0.95);
+      at(mx, my, g * 1.3);
+      ctx.lineWidth = 1.4; ctx.strokeStyle = MAP_COL_RUMOR_EYE;
+      ctx.beginPath(); ctx.arc(0, 0, 8.2, 0, MAP_TAU); ctx.stroke();
+      MAP_skull(ctx, 0, 0, 1);
+      ctx.restore();
+      const def = rc.def || (typeof CREATURE_DEFS !== 'undefined' ? CREATURE_DEFS[rc.species] : null);
+      add('rumor', 'rumor', rc.pos.x, rc.pos.z, 'Gerücht: Alpha-' + (def && def.name ? def.name : 'Bestie'), null).hr = (9.5 * 1.3 * g) / ratio;
+    }
+
+    // the player on top: golden arrow (heading of boat / mount / player) on a light ring
+    if (player && player.pos && fin(player.pos.x) && fin(player.pos.z)) {
+      const mount = player.mount || null, boat = player.boat || null;
+      let yaw = boat ? boat.yaw : (mount ? mount.yaw : player.yaw);
+      if (!fin(yaw)) yaw = 0;
+      const mx = this._wmX(player.pos.x), my = this._wmY(player.pos.z);
+      glow(gl.white, mx, my, 14 * g, 0.55);
+      at(mx, my, g);
+      ctx.lineWidth = 3; ctx.strokeStyle = MAP_INK;
+      ctx.beginPath(); ctx.arc(0, 0, 11, 0, MAP_TAU); ctx.stroke();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = MAP_COL_ARROW_R;
+      ctx.beginPath(); ctx.arc(0, 0, 11, 0, MAP_TAU); ctx.stroke();
+      ctx.rotate(Math.PI - yaw);
+      const k = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(0, -8.8 * k); ctx.lineTo(4.7 * k, 5.6 * k); ctx.lineTo(0, 2.1 * k); ctx.lineTo(-4.7 * k, 5.6 * k);
+      ctx.closePath();
+      ctx.lineJoin = 'round'; ctx.lineWidth = 2.4; ctx.strokeStyle = MAP_INK; ctx.stroke();
+      ctx.fillStyle = player.dead ? MAP_COL_ARROW_DEAD_R : MAP_COL_ARROW_R; ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, -8.8 * k); ctx.lineTo(0, 2.1 * k); ctx.lineTo(-4.7 * k, 5.6 * k);
+      ctx.closePath();
+      ctx.fillStyle = player.dead ? MAP_COL_ARROW_DEAD_L : MAP_COL_ARROW_L; ctx.fill();
+      ctx.restore();
+      add('player', 'player', player.pos.x, player.pos.z, 'Du', null);
+    }
+    ctx.globalAlpha = 1;
+    this._wmPois = pois;
+  }
+
+  // Glow sprites for the world map (built once, scaled on use).
+  _wmGlows() {
+    const wm = this._wm;
+    if (!wm.glows) {
+      wm.glows = {
+        gold: MAP_glowSprite(1, 32, 255, 214, 110, 0.85),
+        violet: MAP_glowSprite(1, 32, 186, 120, 255, 0.85),
+        blue: MAP_glowSprite(1, 32, 90, 190, 255, 0.85),
+        orange: MAP_glowSprite(1, 32, 255, 150, 40, 0.9),
+        red: MAP_glowSprite(1, 32, 255, 60, 30, 0.95),
+        white: MAP_glowSprite(1, 32, 255, 246, 214, 0.9)
+      };
+    }
+    return wm.glows;
+  }
+
+  // POIs of the last drawWorldMap(): [{ kind, id, x, z, label, travel: {x, z, yaw} | null, cx, cy }] (cx/cy in CSS px).
+  worldMapPois() { return this._wmPois; }
+
+  // The POI under (cssX, cssY) of the canvas: nearest within 14 CSS px (or the drawn radius `hr` of a big badge),
+  // fast-travel targets preferred. null if none.
+  worldMapHit(canvas, cssX, cssY) {
+    cssX = Number(cssX); cssY = Number(cssY);
+    if (!Number.isFinite(cssX) || !Number.isFinite(cssY)) return null;
+    const pois = this._wmPois;
+    let best = null, bd = Infinity, bestT = null, bdT = Infinity;
+    for (let i = 0; i < pois.length; i++) {
+      const p = pois[i], dx = p.cx - cssX, dy = p.cy - cssY, d2 = dx * dx + dy * dy;
+      // big badges (village, rumour) carry their drawn radius `hr`; everything else MAP_WM_HIT
+      const hr = p.hr > MAP_WM_HIT ? p.hr : MAP_WM_HIT;
+      if (!(d2 <= hr * hr)) continue;
+      if (d2 < bd) { bd = d2; best = p; }
+      if (p.travel && d2 < bdT) { bdT = d2; bestT = p; }
+    }
+    return bestT || best;
   }
 }

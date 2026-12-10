@@ -45,9 +45,15 @@ const PLY_CAM_LENS_W = 0.32;            // half width / half height of the lens 
 const PLY_CAM_LENS_H = 0.2;             // blockers (a little more than the near plane at the widest FOV)
 const PLY_CAM_HOLD = 0.3;               // s the arm stays in after a village wall let go of it (no pumping at wall edges)
 const PLY_CAM_BOAT = 10;
-const PLY_CAM_MOUNT = { horse: 7, bear: 8, mammoth: 13 };          // spring-arm length
-const PLY_CAM_MOUNT_H = { horse: 1.05, bear: 1.15, mammoth: 0.4 }; // pivot height above the rider's hips (mammoth: low, so the
+const PLY_CAM_MOUNT = { horse: 7, bear: 8, mammoth: 13, wolf: 6.2 };          // spring-arm length
+const PLY_CAM_MOUNT_H = { horse: 1.05, bear: 1.15, mammoth: 0.4, wolf: 1.0 }; // pivot height above the rider's hips (mammoth: low, so the
                                                                    // animal itself is framed above the hotbar and not hidden behind it)
+const PLY_SENS_MIN = 0.3;               // v4: range of G.input.sensitivity (mouse look multiplier)
+const PLY_SENS_MAX = 2.5;
+const PLY_TRAVEL_RINGS = [0, 0.75, 1.5, 2.25, 3, 4, 5, 6, 7, 8];   // v4: ring radii of the fast-travel free-spot search (≤ 8 m)
+const PLY_TRAVEL_WADE = 0.6;            // v4 fix round: a ridden animal deeper than this in water blocks fast travel
+const PLY_NO_HIT = { noHit: true };     // v4 fix round: applyDamage option of the fall damage (not a fight)
+const PLY_TRAVEL_SAFE = 8;              // v4: seconds after the last hit before travelling is allowed (fallback without inCombat)
 const PLY_INTRO_BLEND = 2.0;            // s: cinematic camera → gameplay camera after the start click
 
 const PLY_TORCH_INTENSITY = 46;
@@ -152,6 +158,7 @@ class PlayerController {
     this._spawnProt = 0;
     this._stamDelay = 0;
     this._sinceHurt = 99;
+    this._sinceHit = 99;                               // v4 fix round: only hits (creatures, projectiles, plain applyDamage) — the combat timer
     this._useCd = 0;
     this._useFails = 0;                                // refusals that cannot resolve themselves while LMB is held (no ammo)
     this._tiredTold = false;                           // the "too exhausted" hint was shown for the current press
@@ -168,6 +175,7 @@ class PlayerController {
     this._lowHunger = false; this._lowThirst = false;
     this._rideSpeed = 0;
     this._pendingMount = null; this._pendingBoat = null;
+    this._tSpot = { x: 0, y: 0, z: 0 };                // v4: result of the fast-travel spot search (reused)
 
     // equipment currently shown on the model
     this._eqDirty = true;
@@ -319,6 +327,7 @@ class PlayerController {
     if (this._faceCam > 0) this._faceCam -= dt;
     if (this._coldNoteCd > 0) this._coldNoteCd -= dt;
     if (this._sinceHurt < 999) this._sinceHurt += dt;
+    if (this._sinceHit < 999) this._sinceHit += dt;
   }
 
   // Start screen: the Viking waits on the beach while the camera drifts over the bay.
@@ -718,7 +727,7 @@ class PlayerController {
       this.shake(0.45);
       PLY_sfx('hurt', 0.9);
       if (G.ui && typeof G.ui.flashDamage === 'function') G.ui.flashDamage();
-      this.applyDamage(dmg);
+      this.applyDamage(dmg, PLY_NO_HIT);                         // a fall is no fight: no fast-travel block
     }
   }
 
@@ -1240,8 +1249,10 @@ class PlayerController {
 
     // ── mouse look + zoom ────────────────────────────────────────────────────────────────────
     if (inp.gameplay() && !this.dead) {
-      this.camYaw = PLY_wrapAngle(this.camYaw - inp.mouseDX * PLY_SENS);
-      this.camPitch = clamp(this.camPitch + inp.mouseDY * PLY_SENS, PLY_PITCH_MIN, PLY_PITCH_MAX);
+      // v4: per-machine mouse sensitivity (settings); the raw accumulation in core stays unscaled
+      const s = clamp(PLY_num(inp.sensitivity, 1) || 1, PLY_SENS_MIN, PLY_SENS_MAX);
+      this.camYaw = PLY_wrapAngle(this.camYaw - inp.mouseDX * PLY_SENS * s);
+      this.camPitch = clamp(this.camPitch + inp.mouseDY * PLY_SENS * s, PLY_PITCH_MIN, PLY_PITCH_MAX);
       if (inp.wheel !== 0 && !G.building.active) this.zoom = clamp(this.zoom + inp.wheel * 0.1, 0.6, 1.8);
     }
 
@@ -1538,13 +1549,15 @@ class PlayerController {
     return true;
   }
 
-  // Raw damage (after all reductions). Handles hit feedback and death.
-  applyDamage(amount) {
+  // Raw damage (after all reductions). Handles hit feedback and death. opts.noHit (fall damage): pauses the
+  // regeneration like any damage but does not count as a hit for timeSinceHurt() (the fast-travel combat block).
+  applyDamage(amount, opts) {
     if (this.dead) return;
     const n = PLY_num(amount, 0);
     if (!(n > 0)) return;
     this.hp -= n;
     this._sinceHurt = 0;
+    if (!(opts && opts.noHit)) this._sinceHit = 0;
     if (n >= 2) {
       this.shake(clamp(n / 70, 0.08, 0.5));
       if (!this.rolling && this.model) this.model.play('hurt', 0.35);
@@ -1667,7 +1680,7 @@ class PlayerController {
     this._slope = 0;
     this._spawnProt = 3;
     this.invulnerable = true;
-    this._iframes = 0; this._stamDelay = 0; this._sinceHurt = 99; this._coldTimer = 0; this._plunge = 0;
+    this._iframes = 0; this._stamDelay = 0; this._sinceHurt = 99; this._sinceHit = 99; this._coldTimer = 0; this._plunge = 0;
     this._warnHunger = 0; this._warnThirst = 0; this._warnCold = 0; this._warnDrown = 0;
     this._lowHunger = false; this._lowThirst = false;
     this._jumpBuf = 0; this._rollBuf = 0; this._useCd = 0.3;
@@ -1812,6 +1825,140 @@ class PlayerController {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v4: fast travel (world map)
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Seconds since the player was last HIT (creature / projectile / plain applyDamage; 99 after load / respawn).
+  // Fall damage and raw meat pause the regeneration (_sinceHurt) but are no fight, so they do not count here.
+  timeSinceHurt() { return this._sinceHit; }
+
+  // Whether the world map may send the player somewhere right now. Fresh { ok, reason } (German reason, '' when ok).
+  canFastTravel() {
+    let reason = '';
+    if (this.dead) reason = 'Im Tod gibt es keine Reise.';
+    else if (this.boat) reason = 'Nicht vom Boot aus – geh erst an Land.';
+    else if (this.swimming || this._mountWading()) reason = 'Nicht im Wasser.';
+    else if (G.building && G.building.active) reason = 'Beende zuerst den Baumodus.';
+    else {
+      const cb = G.combat;
+      const fight = cb && typeof cb.inCombat === 'function' ? !!cb.inCombat() : this._sinceHit < PLY_TRAVEL_SAFE;
+      if (fight) reason = 'Im Kampf ist keine Schnellreise möglich!';
+    }
+    return { ok: reason === '', reason };
+  }
+
+  // The ridden animal stands in water deeper than PLY_TRAVEL_WADE (a mammoth wades up to ≈ 2.3 m without the rider
+  // swimming): counts as „im Wasser“ for fast travel. A mount on a deck / bridge above the water is not wading.
+  _mountWading() {
+    const m = this.mount, w = G.world;
+    if (!m || !m.pos || !w || typeof w.getHeight !== 'function') return false;
+    const h = PLY_num(w.getHeight(m.pos.x, m.pos.z), 0);
+    return h < WATER_LEVEL - PLY_TRAVEL_WADE && PLY_num(m.pos.y, 0) < WATER_LEVEL + 0.1;
+  }
+
+  // Free standable spot for a body of radius rw (world) / rb (structures) within 8 m of (x, z): rings around the
+  // target, first candidate ahead along yaw. Not in water, not on a cliff side, not pushed by trees / rocks /
+  // village solids / own buildings. Result in this._tSpot; false if there is none.
+  _findTravelSpot(x, z, yaw, rw, rb) {
+    const w = G.world, bld = G.building, v = PLY_v2, out = this._tSpot;
+    const canBld = !!bld && typeof bld.collide === 'function';
+    const canFloor = !!bld && typeof bld.getFloorHeight === 'function';
+    const canSlope = typeof w.getSlope === 'function';
+    const canCol = typeof w.collide === 'function';
+    for (let ri = 0; ri < PLY_TRAVEL_RINGS.length; ri++) {
+      const r = PLY_TRAVEL_RINGS[ri];
+      const n = r === 0 ? 1 : Math.max(8, Math.ceil(PLY_TAU * r / 0.9));
+      for (let i = 0; i < n; i++) {
+        const a = yaw + i * PLY_TAU / n;
+        const cx = clamp(x + Math.sin(a) * r, -PLY_WORLD_LIMIT, PLY_WORLD_LIMIT);
+        const cz = clamp(z + Math.cos(a) * r, -PLY_WORLD_LIMIT, PLY_WORLD_LIMIT);
+        let h = PLY_num(w.getHeight(cx, cz), NaN);
+        if (!(h === h)) continue;
+        // a bed may stand on a foundation: probe upwards for the first floor above the terrain
+        let floor = false;
+        if (canFloor) {
+          for (let k = 0; k <= 12; k++) {
+            const f = bld.getFloorHeight(cx, cz, h + k * 0.5);
+            if (f > h) { h = f; floor = true; break; }
+          }
+        }
+        if (!floor) {
+          if (h < WATER_LEVEL + 0.05) continue;                          // water / wet shallows
+          if (canSlope && PLY_num(w.getSlope(cx, cz), 0) > 1.05) continue;
+        }
+        v.set(cx, h, cz);
+        if (canCol) w.collide(v, rw);
+        if (canBld) bld.collide(v, rb);
+        const dx = v.x - cx, dz = v.z - cz;
+        if (!(dx * dx + dz * dz < 1e-4)) continue;                         // something solid is here
+        out.x = cx; out.y = h; out.z = cz;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Moves the player (and the animal he rides) to a free spot within 8 m of (x, z). Re-checks canFastTravel().
+  fastTravel(x, z, yaw = this.yaw) {
+    if (!this.model) return false;
+    if (!this.canFastTravel().ok) return false;
+    x = PLY_num(x, NaN); z = PLY_num(z, NaN);
+    if (!(x === x) || !(z === z)) return false;
+    yaw = PLY_wrapAngle(PLY_num(yaw, this.yaw));
+    const m = this.mount, pos = this.pos;
+    let rw = PLY_RADIUS, rb = PLY_RADIUS;
+    if (m) {
+      const dr = m.def && m.def.radius > 0 ? m.def.radius : 0.7;
+      rw = clamp(PLY_num(m.collR, dr * 0.6), PLY_RADIUS, 1.2);
+      rb = clamp(PLY_num(m.bldR, rw), rw, 1.8);
+    }
+    if (!this._findTravelSpot(clamp(x, -PLY_WORLD_LIMIT, PLY_WORLD_LIMIT), clamp(z, -PLY_WORLD_LIMIT, PLY_WORLD_LIMIT), yaw, rw, rb)) {
+      PLY_notify('Am Ziel ist kein freier Platz – die Reise ist nicht möglich.', 'warn');
+      return false;
+    }
+    const s = this._tSpot;
+    // not on the target itself (a bed, a crowded spot): face the target — the traveller looks at the bed / house and
+    // the camera behind him stays clear of its walls (beds travel with yaw 0, which would face away from many huts)
+    {
+      const tx = clamp(x, -PLY_WORLD_LIMIT, PLY_WORLD_LIMIT) - s.x, tz = clamp(z, -PLY_WORLD_LIMIT, PLY_WORLD_LIMIT) - s.z;
+      if (tx * tx + tz * tz > 1) yaw = Math.atan2(tx, tz);
+    }
+    const fromX = m && m.pos ? m.pos.x : pos.x, fromZ = m && m.pos ? m.pos.z : pos.z;
+    if (m && m.pos) {
+      // the animal travels along: put it down on the spot, all motion stopped, then reseat the rider
+      m.pos.set(s.x, s.y, s.z);
+      if (typeof m.groundY === 'number') m.groundY = s.y;
+      if (typeof m.speed === 'number') m.speed = 0;
+      if (typeof m.kx === 'number') m.kx = 0;
+      if (typeof m.kz === 'number') m.kz = 0;
+      if (typeof m.air === 'number') m.air = 0;
+      if (typeof m.airV === 'number') m.airV = 0;
+      if (typeof m.yawVel === 'number') m.yawVel = 0;
+      if (typeof m._ayaw === 'number') m._ayaw = NaN;              // (structure guard: no "previous yaw" from the old place)
+      m.yaw = yaw;
+      if (m.model && m.model.group) m.model.group.rotation.y = yaw;
+      this._seatOnMount();
+      this._rideSpeed = 0;
+    } else {
+      pos.set(s.x, s.y, s.z);
+      this.yaw = yaw;
+      this._ground = s.y;
+    }
+    this.vel.set(0, 0, 0);
+    this.speed = 0;
+    this.onGround = true; this.swimming = false; this.drowning = false; this.sliding = false;
+    this.rolling = false; this.sprinting = false;
+    this._slope = 0; this._coyote = 0; this._jumpBuf = 0; this._rollBuf = 0; this._plunge = 0;
+    this.interactTarget = null;
+    // camera snapped behind the traveller
+    this.camYaw = this.yaw;
+    this._camSnap = true;
+    this._trauma = 0;
+    G.events.emit('playerTeleported', { fromX, fromZ, x: s.x, z: s.z });
+    PLY_sfx('travel', 0.9);
+    return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
   // save / load
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   serialize() {
@@ -1846,7 +1993,7 @@ class PlayerController {
     this.rolling = false; this.blocking = false; this.sprinting = false; this.sliding = false; this.aiming = false;
     this.swimming = false; this.drowning = false; this.exhausted = false; this.cold = false; this.freezing = false;
     this.invulnerable = false; this.dead = false;
-    this._iframes = 0; this._spawnProt = 0; this._stamDelay = 0; this._sinceHurt = 99; this._useCd = 0.3; this._eatCd = 0;
+    this._iframes = 0; this._spawnProt = 0; this._stamDelay = 0; this._sinceHurt = 99; this._sinceHit = 99; this._useCd = 0.3; this._eatCd = 0;
     this._jumpBuf = 0; this._rollBuf = 0; this._rollCd = 0; this._coyote = 0; this._faceCam = 0; this._plunge = 0;
     this._coldTimer = 0; this._coldNoteCd = 0; this._xpAcc = 0; this._rideSpeed = 0; this._trauma = 0; this._slope = 0;
     this._warnHunger = 0; this._warnThirst = 0; this._warnCold = 0; this._warnDrown = 0;
@@ -1936,7 +2083,11 @@ class PlayerController {
         if (Array.isArray(list) && typeof cs.mount === 'function') {
           for (let i = 0; i < list.length; i++) {
             const c = list[i];
-            if (c && c.id === mid && c.tamed && c.saddled && c.alive !== false) { cs.mount(c); break; }
+            if (!c || c.id !== mid) continue;
+            // v4: elementals ride without a saddle → ask the creature (canRide), fall back to the v1 rule
+            const ride = typeof c.canRide === 'function' ? !!c.canRide() : (c.tamed && c.saddled);
+            if (ride && c.alive !== false) cs.mount(c);
+            break;
           }
         }
       } else if (bid !== null && bid !== undefined && !this.boat && !this.dead) {

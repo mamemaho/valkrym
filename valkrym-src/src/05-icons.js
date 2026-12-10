@@ -1116,6 +1116,231 @@ const ICO_DRAW = (function () {
     l('M10.5 36.5C13.5 38 17 38 20 36.5M9 41.5C12.5 43.5 18 43.5 22 41.5', '#59617c', 1.2) +
     l('M37 25C38.8 26.6 39.2 29 38.2 31M41 23.5C43.6 26 44.2 30 42.6 33.4', K.u3, 1.6) + dot(34.6, 27.4, 1, K.u3);
 
+  // ═══ v4 – save slots, world map, elemental companions (CONTRACT §21.12) ══════════════════════
+  // flame in any colours, base at (x, y), leaning by `r` degrees (same outline as flame())
+  const flameC = (x, y, k, r, a, b, cc) => g('translate(' + x + ' ' + y + ') rotate(' + r + ') scale(' + k + ')',
+    p('M0-33C6-25 13-20 11-10C10-3 5 0 0 0C-5 0-11-3-11-10C-12-17-7-19-6-26C-3-23-2-26 0-33Z', a) +
+    h('M0-23C4-18 7-14 6-9C5.5-5 3-2.5 0-2.5C-3-2.5-6-5-6-9C-6-13-3-15 0-23Z', b) +
+    h('M0-14C2-11 3-9 3-7a3 3 0 0 1-6 0C-3-9-2-11 0-14Z', cc));
+  // carved rune: dark cut + glowing fill + bright core line (as era1 / quest)
+  const rune = (d, col, hi, w) => l(d, O, n((w || 2.1) + 2.2)) + l(d, col, w || 2.1) + (hi ? l(d, hi, 0.8) : '');
+  // faint elemental aura behind a creature head
+  // ground shadow (ellipse without outline)
+  const shadowE = (x, y, rx, ry) => '<ellipse cx="' + x + '" cy="' + y + '" rx="' + rx + '" ry="' + ry + '" fill="#000" stroke="none" opacity="0.45"/>';
+  const aura = (col) => dot(24, 24, 22, col, 0.16) + dot(24, 24, 17, col, 0.12);
+  // dashed stroke
+  const dash = (d, col, w, da) => '<path d="' + d + '" stroke="' + col + '" stroke-width="' + w + '" stroke-dasharray="' + da + '"/>';
+  // fat arrow pointing up, centred on its own origin (≈ 16 × 21)
+  const fatArrow = (a, hi) => p('M0-10.5L8-1.5H3.6V10.5H-3.6V-1.5H-8Z', a) + h('M0-8.4L-5.6-2.4H-2.4V9.4H-.2Z', hi, 0.8);
+
+  // rune altar: stepped granite platform, monolith with blue runes, offering slab with orange runes, ember bowl, rune posts
+  D.rune_altar = () =>
+    dot(24, 14, 13, K.u2, 0.16) +
+    p('M3 45.5L5 40.5H43L45 45.5Z', K.g1) + h('M5.6 41.2H42.4L42.9 42.5H5.1Z', K.g2) +
+    p('M7 40.5L9 36.5H39L41 40.5Z', K.g2) + h('M9.6 37.2H38.4L38.9 38.4H9.1Z', K.g3) +
+    // monolith
+    p('M16.5 36.5L15.8 12L19.5 4.5L28.5 3.5L32.2 11L31.5 36.5Z', K.g2) +
+    h('M16.6 12.2L20 5.3L24.2 4.9L20.6 12.4L20.1 35.8H17.3Z', K.g3) + h('M28.1 4.3L31.4 11.2L30.8 35.8H27.8L28.5 11.6Z', K.g1) +
+    rune('M24 8.5V22M24 12.5L20 8.8M24 12.5L28 8.8M21 17.5L24 20L27 17.5', K.u2, K.u3, 2) +
+    // rune posts with glowing caps
+    both(p('M5.5 37V24.5L8 22L10.5 24.5V37Z', K.g2) + h('M6.2 24.8L8 23V36.3H6.2Z', K.g3) + l('M6.5 29.5H9.5M6.5 33H9.5', K.u2, 1.1) +
+      dot(8, 20, 3.6, K.u2, 0.35) + c(8, 20, 1.9, K.u3) + dot(7.5, 19.5, 0.6, '#fff')) +
+    // offering slab
+    p('M13.5 28.5H34.5L36.5 31.5H11.5Z', K.g3) + p('M11.5 31.5H36.5V36.5H11.5Z', K.g2) + h('M33.2 32.2H35.8V35.8H33.2Z', K.g1) +
+    l('M15 32.8V35.2M15 33.6L16.8 32.8M19.5 32.8L21.3 35.2M21.3 32.8L19.5 35.2M27.2 32.8V35.2M27.2 32.8L29 34L27.2 35.2M31.2 35.2L32.4 32.8', K.fo, 1.5) +
+    l('M15 33V35M27.2 33V35', K.fy, 0.6) +
+    // ember bowl + offerings
+    flame(24, 27.2, 0.33) +
+    p('M19.2 26.6C19.5 30.4 28.5 30.4 28.8 26.6Z', K.s1) + e(24, 26.6, 4.8, 1.3, '#2a1208') + h('M20.4 27.6C21.6 28.8 26.4 28.8 27.6 27.6', K.s2) +
+    c(15.8, 29.3, 1.3, K.b3) + c(32.4, 29.2, 1.3, K.b3) + dot(15.4, 28.9, 0.5, HI) +
+    dot(12, 9, 1, K.u3) + dot(36.5, 7, 0.9, K.u3) + dot(39, 13, 0.8, K.u3, 0.8);
+
+  // fire steed: dark horse head with a burning mane, glowing eye, ember veins
+  D.elem_fire = () => {
+    const mane = flameC(13, 44.5, 0.5, -20, K.fo, K.fm, K.fy) + flameC(13.2, 35.5, 0.5, -30, K.fo, K.fm, K.fy) +
+      flameC(14.8, 27, 0.46, -36, K.fo, K.fm, K.fy) + flameC(18.8, 19.5, 0.42, -36, K.fo, K.fm, K.fy) + flameC(21.5, 13, 0.3, -12, K.fo, K.fm, K.fy);
+    return aura(K.fo) + mane +
+      p('M22.5 13L24.5 5L28 11.5Z', '#2a1810') +
+      p('M11 46.5C11 35 13 25 19 17.5L18 5.5L24 12C29.5 12 34 16 36.5 22L44 32C46 35 45 39.5 41.5 40.5C38.5 41.5 35.5 40.5 33.5 37.5L27.5 33.5C25.5 38 25.5 42 26.5 46.5Z', '#3a2418') +
+      h('M19 8.2L23 12.8C19.5 14.8 16.5 19.5 14.6 25C15 20.5 17 17.5 19.8 15.4Z', '#5e3826') +
+      h('M25 13.2C29.5 13.6 33 17 35 22L37.5 25.5C33 22.5 29 21.5 25.5 22.5C23.5 19.5 23.8 16 25 13.2Z', '#5e3826') +
+      h('M38.5 28.5L43 32.6C44.6 35 44 38.6 41.2 39.5C38.8 40.3 36.2 39.4 34.4 37C37 36.5 39 33 38.5 28.5Z', '#24150d') +
+      h('M12.8 46C12.8 38 13.8 32 16 26.5C17.5 33 20 38 24 40.5C23.5 42.5 23.6 44.5 24 46Z', '#24150d') +
+      l('M15.5 43C16.5 39 16 35 18.5 31.5M20.5 25C22 27.5 24.5 28.5 27 28.5M33 26.5C35 28 37.5 28.2 39.5 30', K.fo, 1.2) +
+      l('M15.8 41.5C16.4 39 16.3 36.5 17.6 34M33.4 26.9C35 28 36.8 28.3 38.4 29.3', K.fy, 0.6) +
+      l('M27.5 33.5C26 30.5 25.8 27.5 26.6 25', O, 1, 0.5) +
+      dot(30, 23, 3.6, K.fm, 0.45) + e(30, 23, 2, 2.3, K.fy) + dot(29.5, 22.3, 0.8, '#fff') +
+      e(41.2, 35.3, 1.1, 1.6, K.fo) + dot(41.2, 35.6, 0.5, K.fy) + l('M36 39.5C37.5 38.6 39 38.4 40.5 38.6', O, 1.1) +
+      dot(5, 9, 1, K.fy) + dot(9.5, 4, 0.8, K.fm) + dot(36, 9, 0.9, K.fm) + dot(43, 21, 0.8, K.fy);
+  };
+
+  // frost bear: blue-white fur, icicle crown, ice-rune marks, glowing ice eyes
+  D.elem_frost = () =>
+    aura(K.u2) +
+    p('M17 13L19 3.5L22 12.5Z', '#e4f4ff') + h('M19 3.5L22 12.5H19.6Z', '#8ec8ee') +
+    p('M21.5 11.5L24 1.5L26.5 11.5Z', '#f2faff') + h('M24 1.5L26.5 11.5H24Z', '#a6dcff') +
+    p('M26 12.5L29 3.5L31 13Z', '#e4f4ff') + h('M29 3.5L31 13H28.6Z', '#8ec8ee') +
+    both(c(11.5, 13, 6, '#b8d6ea') + dot(11.5, 13.5, 3, '#7fa3c0')) +
+    p('M24 45.5C13.5 45.5 6 38 6 27.5C6 17 13.5 10.5 24 10.5C34.5 10.5 42 17 42 27.5C42 38 34.5 45.5 24 45.5Z', '#b8d6ea') +
+    h('M24 11.5C15 11.5 8 17 7.2 26C9 19 15 14.5 24 14.5C33 14.5 39 19 40.8 26C40 17 33 11.5 24 11.5Z', '#e6f4fc') +
+    h('M41 28C41 37 34 44.5 24 44.5C14 44.5 7 37 7 28C8.5 35.5 15 41 24 41C33 41 39.5 35.5 41 28Z', '#86a9c6') +
+    e(24, 35, 9.5, 8, '#dcedf8') + h('M15.6 33C17 29.5 20.3 27.8 24 27.8C27.7 27.8 31 29.5 32.4 33C30 31 27 30.2 24 30.2C21 30.2 18 31 15.6 33Z', '#f6fbff') +
+    p('M20 30.5C20 28.8 28 28.8 28 30.5C28 33 26 35 24 35C22 35 20 33 20 30.5Z', '#1c2c44') + dot(22.6, 30.8, 0.8, '#6f8fb0') +
+    l('M24 35V38.2M24 38.2C22.5 40.2 20.5 40.4 19 39.4M24 38.2C25.5 40.2 27.5 40.4 29 39.4', O, 1.2) +
+    rune('M24 14.5V22.5M24 17L21 14.6M24 17L27 14.6', K.u2, K.u3, 1.6) +
+    both(l('M8.6 25.5L12.6 27.3M9 30L12.8 30.6M10.4 34.3L13.6 33.4', K.u2, 1.4) + l('M9 25.7L12.2 27.1', K.u3, 0.6)) +
+    both(dot(16.5, 24, 3.4, K.u2, 0.45) + c(16.5, 24, 2, K.u3) + dot(16, 23.4, 0.8, '#fff')) +
+    both(l('M13 20.5C15 19.3 17.5 19.3 19.5 20.6', '#4c6c8c', 1.4)) +
+    l('M40 3.5v5M37.5 6h5M38.2 4.2l3.6 3.6M41.8 4.2l-3.6 3.6', '#eaf8ff', 1) + dot(5, 6, 0.9, '#eaf8ff') + dot(44, 13, 0.8, K.u3);
+
+  // thunder mammoth: storm-grey head, glowing tusks, lightning bolts, sowilo rune
+  D.elem_thunder = () => {
+    const bolt = p('M9.5 1.5L3.5 9H7.2L4 15.5L11.8 7H8L11 1.5Z', '#e8f6ff') + h('M9.5 2.2L4.8 8.3H6L10.2 2.2Z', '#fff');
+    return aura('#bfe6ff') + both(bolt) +
+      both(p('M11.5 14C6.5 12.5 3.5 16 4.5 21.5C5.5 25.5 8.5 27 11.5 26Z', '#3c4354') + h('M10.4 16C7.5 15.6 6 18 6.4 21C6.9 23.4 8.6 24.6 10.4 24.2Z', '#59627a')) +
+      both(
+        p('M17.5 29C17.5 36 13.5 41.5 8 41C3.5 40.5 1.5 36 2.5 30.5C4.5 35 8 36 10.5 33.5C12.5 31.5 12.5 29 12.5 27Z', '#f2faff') +
+        h('M3 32.5C3.6 37 6 40 9.4 40C6.5 38.5 4.5 36 3 32.5Z', '#a6dcff') + l('M4.5 34.6C6 37 8 38 10 37.6', K.u3, 0.8)) +
+      p('M9.5 22C8 12 15 5.5 24 5.5C33 5.5 40 12 38.5 22C37.5 28 34 32 30 33H18C14 32 10.5 28 9.5 22Z', '#4c5468') +
+      h('M24 6.5C16.5 6.5 10.5 11.5 10.5 19.5C12 13.5 17 10 24 10C31 10 36 13.5 37.5 19.5C37.5 11.5 31.5 6.5 24 6.5Z', '#6c7690') +
+      p('M15 9.5L17 3L20 7.5L22 1.5L24 7L26 1.5L28 7.5L31 3L33 9.5L30 12.5L27 10L24 13.5L21 10L18 12.5Z', '#2e3442') +
+      p('M18.5 26.5H29.5C29.5 33 28.5 37.5 27.5 40.5C26.8 43 28.5 44 30.5 43L32 45.5C28 48 21.5 47 21 42C20.6 37.5 19.5 33 18.5 26.5Z', '#4c5468') +
+      h('M19.6 27.3H23C23 33 23.6 38 24 42C24.2 44 25.4 45.4 27 45.8C24 46 22.2 44.4 22 42C21.6 37.5 20.5 33 19.6 27.3Z', '#6c7690') +
+      l('M20.4 31.5H28.8M20.8 35.5H28.2M21.6 39.5H27.4', '#2e3442', 1.1) +
+      rune('M26.2 14.2L21.8 18.6L26.2 20.4L21.8 24.8', '#bfe6ff', '#fff', 1.6) +
+      both(dot(16.2, 21.5, 3.2, K.u2, 0.45) + c(16.2, 21.5, 1.8, K.u3) + dot(15.7, 21, 0.6, '#fff')) +
+      both(l('M2 26.5l1.6 1.6-1.2 1.4 1.8 1.6M13.4 42.6l-1.4 1.6 1.6 1-1 1.8', '#e8f6ff', 1));
+  };
+
+  // shadow wolf (Fenrir): near-black violet head, glowing eyes, smoke wisps
+  D.elem_shadow = () =>
+    aura(K.p2) +
+    dot(9, 42, 4.2, '#2a2038', 0.75) + dot(39, 42, 4.2, '#2a2038', 0.75) + dot(24, 44.5, 3.5, '#2a2038', 0.6) +
+    p('M24 46L17.5 39.5C12 36.5 8 30.5 8.5 23L6 4.5L17 13.5C21 11.8 27 11.8 31 13.5L42 4.5L39.5 23C40 30.5 36 36.5 30.5 39.5Z', '#30273f') +
+    both(h('M8.6 8.4L15 13.8L10.5 19Z', '#120e19')) +
+    h('M24 13C20.5 13 17.5 13.8 16 15L11 21.5C10 27 11.5 31.5 15 35C13.5 27.5 16.5 19 24 13Z', '#4a3c68') +
+    both(h('M8.5 24L5 29L9.5 30L7.5 34.5L12.5 34L13 38L17.5 39.5C13 36.5 9.5 31 8.5 24Z', '#4a3c68')) +
+    both(l('M8.5 24L5 29L9.5 30L7.5 34.5L12.5 34L13 38L17.5 39.5', O)) +
+    p('M24 45.5L18.5 38.5L20.5 27H27.5L29.5 38.5Z', '#4a3d66') + h('M24 44.4L19.6 38.3L21.3 28H24Z', '#62528a') +
+    p('M21 38.5H27L24 43Z', '#0c0912') + l('M24 43V45', O, 1.2) +
+    both(dot(16.3, 25.2, 5.4, K.p2, 0.5) + p('M11.5 22.5L20 25.5L18.5 28.8L13.5 27.6Z', '#e6d2ff') + dot(16.4, 26, 1, K.p1)) +
+    both(l('M10.5 20.5L20.5 23.8', O, 1.6)) +
+    l('M24 15.5V22M24 17.6L21.6 15.6M24 17.6L26.4 15.6', K.p3, 1, 0.8) +
+    l('M4.5 44C7 41.5 5 38.5 8 36.5M43.5 44C41 41.5 43 38.5 40 36.5M3 18C5 15.5 3.5 12.5 6 10.5M45 18C43 15.5 44.5 12.5 42 10.5', K.p3, 1.3, 0.85) +
+    l('M7.5 46C10.5 44.5 12.5 45.5 14.5 44M40.5 46C37.5 44.5 35.5 45.5 33.5 44', K.p2, 1.4, 0.9) +
+    dot(4.5, 31, 0.9, K.p3) + dot(43.5, 31, 0.9, K.p3) + dot(24, 3, 1, K.p3);
+
+  // summon: glowing rune circle on the ground, a spirit flame rising out of it, orbiting runes
+  D.summon = () =>
+    e(24, 38.5, 20.5, 7, '#1b1430') + ring(24, 38.5, 15.5, 4.8, K.u2, 1.4) +
+    l('M7.5 38.5l2-1M11 34.2l1.4 1.2M17.5 32.2l.6 1.6M30.5 32.2l-.6 1.6M37 34.2l-1.4 1.2M40.5 38.5l-2-1', K.u3, 1.2) +
+    l('M15 37.5L17.5 12M33 37.5L30.5 12', K.u3, 1, 0.4) +
+    flameC(24, 39.5, 0.95, 0, K.u2, K.u3, '#f2fbff') +
+    '<path d="M8.6 39.6A15.5 4.8 0 0 0 39.4 39.6" stroke="' + K.u3 + '" stroke-width="1.6"/>' +
+    rune('M6.5 15V22.5M6.5 17.5L9.5 15', K.b3, null, 1.5) + rune('M41.5 13V20.5M39 15.5L44 18', K.b3, null, 1.5) +
+    rune('M37.5 28.5L40.5 25.5L43.5 28.5', K.b3, null, 1.3) + rune('M4.5 28V32.5M4.5 28L7.5 30.2', K.b3, null, 1.3) +
+    dot(24, 3, 1.1, '#f2fbff') + dot(13, 6.5, 0.9, K.u3) + dot(35, 5.5, 0.9, K.u3);
+
+  // world map: unrolled parchment between two rods, island, dotted route to a red cross, fog in one corner
+  D.worldmap = () =>
+    p('M8 8.5C16 7 32 10 40 8.5V40.5C32 42 16 39 8 40.5Z', K.n2) +
+    h('M8.8 9.4C16 8 32 11 39.2 9.4V12C32 13.5 16 10.5 8.8 12Z', '#fbf5e2') +
+    p('M14.5 30C12.5 24 15 17.5 20.5 15.5C24.5 12.5 30.5 13.5 32.5 17.5C35.5 21 35 26.5 31 29.5C28 33.5 24 35 20.5 34.5C17.5 34.5 15.5 32.5 14.5 30Z', '#a9b46a') +
+    h('M16 29.5C14.5 24 16.5 18.5 21 17C19 20 17.8 25 19 30.5C17.8 31 16.8 30.6 16 29.5Z', '#c8d08a') +
+    l('M22 24.5l2-3 2 3M27 22l1.6-2.4L30.2 22M24.5 29.5l1.4-2 1.4 2', K.w1, 1) +
+    l('M12.5 35.5C13 34 15 33.5 16 34.5', '#6f8c90', 1, 0.8) + l('M33 34.5q1.5-1 3 0t3 0M11 18q1.5-1 3 0', '#6f8c90', 1, 0.8) +
+    dash('M10.5 38.5C14 37 17 35.5 19.5 31.5C21.5 28.5 24.5 27 27.5 25.5', K.r2, 1.4, '2 1.8') +
+    l('M26.5 21.5l3.4 3.4M29.9 21.5l-3.4 3.4', K.r2, 1.9) +
+    h('M31 9.6C34 9.6 37.5 9.3 39.2 9V20C36 18.5 33 19 31.5 16.5C30 14 33.5 12.5 31 9.6Z', '#3a2a1a', 0.55) +
+    l('M36 26.5V31.5M33.5 29H38.5', K.w1, 1) + dot(36, 26.5, 0.8, K.r2) +
+    p('M3.5 8C3.5 6 9.5 6 9.5 8V41C9.5 43 3.5 43 3.5 41Z', K.n1) + h('M4.3 8.4H5.8V40.6H4.3Z', K.n2, 0.8) + e(6.5, 8, 3, 1.3, '#d9cba8') +
+    p('M38.5 8C38.5 6 44.5 6 44.5 8V41C44.5 43 38.5 43 38.5 41Z', K.n1) + h('M39.3 8.4H40.8V40.6H39.3Z', K.n2, 0.8) + e(41.5, 8, 3, 1.3, '#d9cba8') +
+    c(6.5, 4.4, 1.5, K.w1) + c(6.5, 44.6, 1.5, K.w1) + c(41.5, 4.4, 1.5, K.w1) + c(41.5, 44.6, 1.5, K.w1);
+
+  // fast travel: a sweeping rune-blue arc ending at a golden waypoint pin
+  D.travel = () =>
+    shadowE(33, 33.5, 6, 1.9) +
+    dash('M4.5 44C5.5 37 9 33.5 14 32', K.n2, 1.3, '1.6 2') +
+    s('M12 32C14 27.5 18 25 23.5 25.5', K.u2, 2.8) +
+    p('M27.4 25.9L21.6 21.4L22.4 29.4Z', K.u2) + h('M26 25.8L22.2 22.8L22.4 25.5Z', K.u3) +
+    l('M3 23.5H9M5 18.5H11M2.5 28.5H6.5', K.u3, 1.3, 0.85) +
+    p('M33 4C27.5 4 23.5 8.2 23.5 13.5C23.5 20.5 33 33 33 33C33 33 42.5 20.5 42.5 13.5C42.5 8.2 38.5 4 33 4Z', K.b2) +
+    h('M33 5C28.4 5 24.6 8.6 24.6 13.5C24.6 17.5 27.5 22.5 30.2 26.5C27.5 21 26.8 17 27 13.5C27.2 9.4 29.4 6.2 33 5Z', K.b3) +
+    h('M41.4 13.5C41.4 19.5 34.5 29 33.2 30.8C35.4 26.5 39 20 39.4 14.2C39.6 10.4 38.4 7.6 36.6 6C39.6 7.4 41.4 10.2 41.4 13.5Z', K.b1) +
+    c(33, 13.5, 4.6, '#1b1611') + l('M33 10.6V16.4M33 12.4L30.9 10.6M33 12.4L35.1 10.6', K.u3, 1.2) +
+    dot(19, 7, 1, K.u3) + dot(14.5, 13, 0.8, K.u3) + dot(44, 32, 0.9, K.b3);
+
+  // save slot: leather-bound saga book with bronze fittings, a rune medallion and a ribbon
+  D.save_slot = () =>
+    p('M12 8H40.5V44.5H12Z', K.n1) + l('M39 10V43M37.4 10V43.6', '#a8956c', 0.9) + h('M12.8 42.4H39.7V43.7H12.8Z', '#a8956c') +
+    p('M30.5 42H34V47L32.25 45.4L30.5 47Z', K.r2) +
+    p('M7.5 4.5H35.5C37 4.5 38 5.5 38 7V40.5C38 42 37 43 35.5 43H7.5Z', K.l2) +
+    h('M8.3 5.3H35.4C36.3 5.3 37 5.9 37.2 6.8H8.3Z', K.l3) + h('M35.6 7.4H37.2V40.6C37.2 41.6 36.5 42.2 35.6 42.2Z', K.l1) +
+    p('M5 4.5H11V43H5Z', K.l1) + h('M5.8 5.3H7.4V42.2H5.8Z', K.l2) + l('M5 10.5H11M5 37H11', K.b2, 1.8) +
+    l('M14.5 9H33.5V38.5H14.5Z', K.b2, 1.1) + l('M16.5 11H31.5V36.5H16.5Z', K.l1, 0.9, 0.8) +
+    p('M38 4.5V11L31.5 4.5Z', K.b2) + p('M38 43V36.5L31.5 43Z', K.b2) + dot(36.3, 6.2, 0.7, HI) +
+    c(24, 23.8, 7.6, K.b2) + h('M24 16.9A6.9 6.9 0 0 0 17.1 23.8H18.6A5.4 5.4 0 0 1 24 18.4Z', HI) + c(24, 23.8, 5.6, '#2c1a10') +
+    l('M24 18.6L27.4 22L21.6 28.4M24 18.6L20.6 22L26.4 28.4', K.u2, 1.8) + l('M24 19.2L26.7 22M24 19.2L21.3 22', K.u3, 0.7) +
+    dot(19.5, 33.5, 0.8, K.b3) + dot(28.5, 33.5, 0.8, K.b3) + dot(19.5, 14, 0.8, K.b3) + dot(28.5, 14, 0.8, K.b3);
+
+  // parchment sheet with a folded corner, rune lines and a wax seal (shared by the file icons)
+  const sheet = () =>
+    p('M6.5 3.5H27.5L35.5 11.5V44.5H6.5Z', K.n2) + h('M7.3 4.3H10V43.7H7.3Z', '#fbf5e2') + h('M32.5 12.3H34.7V43.7H32.5Z', K.n1) +
+    p('M27.5 3.5V11.5H35.5Z', K.n1) + l('M28.6 5.2V10.4H33.8', '#fbf5e2', 0.8, 0.8) +
+    l('M11 15H23M11 19.5H30.5M11 24H28M11 28.5H22.5M11 33H19', '#8f7f5c', 1.4) +
+    c(14.5, 39, 3.4, K.r2) + h('M12.4 37.6A2.6 2.6 0 0 1 15.6 36.6C14.2 37.2 13.2 38.4 13 39.8C12.6 39.2 12.3 38.4 12.4 37.6Z', K.r3) + dot(14.5, 39, 1.2, K.r1);
+  D.file_export = () => sheet() + g('translate(36.5 32.5) rotate(45)', fatArrow(K.b3, HI)) + l('M42.5 41.5v3.6M40.7 43.3h3.6', K.b3, 1.1);
+  D.file_import = () => sheet() + g('translate(35.5 33.5) rotate(225)', fatArrow(K.u2, K.u3)) + l('M42.5 9v3.6M40.7 10.8h3.6', K.u3, 1.1);
+
+  // mouse with a golden wheel + sensitivity arrows
+  D.mouse = () =>
+    s('M24 7C24 4 26 2.5 29 2.5C32 2.5 33.5 4 36 3', K.n1, 1.2) +
+    p('M24 6.5C16.5 6.5 12.5 12 12.5 20V32C12.5 40 17 45.5 24 45.5C31 45.5 35.5 40 35.5 32V20C35.5 12 31.5 6.5 24 6.5Z', '#3a3530') +
+    p('M24 6.5C16.5 6.5 12.5 12 12.5 20H24Z', '#57504a') + h('M14 19.2C14 13.5 17 8.6 22 7.8C18 10 16 14 15.6 19.2Z', '#8a8078') +
+    h('M34.4 21V32C34.4 39 30.4 44 24.4 44.4C29.6 42.6 32.6 37.8 32.6 31V21Z', '#24201c') +
+    l('M12.5 20H35.5M24 6.5V20', O, 1.2) +
+    p('M22.4 10.5H25.6V17.5H22.4Z', K.b2) + l('M22.4 12.3H25.6M22.4 14.2H25.6M22.4 16.1H25.6', K.b1, 0.7) +
+    l('M18 32H30', '#57504a', 1) + dot(24, 37, 1, K.b2) +
+    s('M3 26H9.5M3 26L6 23M3 26L6 29', K.u3, 1.5) + s('M45 26H38.5M45 26L42 23M45 26L42 29', K.u3, 1.5);
+
+  // runestone: Swedish-style stone with a red serpent band and a glowing central rune
+  D.runestone = () =>
+    dot(24, 22, 15, K.u2, 0.14) +
+    p('M10 44L8.5 20C8.5 10 15.5 3.5 24 3.5C32.5 3.5 39.5 10 39.5 20L38 44Z', K.g2) +
+    h('M24 4.5C16.4 4.5 9.8 10.4 9.6 19.8L10.8 41C10.8 26 13 12 24 4.5Z', K.g3) +
+    h('M34 8.4C37 11.6 38.6 15.6 38.4 20L37 43H34.4L35.6 20.4C35.8 15.8 35.4 11.6 34 8.4Z', K.g1) +
+    s('M13.6 42.5V21C13.6 12.8 18.2 8 24 8C29.8 8 34.4 12.8 34.4 21V41', K.r2, 2.8) +
+    l('M13.6 37.5v-1.6M13.6 31.5v-1.6M13.6 25.5v-1.6M14.6 17l.8-1.4M18.2 11.4l1.2-1M24 9.2v-1.6M29.6 10.4l1.2 1M33.4 16.2l.8 1.4M34.4 25.5v-1.6M34.4 31.5v-1.6', '#f2d6c6', 0.9) +
+    p('M11 42.5C11 40 16.2 40 16.2 42.5C16.2 45 13.6 46 13.6 46C13.6 46 11 45 11 42.5Z', K.r2) + dot(12.6, 42.3, 0.6, K.dk) + dot(14.6, 42.3, 0.6, K.dk) +
+    s('M34.4 41C34.4 43.6 36.6 44.4 38.4 43', K.r2, 1.6) +
+    rune('M24 15V36M24 20L19.5 15.5M24 20L28.5 15.5M20 28.5H28', K.u2, K.u3, 2) +
+    p('M3 45.5C5 42.5 8.5 42 11 43.5H37C39.5 42 43 42.5 45 45.5Z', K.m1) + p('M5 45L8 41L10.5 45Z', K.m2) + p('M37.5 45L40.5 41.5L43 45Z', K.m2) +
+    dot(41.5, 8, 1, K.u3) + dot(6.5, 12, 0.9, K.u3);
+
+  // tamed companion: wolf head with a friendly heart badge
+  D.companion = () => g('translate(-.4 .6) scale(.84)', D.wolf()) +
+    c(36.5, 36.5, 8.5, K.m1) + h('M36.5 28.8A7.7 7.7 0 0 0 28.8 36.5H30.3A6.2 6.2 0 0 1 36.5 30.3Z', K.m3) +
+    heart(36.5, 36.6, 0.88, K.r2, '#f58a78');
+
+  // extras for the world-map legend
+  D.player = () =>
+    shadowE(24, 42.5, 10, 2.4) +
+    p('M24 3.5L39 41L24 32.5L9 41Z', K.b3) + h('M24 6.8L37 39.3L24 32Z', K.b2) + h('M24 8L13.5 34.5L15.6 34.6L24 12.4Z', HI) +
+    l('M24 6.5V32', K.b1, 1, 0.7);
+  D.home = () =>
+    p('M9 24H39V44H9Z', K.w2) + seams(9, 39, 24, 44, 5) +
+    p('M3.5 27L24 9L44.5 27L41.5 29L24 14L6.5 29Z', '#7a6232') +
+    p('M24 9L6.5 24.5H41.5Z', '#9c8040') + h('M24 10.4L9.6 23.2H14.5L24 14.6Z', '#c2a560') +
+    l('M12 21.5H36M16 17.5H32M20 13.5H28', '#5e4a24', 1) +
+    s('M24 9L19.5 3.5M24 9L28.5 3.5', K.w1, 1.6) + dot(19.2, 3.2, 0.9, K.b3) + dot(28.8, 3.2, 0.9, K.b3) +
+    p('M20 31H28V44H20Z', '#2a1208') + h('M21 32H27V44H21Z', K.fm) + h('M22.4 35H25.6V44H22.4Z', K.fy) +
+    p('M3 43.5H45V46H3Z', K.w1);
+  D.fog = () =>
+    p('M8 36C3.5 36 2.5 30 6.5 28.5C5.5 23 11.5 20 15.5 22.5C17 16 25.5 14 29.5 19C33 16 39.5 18 39.5 23.5C44.5 23.5 46 30 42 32.5C43 36 40 38 37 37.5Z', '#4a4038') +
+    h('M7.5 28.6C7 24.5 11.5 22.3 15 24C16.6 18.4 23.6 16.5 27.6 20.4C23 19 19 21.4 17.4 25.4C14 23.8 9.8 25 7.5 28.6Z', '#6e6256') +
+    l('M10 32C14 30.5 18 31 21 33M24 28.5C27.5 27 31.5 27.5 34 29.5', '#2e2822', 1.2) +
+    l('M6 42H22M27 42H42M12 46H34', '#6e6256', 1.6, 0.8);
+
   return D;
 })();
 
@@ -1134,7 +1359,14 @@ const ICO_ALIAS = {
   silver: 'hacksilver', coin: 'hacksilver', coins: 'hacksilver', money: 'hacksilver', wallet: 'hacksilver', gold: 'gold_coin',
   smith: 'npc_smith', stable: 'npc_stable', stablemaster: 'npc_stable', inn: 'npc_inn', innkeeper: 'npc_inn', tavern: 'npc_inn',
   captain: 'npc_captain', berserker: 'buff_berserker', skald: 'buff_skald', hunt: 'quest_hunt', gather: 'quest_gather',
-  quests: 'quest', queststone: 'quest', kattegat: 'village', travel: 'voyage', rumour: 'rumor', treasure_chest: 'treasure'
+  quests: 'quest', queststone: 'quest', kattegat: 'village', rumour: 'rumor', treasure_chest: 'treasure',
+  // v4 – save slots, world map, elementals (travel is its own icon since v4; voyages keep 'voyage')
+  altar: 'rune_altar', runenaltar: 'rune_altar', map: 'worldmap', world_map: 'worldmap', weltkarte: 'worldmap', karte: 'worldmap',
+  fast_travel: 'travel', fasttravel: 'travel', schnellreise: 'travel', waypoint: 'travel', save: 'save_slot', slot: 'save_slot',
+  savegame: 'save_slot', autosave: 'save_slot', export: 'file_export', download: 'file_export', import: 'file_import', upload: 'file_import',
+  file: 'file_export', sensitivity: 'mouse', maus: 'mouse', runestone_read: 'runestone', runenstein: 'runestone', thunder: 'elem_thunder',
+  lightning: 'elem_thunder', shadow: 'elem_shadow', spirit: 'summon', spirits: 'summon', elemental: 'summon', elementals: 'summon',
+  dismiss: 'summon', ritual: 'rune_altar', companion_tamed: 'companion', pet: 'companion', bed_home: 'home', unexplored: 'fog', you: 'player'
 };
 
 const ICO_bodyCache = new Map();          // canonical id → svg body

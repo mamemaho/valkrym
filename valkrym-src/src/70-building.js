@@ -45,6 +45,17 @@ const BLD_CUT_ROOF_LIFT = 0.6;           // … dropping from this far above its
 const BLD_CUT_ROOF_K = 0.3;              // … starting when the walls are this close to full height (fold progress k)
 const BLD_CUT_ARM_PAD = 0.35;            // clearance of the camera arm when testing whether a building would block it
 const BLD_CUT_KNEE_PAD = 0.15;           // camera clearance above a cut knee wall (view raycast; the lens near plane is 0.25 m)
+// v4 (CONTRACT §21.5 / §21.10)
+const BLD_REFUND = 0.8;                  // share of the building cost handed back on demolish (floored per item)
+const BLD_ALTAR_RANGE = 60;              // rune altars animate within this distance of the player
+const BLD_ALTAR_NEAR = 12;               // … and glow brighter ("near") within this distance
+const BLD_ALTAR_FLARE_R = 3;             // a 'ritualDone' within this distance of an altar makes it flare …
+const BLD_ALTAR_FLARE_T = 3;             // … decaying over this many seconds
+const BLD_HL_RED = 0xff4a3a;             // demolish highlight: outline / fill colours
+const BLD_HL_FILL = 0xff3a2a;
+const BLD_HL_FILL_OP = 0.31;            // fill opacity pulses 0.24–0.38 (0.12–0.22 was barely visible on dark wood in daylight)
+const BLD_HL_FILL_PULSE = 0.07;
+const BLD_HL_BLOCK = 0xffb040;           // … amber when the aimed piece cannot be torn down right now
 
 // Per-material texture tile size in metres (default 1.3)
 const BLD_UV_TILE = { thatch: 1.7, stone: 0.9, rock: 1.1, hide: 1.1, fur: 0.9, leather: 0.8, iron: 0.6, ironDark: 0.6,
@@ -100,6 +111,8 @@ const BLD_DEFS = {
                  interact: 'chest', ir: 0.5 },
   bed:         { kind: 'free', hx: 0.66, hz: 1.16, y0: -0.4, y1: 0.75, br: 1.35, boxes: [[0, 0, 0.62, 1.12]], maxSlope: 0.45, solid: true,
                  interact: 'bed', ir: 0.8 },
+  rune_altar:  { kind: 'free', hx: 1.3, hz: 1.3, y0: -0.4, y1: 2.4, br: 1.85, circle: 1.15, maxSlope: 0.45, solid: true,
+                 interact: 'altar', ir: 1.2 },
   karve:       { kind: 'ship', hx: 1.2, hz: 3.4, y0: -0.5, y1: 2, br: 3.6 }
 };
 
@@ -112,7 +125,8 @@ const BLD_LABELS = {
   doorOpen: '[E] Tür öffnen',
   doorClose: '[E] Tür schließen',
   torchOn: '[E] Fackel entzünden',
-  torchOff: '[E] Fackel löschen'
+  torchOff: '[E] Fackel löschen',
+  altar: '[E] Runen-Opferaltar – Seelen-Ritual'
 };
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -892,6 +906,122 @@ function BLD_addGhostMeshes(parent, parts, mat) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
+// Rune altar (CONTRACT §21.5). The look comes from Models.createRuneAltar({ variant: 'piece' }); the procedural stand-in
+// below (same footprint ≈ 2.6 × 2.6 m, 2.4 m, same `update(dt, t, { flare, near })` interface) is only used when that
+// factory is missing or fails, so a placed altar is never invisible.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function BLD_geoAltar() {
+  const b = new BLD_Builder(7020), P8 = Math.PI / 8;
+  // two octagonal granite steps (the lower one reaches into the ground)
+  b.cyl('rock', 1.2, 1.3, 0.62, 8, 0, -0.11, 0, 0, P8, 0, 0.74);
+  b.cyl('rock', 0.96, 1.03, 0.2, 8, 0, 0.3, 0, 0, P8, 0, 0.86);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * BLD_TAU + P8;
+    b.box('stone', 0.52, 0.1, 0.2, Math.sin(a) * 1.1, 0.24, Math.cos(a) * 1.1, 0, a, 0, b.t(0.12, 0.8));
+  }
+  // monolith at the back + its weathered cap
+  b.box('rock', 0.64, 1.86, 0.3, 0, 1.33, -0.5, 0, 0, 0, 0.7);
+  b.box('rock', 0.5, 0.12, 0.26, 0, 2.3, -0.5, 0, 0, 0.06, 0.62);
+  b.ico('rock', 0.2, 1.3, 0.5, 0.7, 0.04, 2.36, -0.5, 0, 0.3, 0, 0.66);
+  // offering slab on two blocks, ember bowl, a few coins
+  for (let s = -1; s <= 1; s += 2) b.box('stone', 0.2, 0.1, 0.4, s * 0.38, 0.45, 0.38, 0, 0, 0, 0.7);
+  b.box('stone', 1.1, 0.14, 0.56, 0, 0.57, 0.38, 0, 0, 0, 0.92);
+  b.cyl('iron', 0.21, 0.13, 0.13, 8, 0, 0.705, 0.38, 0, 0, 0, 0.7, 0x6a6e76);
+  b.cyl('ember', 0.17, 0.17, 0.03, 8, 0, 0.76, 0.38, 0, 0, 0, 1);
+  for (let i = 0; i < 4; i++) b.cyl('iron', 0.045, 0.045, 0.012, 7, 0.32 + (i % 2) * 0.09, 0.647 + i * 0.004, 0.26 + i * 0.05, 0, 0, 0, 1.2, 0xd8b04a);
+  // four rune posts on the upper step
+  for (let sx = -1; sx <= 1; sx += 2) {
+    for (let sz = -1; sz <= 1; sz += 2) b.cyl('stone', 0.065, 0.09, 0.84, 6, sx * 0.66, 0.82, sz * 0.66, 0, 0, 0, b.t(0.1, 0.78));
+  }
+  return b.build();
+}
+
+// Glowing parts (rune strokes, post caps): built with placeholder material keys 'runeBlue' / 'runeOrange'.
+function BLD_geoAltarGlow() {
+  const b = new BLD_Builder(7021);
+  const fz = -0.5 + 0.15 + 0.008;                           // front face of the monolith
+  const ys = [0.86, 1.3, 1.74, 2.1];
+  for (let i = 0; i < ys.length; i++) {
+    const y = ys[i], v = i % 2 ? -1 : 1;
+    b.box('runeBlue', 0.034, 0.3, 0.012, 0, y, fz, 0, 0, 0, 1, 0xffffff, true);
+    b.box('runeBlue', 0.03, 0.17, 0.012, v * 0.06, y + 0.06, fz, 0, 0, v * 0.62, 1, 0xffffff, true);
+    b.box('runeBlue', 0.03, 0.17, 0.012, -v * 0.06, y - 0.06, fz, 0, 0, v * 0.62, 1, 0xffffff, true);
+  }
+  for (let sx = -1; sx <= 1; sx += 2) {
+    for (let sz = -1; sz <= 1; sz += 2) b.ico('runeBlue', 0.075, 1, 1.4, 1, sx * 0.66, 1.29, sz * 0.66, 0, 0.4, 0);
+  }
+  const sz = 0.38 + 0.28 + 0.008;                           // front face of the offering slab
+  for (let i = -1; i <= 1; i++) {
+    b.box('runeOrange', 0.026, 0.1, 0.012, i * 0.3, 0.57, sz, 0, 0, 0, 1, 0xffffff, true);
+    b.box('runeOrange', 0.022, 0.07, 0.012, i * 0.3 + 0.03, 0.59, sz, 0, 0, -0.7, 1, 0xffffff, true);
+  }
+  return b.build();
+}
+
+function BLD_fallbackAltar() {
+  const S = BLD_S;
+  if (!S.geo.rune_altar) { S.geo.rune_altar = BLD_geoAltar(); S.geo.rune_altarGlow = BLD_geoAltarGlow(); }
+  const group = new THREE.Group();
+  group.name = 'runeAltar:piece';
+  BLD_addMeshes(group, S.geo.rune_altar, true);
+  // per-instance glow materials (each altar pulses / flares on its own)
+  const blue = new THREE.MeshBasicMaterial({ color: 0x6fc4ff, toneMapped: false });
+  const orange = new THREE.MeshBasicMaterial({ color: 0xff8a3a, toneMapped: false });
+  const cB = new THREE.Color(0x6fc4ff), cO = new THREE.Color(0xff8a3a);
+  const glow = S.geo.rune_altarGlow;
+  for (let i = 0; i < glow.length; i++) {
+    const m = new THREE.Mesh(glow[i].geo, glow[i].mat === 'runeOrange' ? orange : blue);
+    m.matrixAutoUpdate = false;
+    group.add(m);
+  }
+  const fl = new THREE.Group();
+  fl.position.set(0, 0.77, 0.38);
+  const spec = BLD_FIRE.torch_stand.flames;
+  for (let i = 0; i < spec.length; i++) {
+    const sp = spec[i], m = new THREE.Mesh(S.flameGeo[sp[5]], S.flameMat);
+    m.position.set(sp[0], sp[1], sp[2]);
+    m.scale.set(sp[3] * 2.4, sp[4], sp[3] * 2.4);
+    m.renderOrder = 13;
+    fl.add(m);
+  }
+  group.add(fl);
+  return {
+    group, flames: fl, _bld: true,
+    update(dt, t, o) {
+      const flare = o && o.flare > 0 ? o.flare : 0, near = !!(o && o.near);
+      let k = (0.6 + 0.4 * (0.5 + 0.5 * Math.sin(t * 2.1))) * (near ? 1 : 0.85) + flare * 1.5;
+      if (k > 2.5) k = 2.5;
+      blue.color.copy(cB).multiplyScalar(k);
+      orange.color.copy(cO).multiplyScalar(k);
+      const fy = (0.85 + 0.2 * Math.sin(t * 13.7) * Math.sin(t * 7.1 + 1)) * (1 + flare * 1.2), fw = 1 + flare * 0.6;
+      fl.scale.set(fw, fy, fw);
+      fl.rotation.y = t * 1.7;
+    },
+    dispose() { blue.dispose(); orange.dispose(); }
+  };
+}
+
+// One altar look: Models first, the stand-in otherwise. Never throws.
+function BLD_altarModel() {
+  const M = typeof Models !== 'undefined' ? Models : null;
+  if (M && typeof M.createRuneAltar === 'function') {
+    let m = null;
+    try { m = M.createRuneAltar({ variant: 'piece' }); }
+    catch (err) { m = null; }
+    if (m && m.group && m.group.isObject3D) return m;
+  }
+  return BLD_fallbackAltar();
+}
+
+// Releases what an altar piece owns itself (only the stand-in has per-instance materials; Models' geometry and
+// materials are cached and shared → never disposed here).
+function BLD_freeAltar(p) {
+  const a = p._altar;
+  p._altar = null;
+  if (a && a._bld && typeof a.dispose === 'function') a.dispose();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
 // Particle pool (world-space point sprites with per-particle size + alpha): smoke (normal blending) and sparks (additive)
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 class BLD_Particles {
@@ -1049,6 +1179,12 @@ class BuildingSystem {
     this._ghostMatShip = null;           // double-sided twin (the hull strakes of the boat model are single sheets)
     this._ghostFresh = true;
     this._hl = null;                     // outline around the aimed piece
+    this._hlFill = null;                 // translucent box around the aimed piece (v4, 'bld:aimedFill')
+    this.aimedBlock = '';                // why the aimed piece cannot be torn down right now ('' = demolishable)
+    this._aimedLast = null;              // aimedBlock is cached for this piece …
+    this._aimedDirty = true;             // … until a piece is added / removed
+    this._altars = [];                   // placed rune altars (animated within BLD_ALTAR_RANGE)
+    this._altarOpt = { flare: 0, near: false };
     this._lights = [];
     this._slots = [];
     this._near = [];
@@ -1110,16 +1246,27 @@ class BuildingSystem {
     this._ghostMat = new THREE.MeshBasicMaterial({ color: 0x5fe08a, transparent: true, opacity: 0.45, depthWrite: true, fog: false });
     this._ghostMatShip = new THREE.MeshBasicMaterial({ color: 0x5fe08a, transparent: true, opacity: 0.45, depthWrite: true, fog: false, side: THREE.DoubleSide });
     for (const id in BLD_DEFS) {
-      if (BLD_DEFS[id].kind !== 'ship') this._ghosts[id] = this._makeGhost(id);
+      if (BLD_DEFS[id].kind !== 'ship' && id !== 'rune_altar') this._ghosts[id] = this._makeGhost(id);   // karve / altar: lazily
     }
 
-    // outline box for the demolish target
-    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
-    const hl = this._hl = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0xff7a4a, transparent: true, opacity: 0.55, depthWrite: false, fog: false }));
+    // outline box + translucent fill for the demolish target (red; amber while it cannot be torn down)
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const edges = new THREE.EdgesGeometry(box);
+    const hl = this._hl = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: BLD_HL_RED, transparent: true, opacity: 0.75, depthWrite: false, fog: false }));
     hl.name = 'bld:aimed';
     hl.visible = false;
     hl.renderOrder = 11;
     root.add(hl);
+    const fill = this._hlFill = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: BLD_HL_FILL, transparent: true, opacity: BLD_HL_FILL_OP, depthWrite: false, fog: false }));
+    fill.name = 'bld:aimedFill';
+    fill.visible = false;
+    fill.renderOrder = 11;
+    fill.castShadow = false;
+    fill.receiveShadow = false;
+    root.add(fill);
+
+    // a finished Seelen-Ritual makes the altar it was performed at flare up (CONTRACT §21.5)
+    if (G.events && typeof G.events.on === 'function') G.events.on('ritualDone', (e) => this._onRitualDone(e));
 
     // the fixed pool of fire lights (never added/removed afterwards)
     for (let i = 0; i < BLD_LIGHTS; i++) {
@@ -1159,10 +1306,29 @@ class BuildingSystem {
     return g;
   }
 
+  // The rune altar ghost is one more altar instance whose meshes all use the ghost material (glow sprites / points /
+  // lines hidden), built on first use.
+  _makeAltarGhost() {
+    const g = new THREE.Group(), mat = this._ghostMat;
+    g.name = 'ghost:rune_altar';
+    g.visible = false;
+    const model = BLD_altarModel();
+    model.group.traverse((o) => {
+      if (o.isMesh) { o.material = mat; o.castShadow = false; o.receiveShadow = false; o.renderOrder = 12; }
+      else if (o.isSprite || o.isPoints || o.isLine) o.visible = false;
+    });
+    if (model._bld && typeof model.dispose === 'function') model.dispose();   // its glow materials are not used by the ghost
+    g.add(model.group);
+    this._root.add(g);
+    this._ghosts.rune_altar = g;
+    return g;
+  }
+
   // The karve ghost reuses the boat model (built lazily on first use).
   _ghostFor(id) {
     let g = this._ghosts[id];
     if (g) return g;
+    if (id === 'rune_altar') return this._makeAltarGhost();
     const def = BLD_DEFS[id];
     if (!def || def.kind !== 'ship') return null;
     const mat = this._ghostMatShip;
@@ -1211,6 +1377,10 @@ class BuildingSystem {
       p._cs = 1;                         // walls: current visual height factor
       p._ry = 0;                         // roofs: lift while settling back onto the walls (m)
     }
+    if (id === 'rune_altar') {
+      p._altar = null;                   // the look (Models.createRuneAltar … .update), set by _buildMesh
+      p._flare = 0;                      // 1 right after a Seelen-Ritual at this altar, decays over BLD_ALTAR_FLARE_T
+    }
     if (id === 'chest') {
       p.inv = new Inventory(16, p);
       p._lid = null; p._lidT = 0; p._lidOpen = false; p._lidHold = 0;
@@ -1244,6 +1414,8 @@ class BuildingSystem {
     if (def.interact) this._inters.push(p);
     if (def.station) this._stations.push(p);
     if (id === 'bed') this._beds.push({ x, z });
+    if (p._altar !== undefined) this._altars.push(p);
+    this._aimedDirty = true;
     if (def.kind !== 'roof') this._hashAdd(p);
     if (def.kind === 'foundation' || def.kind === 'wall' || def.kind === 'roof') this._compDirty = true;
     return p;
@@ -1252,7 +1424,11 @@ class BuildingSystem {
   _buildMesh(p) {
     const id = p.id, g = new THREE.Group(), geo = BLD_S.geo;
     g.name = 'piece:' + id;
-    BLD_addMeshes(g, geo[id], true);
+    if (id === 'rune_altar') {
+      const alt = BLD_altarModel();
+      g.add(alt.group);
+      p._altar = alt;
+    } else BLD_addMeshes(g, geo[id], true);
     if (id === 'doorframe') {
       const d = new THREE.Group();
       d.position.set(-0.61, 0.03, 0);
@@ -1311,6 +1487,9 @@ class BuildingSystem {
     p._comp = null;
     const rm = (arr) => { const i = arr.indexOf(p); if (i >= 0) arr.splice(i, 1); };
     rm(this.pieces); rm(this._found); rm(this._walls); rm(this._roofs); rm(this._fires); rm(this._inters); rm(this._stations); rm(this._anims); rm(this._pops);
+    rm(this._altars);
+    this._aimedDirty = true;
+    if (p._altar) BLD_freeAltar(p);
     if (p.id === 'bed') this._rebuildBeds();
     if (p._keys) {
       for (let i = 0; i < p._keys.length; i++) {
@@ -1408,11 +1587,14 @@ class BuildingSystem {
       const p = this.pieces[i];
       p._dead = true;
       if (p.mesh && p.mesh.parent) p.mesh.parent.remove(p.mesh);
+      if (p._altar) BLD_freeAltar(p);
       p.mesh = null;
       p._keys = null;
       p._comp = null;
     }
     this.pieces.length = 0;
+    this._altars.length = 0;
+    this._aimedDirty = true; this._aimedLast = null; this.aimedBlock = '';
     this._comps.length = 0;
     this._compDirty = true;
     this._cutIn = null; this._cutFull = null; this._cutOpen = null; this._cutHold = null; this._cutLeave = 0;
@@ -1429,6 +1611,7 @@ class BuildingSystem {
     if (this._smoke) this._smoke.clear();
     if (this._sparks) this._sparks.clear();
     if (this._hl) this._hl.visible = false;
+    if (this._hlFill) this._hlFill.visible = false;
   }
 
   _hashAdd(p) {
@@ -1972,9 +2155,12 @@ class BuildingSystem {
     this.ghostValid = false;
     this.ghostReason = '';
     this.aimed = null;
+    this.aimedBlock = '';
+    this._aimedLast = null;
     if (this._ghost) this._ghost.visible = false;
     this._ghost = null;
     if (this._hl) this._hl.visible = false;
+    if (this._hlFill) this._hlFill.visible = false;
     if (this._promptOn) {
       this._promptOn = false;
       if (G.ui && typeof G.ui.setPrompt === 'function') G.ui.setPrompt(null);
@@ -2082,6 +2268,32 @@ class BuildingSystem {
     return '';
   }
 
+  // Whether the chest's contents plus the demolish refund fit into the player's bag together (stacks topped up
+  // first, then empty slots; currency goes to the wallet). Reuses one Map (called on X only).
+  _chestFits(p, bp) {
+    const inv = G.inv, need = this._fitMap || (this._fitMap = new Map());
+    need.clear();
+    const slots = p.inv.slots;
+    for (let i = 0; i < slots.length; i++) { const s = slots[i]; if (s && s.count > 0) need.set(s.id, (need.get(s.id) || 0) + s.count); }
+    for (const it in bp.cost) {
+      const n = Math.floor(bp.cost[it] * BLD_REFUND + 1e-9);
+      if (n > 0) need.set(it, (need.get(it) || 0) + n);
+    }
+    let slotsNeeded = 0;
+    for (const [id, total] of need) {
+      const def = ITEMS[id];
+      if (!def) continue;
+      if (def.type === 'currency') continue;                       // the wallet takes it
+      const max = def.stack > 0 ? def.stack : 1;
+      let room = 0;
+      if (max > 1) for (let i = 0; i < inv.size; i++) { const s = inv.slots[i]; if (s && s.id === id) room += Math.max(0, max - s.count); }
+      const rest = total - room;
+      if (rest > 0) slotsNeeded += Math.ceil(rest / max);
+    }
+    need.clear();
+    return slotsNeeded <= inv.freeSlots();
+  }
+
   demolishAimed() {
     if (!this._ready) return false;
     const p = this._computeAimed();
@@ -2089,14 +2301,16 @@ class BuildingSystem {
     const why = this._demolishBlock(p);
     if (why) { this._fail(why); return false; }
     const bp = BUILD_PIECES[p.id];
-    // a chest hands its contents back first; if they do not fit, it stays
+    // a chest hands its contents back first; if they do not fit, it stays. Contents AND the 80 % refund must fit
+    // together (checked before anything moves) — otherwise the refund of a just-emptied chest would be thrown away.
     if (p.inv && !p.inv.isEmpty()) {
+      if (!this._chestFits(p, bp)) { this._fail('Inventar voll – Inhalt und Material der Truhe passen nicht ins Gepäck'); return false; }
       for (let i = 0; i < p.inv.size; i++) p.inv.transferTo(G.inv, i);
       if (!p.inv.isEmpty()) { this._fail('Inventar voll – die Truhe ist noch nicht leer'); return false; }
     }
     let text = '', lost = false;
     for (const it in bp.cost) {
-      const n = Math.floor(bp.cost[it] * 0.5);
+      const n = Math.floor(bp.cost[it] * BLD_REFUND + 1e-9);      // 80 % (CONTRACT §21.10); epsilon: 0.8 is not exact in binary
       if (!(n > 0)) continue;
       const left = G.inv.add(it, n);
       if (left > 0) lost = true;
@@ -2174,10 +2388,49 @@ class BuildingSystem {
     else {
       if (this._ghost && this._ghost.visible) { this._ghost.visible = false; this._ghostFresh = true; }
       if (this._hl.visible) this._hl.visible = false;
+      if (this._hlFill.visible) this._hlFill.visible = false;
+      if (this.aimedBlock !== '') { this.aimedBlock = ''; this._aimedLast = null; }
     }
     if (this._pops.length) this._updatePops(dt);
     if (this._anims.length) this._updateAnims(dt);
     this._updateFires(dt);
+    if (this._altars.length) this._updateAltars(dt);
+  }
+
+  // Rune altars: glow pulse / ember flame of every altar within BLD_ALTAR_RANGE of the player, flare after a ritual.
+  _updateAltars(dt) {
+    const list = this._altars, pl = G.player;
+    const ref = pl && pl.pos ? pl.pos : (G.camera ? G.camera.position : null);
+    const o = this._altarOpt, t = this._time, R2 = BLD_ALTAR_RANGE * BLD_ALTAR_RANGE, N2 = BLD_ALTAR_NEAR * BLD_ALTAR_NEAR;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (p._flare > 0) { p._flare -= dt / BLD_ALTAR_FLARE_T; if (p._flare < 0) p._flare = 0; }
+      const a = p._altar;
+      if (!a || p._altarOff || !ref || typeof a.update !== 'function') continue;
+      const dx = p.pos.x - ref.x, dz = p.pos.z - ref.z, d2 = dx * dx + dz * dz;
+      if (d2 > R2) continue;
+      o.flare = p._flare;
+      o.near = d2 <= N2;
+      try { a.update(dt, t, o); }
+      catch (err) { p._altarOff = true; }                 // a broken look stays static instead of throwing every frame
+    }
+  }
+
+  // 'ritualDone' { creature, elem, x, z }: every own altar within BLD_ALTAR_FLARE_R of the ritual flares up.
+  _onRitualDone(e) {
+    if (!e || typeof e !== 'object') return;
+    let x = BLD_num(e.x, NaN), z = BLD_num(e.z, NaN);
+    if (!(x === x) || !(z === z)) {
+      const c = e.creature, cp = c && c.pos;
+      if (!cp) return;
+      x = BLD_num(cp.x, NaN); z = BLD_num(cp.z, NaN);
+      if (!(x === x) || !(z === z)) return;
+    }
+    const list = this._altars, r2 = BLD_ALTAR_FLARE_R * BLD_ALTAR_FLARE_R;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i], dx = p.pos.x - x, dz = p.pos.z - z;
+      if (dx * dx + dz * dz <= r2) p._flare = 1;
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -2532,18 +2785,36 @@ class BuildingSystem {
       m.color.setHex(pl.valid ? 0x5fe08a : 0xe8503e);
       m.opacity = 0.43 + 0.13 * Math.sin(this._time * 5.2);
     }
-    // demolish target outline
+    // demolish target: red outline + pulsing translucent box; amber while it cannot be torn down (aimedBlock = why)
     const aimed = this._computeAimed();
     this.aimed = aimed;
-    const hl = this._hl;
+    const hl = this._hl, fill = this._hlFill;
     if (aimed) {
       const d = aimed._def;
       const y0 = d.kind === 'foundation' ? d.y0 : 0;
       hl.position.set(aimed.pos.x, aimed.pos.y + (y0 + d.y1) * 0.5, aimed.pos.z);
       hl.rotation.y = aimed.rotY;
       hl.scale.set(d.hx * 2 + 0.08, d.y1 - y0 + 0.08, Math.max(d.hz, 0.14) * 2 + 0.08);
+      fill.position.copy(hl.position);
+      fill.rotation.y = hl.rotation.y;
+      fill.scale.copy(hl.scale);
+      if (aimed !== this._aimedLast || this._aimedDirty) {
+        this.aimedBlock = this._demolishBlock(aimed);
+        this._aimedLast = aimed;
+        this._aimedDirty = false;
+      }
+      const blocked = this.aimedBlock !== '';
+      hl.material.color.setHex(blocked ? BLD_HL_BLOCK : BLD_HL_RED);
+      fill.material.color.setHex(blocked ? BLD_HL_BLOCK : BLD_HL_FILL);
+      fill.material.opacity = BLD_HL_FILL_OP + BLD_HL_FILL_PULSE * Math.sin(this._time * 6.3);
       hl.visible = true;
-    } else if (hl.visible) hl.visible = false;
+      fill.visible = true;
+    } else {
+      if (hl.visible) hl.visible = false;
+      if (fill.visible) fill.visible = false;
+      this.aimedBlock = '';
+      this._aimedLast = null;
+    }
     // reason prompt (the player refreshes its own prompt a few times per second, so ours is re-sent every frame)
     const ui = G.ui;
     if (ui && typeof ui.setPrompt === 'function') {
@@ -3004,6 +3275,10 @@ class BuildingSystem {
         break;
       case 'bed': this._useBed(p); break;
       case 'door': this._toggleDoor(p); break;
+      case 'altar':
+        if (ui && typeof ui.openRitual === 'function') ui.openRitual({ x: p.pos.x, y: p.pos.y, z: p.pos.z, kind: 'piece', piece: p });
+        else BLD_notify('Das Seelen-Ritual ist hier noch nicht möglich.', 'warn');
+        break;
       case 'torch':
         p.lit = !p.lit;
         if (p._fl) p._fl.visible = p.lit;

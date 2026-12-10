@@ -74,7 +74,7 @@ const SE = summary();
 ok('empty saves reset the dynamic state', SE.pieces.length === 0 && SE.boats.length === 0 && SE.tamed.length === 0 && SE.craft.level === 1 && SE.world.day === 1, { pieces: SE.pieces.length, boats: SE.boats.length, tamed: SE.tamed.length, lvl: SE.craft.level, day: SE.world.day });
 ok('game still runs after the wipe', (() => { adv(3); return G.loop.errors.length === 0 && fin(P.pos.y); })(), G.loop.errors);
 // now apply the parsed JSON in the documented order
-try { for (const k of ['audio', 'world', 'craft', 'inv', 'building', 'boats', 'player', 'creatures']) { const sys = k === 'inv' ? G.inv : G[k]; sys.deserialize(data[k]); } G.events.emit('loaded', data); } catch (e) { threw = String(e && e.stack || e); }
+try { for (const k of ['audio', 'world', 'craft', 'inv', 'building', 'boats', 'player', 'creatures', 'minimap']) { const sys = k === 'inv' ? G.inv : G[k]; sys.deserialize(data[k]); } G.events.emit('loaded', data); } catch (e) { threw = String(e && e.stack || e); }
 ok('fresh deserialize from parsed JSON works', threw === null, threw);
 const S7 = summary();
 step(3);

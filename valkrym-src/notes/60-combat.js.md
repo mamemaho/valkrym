@@ -106,3 +106,53 @@ allocations; new top-level names are `CMB_`-prefixed only (`CMB_BUFF_MAX`, `CMB_
   there — creatures' part), kill loot / XP / `'creatureKilled'` stay in `G.creatures`, melee is not blocked by village
   blockers (only by built structures via `G.creatures.structureBetween`).
 
+
+## v4 – Elementar-Gefährten (contract §21.4, §21.8)
+
+All new top-level names are `CMB_`-prefixed (`CMB_COMBAT_*`, `CMB_SHADOW_*`, `CMB_CRIT_TEXT`, `CMB_FROST_K/T`, `CMB_EMBER_*`,
+`CMB_THUNDER_*`, `CMB_RING_T`, `CMB_RINGS`, `CMB_BOLT*`, `CMB_PAL_BOLT`, `CMB_PAL_SHADOW`, `CMB_form`, `CMB_glowTexture`).
+No lights: every glow is additive `MeshBasicMaterial` / `LineBasicMaterial` (`fog:false`, `toneMapped:false`, `depthWrite:false`).
+All objects are created in `init()` (`_initElementalFx`) and pooled; no per-frame allocation. Every call into creatures is
+guarded (`typeof … === 'function'`), so a creatures module without v4 simply gets no statuses / no trail.
+
+- **`inCombat()`** → bool: `G.player.timeSinceHurt() < 8`, or any creature `alive && !tamed && state !== 'unconscious'`, in
+  `chase`/`attack`, with `target === 'player'` or `target === G.player.mount`, within 40 m (xz) of the player. No allocation.
+- **`elementalStrike(src, target, dmg, opts)`** → damage result (+ `crit`). Form via `CMB_form(c)` (`c.form()` first, then
+  `ELEMENTALS[c.species]` when its `id === c.elem`), with fallbacks 0.35 / ×2.2 / slow k 0.6 t 4 if the table is missing.
+  Shadow: `Math.random() < crit` ⇒ dmg × critMult, float „Kritisch! <n>“ in `#b48cff` (n = effective `res.amount` when creatures
+  report it), violet sparks, small shake when it is the player's mount. While a crit is shown and `opts.float === true`, the
+  flag is cleared for that one `damage()` call (no second number) and restored. Frost (target alive, not tamed):
+  `applyStatus(target, 'slow', { k, t })` (reused object), `_burstFrost`, float „Frost“ (`CMB_FROST_TEXT`) one slot above,
+  sound `frost`. `target === 'player'` (should not happen) → `damagePlayer`. Without a damage API a reused zero result is
+  returned (never throws).
+- **`_resolveMount`** calls `elementalStrike(m, c, dmg, reusedOpts)` when `m.elem`; the normal damage number is skipped on a
+  crit. Mount radius now reads `m.rad` (the scaled Schatten-Fenrir) before `def.radius`.
+- **`CMB_MOUNT.wolf`** `{ dmgMult 1.6, reach 1.6, arc 0.9, maxHits 1, knock 4, stamina 10, cooldown 0.8 }`, rest = default
+  (`dur 0` → from `def.attackCooldown`, no voice).
+- **Ember trail** (`_updateEmberTrail`, in `update` while `_ready`): if `G.creatures.summonedElemental()` is `fire`, alive,
+  conscious and `running`, a patch is dropped every 0.6 m along its path (up to 4 per frame, interpolated; jump > 12 m restarts
+  the trail; never on water). Ring of 24 `{x,y,z,t,life,r,em,vs}`, life/dps/t/r from `form.ember` (2.5 s, 8, 3, 1.1).
+  Look: one `InstancedMesh` of flat additive glow discs (`combat:embers`, flickering orange, fading, visual size jitter) +
+  rising embers from a dedicated 80-slot spark pool (`_embers`, `CMB_PAL_SPARK`, negative gravity). Every 0.2 s every wild,
+  conscious creature within 1.1 m + its radius of a live patch (|dy| < 2.5) gets `applyStatus(c, 'burn', { dps, t, src: horse })`.
+  Sound `flame` (vol 0.3) at most every 0.8 s while trailing. Paused → no `update` → frozen.
+- **Burning animals** (`c.burnT > 0`, ticked by creatures) shed 2 embers every 0.09 s within 120 m of the player
+  (`_updateBurnFx`) — the "ember sparks by combat" of §21.6.1.
+- **`lightningShockwave(src, x, y, z, radius)`** → number of creatures hit. Victims: alive, conscious, non-tamed, not `src`,
+  `d − rad ≤ radius`, |dy| ≤ 6, not `structureBetween(src, c)`. Damage `src.dmgValue() × 2.2 × (1 − 0.5·d/radius)`, knockback
+  `18 × falloff`, direction away from the centre (`float:false`; combat prints the number via `_floatDamage`). Never the player.
+  `beastmaster` XP 2/hit when `src` is the player's mount. FX: one of two pooled additive rings (`combat:shockRing`, ease-out
+  0 → radius in 0.45 s, fading) + ground flash disc; 8 pooled bolts (`combat:bolt`, `LineSegments` with two strands — main path
+  + offset twin — because WebGL lines are 1 px; 0xcfe8ff additive; re-jagged every 30–60 ms, life ≈ 0.2 s): 2 from the sky onto
+  the beast, one from the tusks to each of the first ≤ 6 victims, the rest crawling over the ground to the ring; 4 sparks along
+  each bolt + 26 radial sparks + dust. `G.player.shake(0.6)` when riding it (else × distance falloff over 45 m), sound `thunder`.
+- **`reset()`** (on `'loaded'`) also clears patches, embers, rings and bolts (`_clearElementalFx`). The main spark pool grew
+  64 → 96 for the bolt bursts.
+
+### Deviations / notes
+- „Kritisch! <n>“ is shown with the exact contract text; the UI makes a float "big" only when the text ends in `!`, so it is
+  rendered in normal size (UI owner may add a rule for texts starting with „Kritisch“).
+- Shockwave includes a victim whose body edge is inside the radius (`d − rad ≤ radius`); falloff uses the centre distance.
+
+v4 final fix round: the ember trail passes `'player'` as the burn source once its horse is no longer alive (dismissed / banished while
+patches still glow), so those burns still credit the owner instead of nobody.

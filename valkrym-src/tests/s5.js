@@ -193,12 +193,12 @@ G.debug.setTime(0.92); step(3); const day0 = G.world.day;
 INFO.bedLabel = P.interactTarget && P.interactTarget.label; key('KeyE');
 ok('bed: spawn set + night skipped', P.spawn && dist2(P.spawn, bed.pos) < 2.3 && G.world.day === day0 + 1, { spawn: P.spawn, day: G.world.day, label: INFO.bedLabel });
 ok('beds() lists it', B.beds().length === 1);
-// --- demolish: refund 50 %, structural rules
+// --- demolish: refund 80 % (v4 §21.10), structural rules
 G.debug.tp(pal.pos.x + vx / 4 * 3.5, pal.pos.z + vz / 4 * 3.5); step(3);
 key('KeyB'); aim3(pal.pos.x, pal.pos.y + 1.2, pal.pos.z); step(3);
 ok('aimed piece = palisade', B.aimed === pal, B.aimed && B.aimed.id);
 const wd0 = G.inv.count('wood'), np = B.pieces.length; key('KeyX');
-ok('X demolishes with 50 % refund', B.pieces.length === np - 1 && !B.pieces.includes(pal) && G.inv.count('wood') === wd0 + 6, { wood: G.inv.count('wood') - wd0 });
+ok('X demolishes with 80 % refund', B.pieces.length === np - 1 && !B.pieces.includes(pal) && G.inv.count('wood') === wd0 + 9, { wood: G.inv.count('wood') - wd0 });
 // foundation under walls cannot be removed; wall carrying a roof cannot be removed
 { const e = edges.find((q) => q.piece.id === 'wall'); G.debug.tp(e.mx + e.nx * 4, e.mz + e.nz * 4); step(3); aim3(e.piece.pos.x, e.piece.pos.y + 1.5, e.piece.pos.z); step(3);
   // the foundation flank below a wall: a foundation that still carries walls / a roof / furniture stays

@@ -113,6 +113,11 @@ const WLD_VDECK = 1.5;                    // deck of the harbour pier above the 
 const WLD_VPIER_L = 48, WLD_VPIER_HW = 2.6;   // pier length / half width of the walkable planks
 const WLD_VLAND = 1.745;                  // bearing of the land gate: east, a touch north (towards the landing beach)
 const WLD_VGAP = 0.139;                   // half opening of the ring at a gate (the palisade ends 4.4 m off the gate axis)
+// v4 (CONTRACT §21.5): the rune altar of the outpost, relative to the square (west of the road to the harbour gate,
+// its front towards the quest stone), its interaction reach (from the centre) and the flare time after a ritual.
+const WLD_ALTAR = { lx: -4.5, lz: 14.5, rot: 2.84, r: 2.2, reach2: 12.6, flare: 3, near2: 144 };
+// v4 (CONTRACT §21.4): fast-travel spot on the main road inside the land gate (relative to the square).
+const WLD_VTRAVEL = { lx: 16, lz: -3.2 };
 // Terrain shaping switch: off while the v1 placement code runs (node ids / rng sequences stay bit-identical).
 const WLD_vil = { on: false };
 // Walkable decks of the harbour: bounding box + flat septuples (x0, x1, z0, z1, yA, yB, axis) — axis 0: yA at z0 → yB at
@@ -492,6 +497,11 @@ function WLD_vilGroundTexture(S, pcx, pcz, half) {
     blob(...L(gl, 0, 0.5), 4.4, 0.5); blob(...L(gs, 0, 0.5), 4.4, 0.5);
     blob(cx + 14, cz + 11, 6.5, 0.34); blob(cx - 13, cz + 15, 5.5, 0.3); blob(cx - 9, cz + 9, 3.6, 0.3);
     blob(cx, S.pier.z + 0.5, 4.2, 0.45);
+    // v4: the rune altar — a worn spot around its platform and a footpath from the stone ring to its front
+    if (S.altar) {
+      blob(S.altar.x, S.altar.z, 3.6, 0.42);
+      path([...L(S.altar, 0, 9.8), ...L(S.altar, 0, 6.2), ...L(S.altar, 0, 2.6)], 1.9, 0.62);
+    }
     // grass creeping back in, pebbles and darker damp patches
     ctx.globalCompositeOperation = 'destination-out';
     for (let i = 0; i < 5200; i++) {
@@ -1262,6 +1272,10 @@ class WorldGenerator {
     this._actNpc = () => this._talkNpc(this._interNpc);
     this._actStone = () => this._useQuestStone();
     this._actChest = () => this._openTreasure(this._interChest);
+    // v4: village rune altar — pre-bound action, animation state (reused), flare on 'ritualDone' at the altar
+    this._actAltar = () => this._useAltar();
+    this._altarState = { flare: 0, near: false };
+    this._onRitual = (p) => this._ritualFlare(p);
     this._npcLabel = {};
     this._vsite = null;                   // site table of the outpost (pure layout)
     this._vil = null;                     // its scene objects (init)
@@ -1364,6 +1378,7 @@ class WorldGenerator {
     this._buildCandidates();
     G.scene.add(this.group);
     G.events.on('structuresChanged', this._onStructures);
+    G.events.on('ritualDone', this._onRitual);
     this.ready = true;
     this._updateSky(0);
     this.initMs = performance.now() - t0;
@@ -3342,6 +3357,15 @@ class WorldGenerator {
         const d = Math.max(0, Math.sqrt(d2) - 1.5);
         if (d < bestD) { bestD = d; kind = 6; }
       }
+      // v4 rune altar: within 3.5 m of its centre (a hair more, so a spot placed exactly 3.5 m away still counts)
+      const a = V.altar;
+      if (a) {
+        const ax = a.x - px, az = a.z - pz, a2 = ax * ax + az * az;
+        if (a2 < WLD_ALTAR.reach2 && pos.y - a.y < 3 && a.y - pos.y < 2) {
+          const d = Math.max(0, Math.sqrt(a2) - WLD_ALTAR.r);
+          if (d < bestD) { bestD = d; kind = 8; }
+        }
+      }
     }
     // A chest stands right beside its runestone: while that stone is unread and in reach, the chest scores 0.9 m worse,
     // so standing at the stone reads it and only stepping up to the chest itself opens the chest.
@@ -3387,7 +3411,8 @@ class WorldGenerator {
       const c = G.craft;
       out.label = c && typeof c.questsReady === 'function' && c.questsReady() > 0 ? '[E] Queststein – Belohnung abholen' : '[E] Queststein';
       out.action = this._actStone;
-    } else { out.label = '[E] Schatztruhe öffnen'; out.action = this._actChest; }
+    } else if (kind === 8) { out.label = '[E] Runen-Opferaltar – Seelen-Ritual'; out.action = this._actAltar; }
+    else { out.label = '[E] Schatztruhe öffnen'; out.action = this._actChest; }
     return out;
   }
 
@@ -3476,6 +3501,7 @@ class WorldGenerator {
     S.gateLand = { x: cx + Math.sin(WLD_VLAND) * R, z: cz + Math.cos(WLD_VLAND) * R, rot: WLD_VLAND };
     S.gateSea = { x: cx, z: cz + R, rot: 0 };
     S.stone = { x: cx, z: cz, rot: 0.87 };               // rune face towards the road between the two gates
+    S.altar = { x: cx + WLD_ALTAR.lx, z: cz + WLD_ALTAR.lz, rot: WLD_ALTAR.rot };   // v4 rune altar, front → quest stone
     // pier: starts where the beach ramp meets the deck height and runs straight south
     let zr = cz + R + 5;
     while (zr < cz + R + 40 && WLD_terrain(cx, zr) > DECK + 0.05) zr += 0.25;
@@ -3517,7 +3543,11 @@ class WorldGenerator {
       pier: { x0: cx - 2.5, x1: cx + 2.5, z0: pz0, z1: pz0 + WLD_VPIER_L, deck: DECK },
       ships: S.ships.map((s) => ({ x: s.x, z: s.z, yaw: s.yaw, length: 26.3, beam: 5 })),
       fires: S.fires.map((f) => ({ x: f.x, y: f.y + f.fy, z: f.z, kind: f.kind })),
-      gates: [{ x: S.gateLand.x, z: S.gateLand.z }, { x: S.gateSea.x, z: S.gateSea.z }]
+      gates: [{ x: S.gateLand.x, z: S.gateLand.z }, { x: S.gateSea.x, z: S.gateSea.z }],
+      // v4 (§21.5): the rune altar (centre on the plateau, yaw of its front, footprint radius) — not a fire
+      altar: { x: S.altar.x, y: Y, z: S.altar.z, yaw: S.altar.rot, r: WLD_ALTAR.r },
+      // v4 (§21.4): fast-travel landing on the main road inside the land gate, facing the quest stone
+      travel: { x: cx + WLD_VTRAVEL.lx, z: cz + WLD_VTRAVEL.lz, yaw: Math.atan2(-WLD_VTRAVEL.lx, -WLD_VTRAVEL.lz) }
     };
     this._npcLabel = {};
     for (const n of npcs) this._npcLabel[n.id] = '[E] ' + n.name + ' – ' + n.title;
@@ -3663,12 +3693,13 @@ class WorldGenerator {
     const root = new THREE.Group();
     root.name = 'village';
     this.group.add(root);
-    const vil = this._vil = { group: root, anim: [], ships: [], npcs: [], stone: null, stoneState: { ready: false }, poll: 0, stats: {} };
+    const vil = this._vil = { group: root, anim: [], ships: [], npcs: [], stone: null, stoneState: { ready: false }, altar: null, poll: 0, stats: {} };
     const M = typeof Models !== 'undefined' && Models && typeof Models.createVillageProp === 'function' ? Models : null;
     if (!M) {
       // isolated harness without the model fragment: the outpost is logic only (villagers and stone stay solid)
       for (const n of V.npcs) this._addSolid(n.x, n.z, 0.45);
       this._addSolid(V.questStone.x, V.questStone.z, 1.5);
+      this._addSolid(V.altar.x, V.altar.z, 2.0);
       for (const sh of S.ships) sh.walk = false;
       this._vilDecks(null);
       return;
@@ -3724,6 +3755,26 @@ class WorldGenerator {
     solid(stone.solids, S.stone);
     root.add(stone.group);
     vil.stone = stone;
+
+    // v4 rune altar (§21.5): glow pulse / flare animated by the world → stays its own object like the quest stone
+    {
+      let altar = null;
+      try {
+        altar = M.createVillageProp('altar');
+        // (an older model fragment answers an unknown kind with an empty prop)
+        if ((!altar || !altar.group || !altar.group.children.length) && typeof M.createRuneAltar === 'function') altar = M.createRuneAltar({ variant: 'village' });
+      } catch (e) { altar = null; }
+      const sa = S.altar;
+      if (altar && altar.group) {
+        altar.group.position.set(sa.x, Y, sa.z);
+        altar.group.rotation.y = sa.rot;
+        root.add(altar.group);
+        if (Array.isArray(altar.blockers)) block(altar.blockers, sa, Y);
+        vil.altar = altar;
+      }
+      if (altar && Array.isArray(altar.solids) && altar.solids.length) solid(altar.solids, sa);
+      else { this._addSolid(sa.x, sa.z, 2.0); nSolid++; }
+    }
 
     // flames that are props of their own (the hearth and the forge belong to their houses)
     for (const f of S.fires) if (f.prop) put(f.prop, f, null, f.y);
@@ -3989,6 +4040,8 @@ class WorldGenerator {
   _updateVillage(dt) {
     const vil = this._vil;
     if (!vil) return;
+    const as = this._altarState;
+    if (as.flare > 0) as.flare = Math.max(0, as.flare - dt / WLD_ALTAR.flare);
     const cam = G.camera, t = this.clock;
     const fx = cam ? cam.position.x : this._focus.x, fz = cam ? cam.position.z : this._focus.z;
     const hx = fx - WLD_VX, hz = fz - (WLD_VZ + 31), d2 = hx * hx + hz * hz;       // hub of ring + harbour, ≈ 65 m in radius
@@ -4005,6 +4058,12 @@ class WorldGenerator {
           vil.stoneState.ready = !!(c && typeof c.questsReady === 'function' && c.questsReady() > 0);
         }
         vil.stone.update(dt, t, vil.stoneState);
+      }
+      // v4 rune altar: glow pulse, brighter with the player close by, flare after a ritual here
+      if (vil.altar && typeof vil.altar.update === 'function') {
+        const a = this.village.altar, pl = G.player, pp = pl && pl.pos;
+        if (pp) { const dx = pp.x - a.x, dz = pp.z - a.z; as.near = dx * dx + dz * dz < WLD_ALTAR.near2; } else as.near = false;
+        vil.altar.update(dt, t, as);
       }
       // ships ride the swell: a few centimetres only, the walkable deck height stays what getHeight() says
       for (let i = 0; i < vil.ships.length; i++) {
@@ -4136,6 +4195,26 @@ class WorldGenerator {
     return false;
   }
 
+  // v4 (§21.5): the village rune altar opens the Seelen-Ritual dialog
+  _useAltar() {
+    const a = this.village && this.village.altar, ui = G.ui;
+    if (!a) return false;
+    if (ui && typeof ui.openRitual === 'function') { ui.openRitual({ x: a.x, y: a.y, z: a.z, kind: 'village' }); return true; }
+    this._notify('Die Runen des Altars glimmen, doch das Ritual ruht noch.', 'info');
+    return false;
+  }
+
+  // 'ritualDone' { creature, elem, x, z }: a ritual at (within 3 m of) the village altar makes it flare up for 3 s
+  _ritualFlare(p) {
+    const a = this.village && this.village.altar;
+    if (!a || !p || typeof p !== 'object') return;
+    const x = Number.isFinite(p.x) ? p.x : (p.creature && p.creature.pos ? p.creature.pos.x : NaN);
+    const z = Number.isFinite(p.z) ? p.z : (p.creature && p.creature.pos ? p.creature.pos.z : NaN);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    const dx = x - a.x, dz = z - a.z;
+    if (dx * dx + dz * dz <= 9) this._altarState.flare = 1;
+  }
+
   // Loot roll of a treasure chest: silver always, with luck pelts, iron, mead, rarely a gold coin.
   // Would all non-currency entries of `loot` ([{id, count}]) fit into the player's bag together? (Money goes to the purse.)
   _lootFits(loot) {
@@ -4227,6 +4306,7 @@ class WorldGenerator {
     for (let i = 0; i < this._falls.length; i++) { this._falls[i].active = false; this._falls[i].mesh.visible = false; }
     for (let i = 0; i < this.runestones.length; i++) this.runestones[i].read = false;
     for (let i = 0; i < this.treasures.length; i++) this.treasures[i].opened = false;
+    this._altarState.flare = 0;
     for (let i = 0; i < this.nodes.length; i++) { const n = this.nodes[i]; if (n.hp !== n.maxHp) { n.hp = n.maxHp; n._acc = 0; n._acc2 = 0; } }
     this.time = 0.30; this.day = 1;
     if (d && typeof d === 'object') {

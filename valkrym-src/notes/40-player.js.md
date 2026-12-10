@@ -112,3 +112,43 @@ unchanged (harness, partial builds). No new save fields (`serialize` / `deserial
 - `cameraArm(o, d)` (public, read-only): writes the last frame's pivot (shoulder offset applied) into `o` and the unit
   direction towards the lens into `d`, returns the arm length the terrain alone allows (structures not applied; 0 before the
   first camera frame). `G.building` uses it to keep a building the player just left open while it would block the arm.
+
+## v4 – Sensitivity, fast travel, wolf riding (§21.9, §21.2, §21.4)
+- **Mouse sensitivity:** `_updateCamera` multiplies `mouseDX/DY × PLY_SENS` by `s = clamp(G.input.sensitivity, 0.3, 2.5)`
+  (missing / NaN / 0 → 1). Core's accumulation and its ±600 spike filter are untouched. Nothing is saved by the player.
+- **`timeSinceHurt()`** → `_sinceHurt` (s since the last `applyDamage`; 99 after load / respawn). Note: raw meat that hurts
+  (`hp < 0` food) also resets it (v1 behaviour), so it blocks fast travel for 8 s as well.
+- **`canFastTravel()`** → fresh `{ ok, reason }` (reason `''` when ok), checks in the contract order: dead → boat → swimming →
+  `G.building.active` → `G.combat.inCombat()`. Fallback when combat has no `inCombat` yet: `timeSinceHurt() < 8`.
+- **`fastTravel(x, z, yaw = this.yaw)`** → bool. Re-checks `canFastTravel()` (refusal: `false`, no notification – the UI shows the
+  reason). Free-spot search `_findTravelSpot`: rings 0, 0.75, 1.5, 2.25, 3, 4 … 8 m around the (clamped) target, ≥ 8 angles per
+  ring (≈ 0.9 m apart), first candidate along `yaw`. A spot needs: terrain ≥ `WATER_LEVEL + 0.05` and slope ≤ 1.05 – or a building
+  floor (first foundation above the terrain, probed upwards like `respawn`, so beds on foundations work); `G.world.collide` and
+  `G.building.collide` must not move a probe of the traveller's radius (on foot 0.4 m; mounted: `collR` (0.4 … 1.2) for the world,
+  `bldR` (… 1.8) for structures). **Addition:** no spot within 8 m (e.g. a target at sea) → `false` + notify
+  „Am Ziel ist kein freier Platz – die Reise ist nicht möglich.“ (warn).
+  On success: mounted → the mount is put there (`pos` incl. ground y, `groundY`, `speed`, `kx/kz`, `air/airV`, `yawVel` = 0, `_ayaw`
+  reset, `yaw`) and the rider reseated; on foot → `pos`. Then `vel` 0, on ground, roll/sprint/slide cleared, `camYaw = yaw`,
+  `_camSnap` (camera snapped behind), emits `'playerTeleported' { fromX, fromZ, x, z }` (from = mount position when riding), sound `travel`.
+  `teleport()` (debug) does NOT emit `'playerTeleported'`.
+- **Wolf:** `PLY_CAM_MOUNT.wolf = 6.2`, `PLY_CAM_MOUNT_H.wolf = 1.0`; the model's riding state is `mount.species` → `'wolf'`
+  (pose comes from `Models`, `MDL_RIDE.wolf`).
+- **`_afterLoad`** re-mounts the saved `mountId` when `c.canRide()` is true (elementals without saddle); without `canRide`
+  (older creatures module) the v1 rule `tamed && saddled` applies. The actual mount goes through `G.creatures.mount(c)`, so that
+  must accept saddle-less elementals too (§21.6.1).
+- Verified (private build, scratch scenario): sensitivity 2 → exactly 2× yaw change, NaN → 1, 0.01 → 0.3; hit → refusal with the
+  combat reason, allowed after 8 s; foot travel to `village.travel` lands on it (+ event, camera behind); build mode / swimming
+  refusals; sea target refused; mounted horse travels with the rider (mount on the spot, seat < 2 m); save → load re-mounts;
+  wolf mount camera 6.2 m / pivot 1.0 / riding 'wolf'. smoke, g3, s1 pass.
+
+v4 final fix round:
+- `timeSinceHurt()` now returns `_sinceHit`, reset only by hits: `applyDamage(n)` without options (creature / projectile / tests). Fall damage
+  calls `applyDamage(dmg, PLY_NO_HIT)` (`{ noHit: true }`) and raw meat touches only `_sinceHurt` — both still pause the regeneration but no longer
+  block fast travel with „Im Kampf …“. Reset to 99 on load / respawn like `_sinceHurt`.
+- `canFastTravel()`: riding an animal that stands in water deeper than `PLY_TRAVEL_WADE` (0.6 m; terrain under the mount below −0.6 and the
+  mount itself not on a deck above the water) → „Nicht im Wasser.“ (`_mountWading()`), matching the map hint. On foot, wading below swimming
+  depth stays allowed.
+- `fastTravel()`: when the free spot is more than 1 m away from the requested target (bed, crowded spot), the arrival yaw faces the target
+  (`atan2(target − spot)`) instead of the requested yaw — the traveller looks at the bed / house and the camera behind him stays clear of its
+  walls (beds travel with yaw 0). Exact arrivals (village travel point) keep the requested yaw. `_findTravelSpot` still has no line-of-sight
+  check to the target (the contract asks only for a free standable spot within 8 m).

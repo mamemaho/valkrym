@@ -138,8 +138,8 @@ save, loop` (plain `new X()` with no args) → `G.loop.init()` creates renderer/
 | `KeyW/A/S/D`, `ShiftLeft/Right` sprint, `Space` jump / mount ability, `ControlLeft` or `KeyC` dodge roll, `KeyE` interact, `Digit1..8` hotbar, `KeyQ` toggle bow ammo, LMB (`Mouse0`) attack/harvest/use, RMB (`Mouse2`) block — all only when `!G.building.active` for mouse buttons | PlayerController |
 | `KeyB` toggle build mode; while active: RMB place, `KeyR` rotate, mouse wheel / `ArrowLeft`,`ArrowRight` / `BracketLeft`,`BracketRight` cycle piece, `KeyX` demolish aimed piece; `KeyV` cutaway view toggle („Schnittansicht“, outside build mode too, only while `G.input.gameplay()`) | BuildingSystem |
 | `KeyF` cycle mode Folgen / Bleiben / Aggressiv for tamed creatures | MountAndTamingSystem |
-| `Tab` / `KeyI` character menu, `Escape` close menu / pause, `KeyM` mute, all DOM clicks | UIManager |
-| Mouse look (camera) | PlayerController (reads `G.input.mouseDX/DY`) |
+| `Tab` / `KeyI` character menu, `Escape` close menu / pause, `KeyK` mute (v4; was `KeyM`), `KeyM` world map (v4), `KeyH` summon / dismiss elemental companion + `Digit1..4` while the summon menu is open (v4), all DOM clicks | UIManager |
+| Mouse look (camera) | PlayerController (reads `G.input.mouseDX/DY` × `G.input.sensitivity` (v4)) |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -865,3 +865,437 @@ Details and measurements: notes/20-world.js.md, notes/50-creatures.js.md, notes/
   written into `o`, `d`).
 - **Tests**: `tests/gameplay/g1.js` (day cycle), `g2.js` (animals vs walls, doors, low frame rate), `g3.js` (cutaway, camera, V);
   run with `node tests/local.cjs g1 g2 g3`.
+
+---------------------------------------------------------------------------------------------------
+
+## 21. v4: Savegame-Slots, Weltkarte, Elementar-Gefährten, Komfort — BINDING
+
+Four features: (A) save slots + JSON file export/import + settings, (B) world map with fog of war and fast travel, (C) rune altar,
+Seelen-Ritual and elemental companions summoned with H, (D) comfort: demolish highlight with 80 % refund, chest button „Ähnliches einlagern“.
+§0 stays in force: German UI text, **no new lights** (glow = emissive / `MeshBasicMaterial` / additive sprites), no per-frame allocation,
+nothing may throw or warn, every `deserialize` clears first and tolerates missing fields, pointer lock is never required.
+New top-level names: core adds **`SaveFormat`** and **`ELEMENTALS`** (shared); everything else is TAG-prefixed. Deviations → notes/<module>.md (§18).
+
+**Mapping notes** (deviations from the suggested mapping): the save manager stays in `99-loop` `SaveSystem` (it owns serialization and
+storage; `80-crafting` gets no save role) and the pure format helpers live in core (`SaveFormat`). Ritual, bind, summon, dismiss and
+the elemental save live in `50-creatures` (it owns creature lifecycle, ids, packs and the `creatures` save); `30-models` only builds the
+looks and effect objects. `60-combat` owns elemental *hit* effects (crit, frost slow application, ember trail, lightning shockwave damage + fx);
+status *timers* live on `Creature`. `KeyH` belongs to `UIManager` (it may open a modal; UI already owns menu keys and runs after creatures);
+the gameplay work is done by `G.creatures`. Fast travel moves the player in `40-player`; `inCombat()` is in `60-combat`. `80-crafting` gets
+no new code (its wallet API is used as is); the new engram/piece data live in core like all tables.
+
+### 21.1 Ownership
+
+| File | Adds |
+|---|---|
+| `00-core.js` | `SaveFormat` (21.2), `ELEMENTALS` (21.6), `InputManager.sensitivity`, `BUILD_PIECES.rune_altar`, `ENGRAMS.e_rune_altar` |
+| `05-icons.js` | icons 21.12 |
+| `10-audio.js` | sounds `summon, dismiss, ritual, thunder, frost, flame, parchment, travel` (21.12) |
+| `20-world.js` | village altar (`village.altar`, `village.travel`), its collision/blockers/interaction/animation (21.5) |
+| `30-models.js` | `Models.createRuneAltar`, `createVillageProp('altar')`, `Models.elementalLook`, `Models.tintCreature`, `Models.createSummonFx`, wolf rider pose (21.7) |
+| `40-player.js` | sensitivity, `timeSinceHurt()`, `canFastTravel()`, `fastTravel()`, ride without saddle on load, wolf camera (21.9) |
+| `50-creatures.js` | `Creature.elem` + stats, status effects, ritual, bind, summon/dismiss, spirits save, wolf riding (21.6) |
+| `55-boats.js` | nothing |
+| `60-combat.js` | `inCombat()`, `elementalStrike()`, ember trail, `lightningShockwave()`, `CMB_MOUNT.wolf` (21.8) |
+| `70-building.js` | piece `rune_altar`, red demolish highlight, refund 80 % (21.10) |
+| `85-minimap.js` | fog of war + save section `minimap`, world-map renderer + hit testing (21.4) |
+| `90-ui.js`, `ui.html`, `ui.css` | pause slots/files/sensitivity, title slots/import, keys M/K/H, modals `worldmap`/`ritual`/`summon`, fade, chest button (21.3, 21.4, 21.11) |
+| `99-loop.js` | slots, export/import, settings key, save key `minimap`, debug helpers, hint text (21.2, 21.13) |
+
+### 21.2 Save slots, files, settings
+
+**Core** (pure, no `G` access):
+```js
+const SaveFormat = {
+  FORMAT: 'valkrym-save', VERSION: 1, GAME: 'VALKRYM', FILE_NAME: 'valkrym-save.json', MAX_BYTES: 8 * 1024 * 1024,
+  SLOTS: 3, SLOT_KEYS: ['valkrym_slot_1', 'valkrym_slot_2', 'valkrym_slot_3'], SETTINGS_KEY: 'valkrym_settings_v1',
+  slotKey(i)          // 0 → SAVE_KEY ('valkrym_save_v1' = autosave, unchanged), 1..3 → SLOT_KEYS[i-1], else null
+  wrap(data)          // → { format: 'valkrym-save', version: 1, exported: new Date().toISOString(), game: 'VALKRYM', data }
+  parse(text)         // → { ok, reason, data }  string → size check → JSON.parse → validate()
+  validate(obj)       // → { ok, reason, data }  accepts the wrapper or a bare save object; data = the bare save
+  summary(data)       // → { day, level, silver, gold, t, play } | null   (gold = floor(silver/100); t/play 0 when missing)
+  describe(sum)       // → 'Tag 4 · Stufe 7 · 3 Goldmünzen 45 Hacksilber'  (money via formatMoney)
+};
+```
+Validation (in this order; first failure wins; German `reason`): non-string / empty → „Die Datei ist leer.“ · `text.length > MAX_BYTES` →
+„Die Datei ist zu groß (höchstens 8 MB).“ · JSON error → „Die Datei ist kein gültiger Spielstand (JSON fehlerhaft).“ · not a plain object (null, array,
+number) → „Die Datei enthält keinen VALKRYM-Spielstand.“ · has `format` ≠ `'valkrym-save'` → „Unbekanntes Dateiformat – erwartet wird ein
+VALKRYM-Spielstand (.json).“ · wrapper `version` or `data.v` is a number > 1 → „Dieser Spielstand stammt aus einer neueren VALKRYM-Version.“ ·
+required sections `player` (object), `inv` (array), `craft` (object), `world` (object) missing → „Der Spielstand ist unvollständig: „<key>“ fehlt.“ ·
+wrong type (required, or optional `creatures` object, `building` object|array, `boats` object|array, `audio` object, `minimap` object; `player.pos`
+if present = array of 3 finite numbers; `craft.level` if present finite) → „Der Spielstand ist beschädigt: „<key>“ hat ein ungültiges Format.“
+The storage read path (`_read`) keeps its lenient check (99-loop.js:333-343); strict `validate` is used for import.
+
+**SaveSystem** (`G.save`, 99-loop) — slot 0 is the existing autosave (`SAVE_KEY`; autosave, beforeunload, pagehide, visibilitychange, `#pause-save`,
+`#pause-load`, `#btn-continue` stay exactly as they are). Slots 1..3 are manual, never written automatically.
+```js
+_collect()                       // → the save object { v:1, t, play, [LOOP_SAVE_KEYS]: serialize() } (body of save(), refactored)
+_apply(data, { silent, skipAudio })   // body of load(): if G.ui.modal → G.ui.closeMenus() FIRST; LOOP_LOAD_ORDER (skip 'audio' if skipAudio);
+                                 // preV2, playTime, input.reset, emit 'loaded', notify. Returns true.
+load(opts)                       // opts.slot (0..3, default 0); slot 0 applies audio as before; slots 1..3 → skipAudio
+slotInfo(i) -> summary | null    // i 0..3, SaveFormat.summary of the stored data
+saveSlot(i) -> bool              // i 1..3; same guards as save() (ready, started, !loading); writes SLOT_KEYS; notify 'In Slot 2 gespeichert' / 'Speichern fehlgeschlagen' warn
+loadSlot(i) -> bool              // i 0..3; reads + lenient check; _apply(skipAudio for i>0); when started: save(LOOP_SILENT) (autosave now = loaded state);
+                                 // notify 'Slot 2 geladen' (0: 'Spielstand geladen'); false + notify 'Slot 2 ist leer' warn if nothing there
+deleteSlot(i) -> bool            // i 1..3 only (autosave is cleared via clear()); notify 'Slot 2 gelöscht'
+exportText() -> string | null    // JSON.stringify(SaveFormat.wrap(started ? _collect() : parsed autosave)); null when there is nothing
+importText(text) -> { ok, reason, pending }
+        // SaveFormat.parse; failure → return it, NOTHING touched, no 'loaded'. started → _apply(data, {skipAudio:true}) + save(LOOP_SILENT)
+        // → { ok:true }; title screen → write JSON.stringify(data) to SAVE_KEY → { ok:true, pending:true } (UI then calls G.loop.start({load:true}))
+settings                         // { v:1, sens:1, volume, muted } — per machine, localStorage SaveFormat.SETTINGS_KEY, never inside a save
+storeSettings() -> bool          // writes { v:1, sens:G.input.sensitivity, volume:G.audio.volume, muted:G.audio.muted }
+applySettings()                  // boot (99-loop.js:555): autosave audio first (legacy), then the settings record overrides audio and sets
+                                 // G.input.sensitivity = clamp(sens, 0.3, 2.5) (default 1)
+```
+`_mem` (99-loop.js:288) stays the in-memory fallback of the autosave only; slots without storage → `saveSlot` returns false + warn.
+`GameLoop.start({ load, slot })` passes `slot` to `G.save.load({ silent:true, slot })`; if `slot > 0` and loaded, it calls `G.save.save(LOOP_SILENT)` right
+after `started = true`. `clear()` (Neue Saga) still clears only the autosave; slots survive (confirm text: „Die automatische Sicherung wird gelöscht –
+deine Slots bleiben erhalten.“). Exported data contains everything of the autosave: player, inventory, wallet (`craft.silver`), quests, buildings +
+chests, boats, tamed animals, bound elementals (`creatures.spirits` + `elem`), fog of war (`minimap`).
+
+**Core input**: `InputManager.sensitivity = 1` (range 0.3–2.5). Player (40-player.js:1243-1244): `mouseDX * PLY_SENS * s`, `mouseDY * PLY_SENS * s` with
+`s = clamp(G.input.sensitivity || 1, 0.3, 2.5)`. Core accumulation (00-core.js:684) and its ±600 spike filter stay unscaled.
+
+### 21.3 Pause menu, title screen, keys (90-ui + ui.html)
+- `#pause-main` (ui.html:122-139) gains, after `#pause-load`: `button#pause-saves` „Spielstände & Dateien“; after the volume row:
+  `<div class="p-vol p-sens"><label for="pause-sens">Mausempfindlichkeit</label><input type="range" id="pause-sens" min="30" max="250" step="5">
+  <output id="pause-sens-n">1,00×</output></div>` (value/100 → `G.input.sensitivity`, then `G.save.storeSettings()`; same input/change/Escape handlers as
+  `#pause-volume`, 90-ui.js:660-667; volume and mute changes also call `storeSettings()`).
+- New pause view `#pause-slots` (sibling of `#pause-keys`; `_pauseView('slots')`, title „Spielstände“, panel `.wide`; Escape → main view):
+  `#pause-slots-list` with 4 rows `.save-slot[data-slot="0..3"]` (0 = „Automatische Sicherung“, 1..3 = „Slot 1“…): `.ss-info` = `SaveFormat.describe` or
+  „Leer“, `.ss-time` = `new Date(t).toLocaleString('de-DE', {dateStyle:'short', timeStyle:'short'})` + „ · Spielzeit 2:14 h“; buttons
+  `button[data-act="slot-save"][data-slot]` „Speichern“ (not on row 0; on a filled slot the first click arms „Überschreiben?“, the second saves),
+  `button[data-act="slot-load"]` „Laden“ (disabled when empty; success → `closePause()`), `button[data-act="slot-delete"]` „Löschen“ (not on row 0,
+  disabled when empty, arm „Wirklich löschen?“). Arms reset when the view changes. Below: `button#pause-export` „Spielstand als Datei speichern (.json)“
+  (Blob `application/json` + temporary `<a download="valkrym-save.json">`, `URL.revokeObjectURL` afterwards), `button#pause-import` „Spielstand aus Datei
+  laden (.json)“ (calls `#save-file.click()` synchronously inside the click handler), `button#pause-slots-back` „Zurück“. Results go to `#pause-status`
+  (errors red: the `reason`; success „Spielstand aus Datei geladen“ then `closePause()`).
+- `<input type="file" id="save-file" accept=".json,application/json" class="ui-hidden" tabindex="-1">` (one, shared by pause and title): on `change` →
+  file.size > `MAX_BYTES` → reason without reading; else `FileReader.readAsText` → `G.save.importText`; always reset `value=''` and `blur()`.
+- Title: `<div class="st-slots ui-hidden" id="start-slots">` directly AFTER `.st-buttons` (not inside: tests/regress/ru1-start.cjs:12 reads
+  `.st-buttons > button`), shown by `setReady()`: one `button.vk-btn.sm[data-act="start-slot"][data-slot="n"]` per filled slot 1..3 („Slot 2 · Stufe 7 · Tag 4“)
+  → `G.loop.start({ load:true, slot:n })`, plus `button#start-import` „Spielstand aus Datei laden (.json)“ (pending → `G.loop.start({load:true})`;
+  errors → `#start-status`). Every new id is cached in `UIManager.init` and present in ui.html (init aborts otherwise, 90-ui.js:474-476).
+- Keys (`_keys` 90-ui.js:855-879, `_startKeys` :797-800): `KeyK` → `_toggleMute` (title + in game, every state as KeyM did); `KeyM` is no longer mute.
+  `KeyM` (only `started && !pauseOpen && !dead`): no modal → `openWorldMap()`; modal `'worldmap'` → `closeMenus()`; other modal → ignored.
+  `KeyH` (same gate): modal `'summon'` → close; no modal → `summonKey()` (21.6.4); other modal → ignored. While modal `'summon'`: `Digit1..4` → summon
+  card n. Every handled key is `consume`d. The player's hotbar ignores digits while `menuOpen` (40-player.js:283-286).
+- Texts: `UI_CONTROLS` (90-ui.js:80-99): mute row → `['<kbd>K</kbd>', 'Ton an / aus']`; add `['<kbd>M</kbd>', 'Weltkarte · Schnellreise']`,
+  `['<kbd>H</kbd>', 'Elementar-Gefährten rufen / zurückschicken']`. Start legend (ui.html:231): `<kbd>K</kbd> Ton`, add `<kbd>M</kbd> Karte`, `<kbd>H</kbd> Elementar`;
+  `#start-mute` shows `<kbd>K</kbd>` (ui.html:235). Welcome hint (99-loop.js:760): „[Tab] Inventar & Handwerk · [B] Bauen · [M] Karte · [Esc] Pause & Speichern“.
+- Existing tests to update in the same change: tests/s8.js:116 (`KeyM` → `KeyK`), tests/regress/ru1-start.cjs:13 (`KeyM` → `KeyK`) — UI owner;
+  tests/s7.js:77 + s7.body.js:77 order list gets `'minimap'` appended — loop owner.
+
+### 21.4 World map, fog of war, fast travel
+
+**85-minimap** (`G.minimap`):
+- Fog grid `MAP_FOG_N = 256` cells per axis over the whole chart (x, z ∈ [−550, 550]; cell ≈ 4.30 m), bitset `fog` (Uint8Array 8192, bit = revealed).
+  `update(dt)` reveals every 0.25 s a disc of `MAP_FOG_R = 60` m around `G.player.pos` (on foot, mounted or rowing), incremental (no allocation; dirty
+  pixels written into a 256² fog `ImageData`, flushed only when the world map draws). Corner minimap: no fog; it skips its own redraw while
+  `G.state.menuOpen` (fog reveal continues).
+- `revealAt(x, z, r) -> n newly revealed` · `isRevealed(x, z) -> bool` · `exploredShare() -> 0..1` (share of land cells, land mask sampled once in `init`).
+- `serialize() -> { v:1, n:256, fog:'<base64 of the 8192 bytes>' }` · `deserialize(d)`: clear, decode only if `n === 256` and the decoded length is 8192, then
+  `revealAt` around the player, the spawn beach and `village` (r 60). Missing section (old saves) = same as empty.
+- `drawWorldMap(canvas)`: sizes the backing store to CSS size × DPR (≤ 2048, only when changed), draws a parchment sheet (cached procedural texture),
+  the existing `this.base` chart (never re-sampled) fitted as a square with margin, the fog overlay (unexplored ≈ `rgba(34,26,16,0.88)`, smoothed edges),
+  a double ink border with rune band, compass rose (N/O/S/W), scale bar „100 m“, region labels („Kattegat-Bucht“, „Nordtundra“, „Strand der Ankunft“), then POIs:
+  player arrow (heading = boat/mount/player yaw), village (golden helmet badge, always visible), village altar + own `rune_altar` pieces (violet rune glyph),
+  beds (house glyph; the home bed within 3.4 m of `G.player.spawn` golden), `G.boats.list` (ship glyph; not the one the player sits in), alive tamed
+  creatures (green dots; elementals in `ELEMENTALS[sp].css` with a ring), runestones only when `read` or their cell is revealed (unread glowing blue/orange,
+  read grey), rumour (`G.creatures.rumorTarget()`, red skull, always visible). Cheap enough to be called 4×/s.
+- `worldMapPois() -> [{ kind, id, x, z, label, travel: {x, z, yaw} | null, cx, cy }]` (from the last draw; `cx/cy` CSS px in the canvas; kinds
+  `player|village|altar|bed|home|boat|companion|elemental|runestone|rumor`; ids `'village'`, `'bed:<index in beds()>'`, …; labels German:
+  „Kattegat-Außenposten“, „Bett“, „Zuhause (Bett)“, „Karve“, creature name, „Runenstein“, „Gerücht: Alpha-<Name>“).
+  `worldMapHit(canvas, cssX, cssY) -> poi | null` (nearest within 14 CSS px, travel targets preferred). Travel targets: `village` →
+  `G.world.village.travel`; each bed → `{ x, z, yaw: 0 }` of `G.building.beds()[i]`.
+
+**20-world**: `village.travel = { x, z, yaw }` — a verified free spot on the main road inside the land gate (suggested rel (16, −3.2) → (−84, 365.8),
+yaw facing the quest stone; check with `collide`).
+
+**60-combat**: `inCombat() -> bool` = `G.player.timeSinceHurt() < 8` OR any creature `alive && !tamed && state !== 'unconscious'` with
+(`target === 'player'` or `target === G.player.mount`) and `state === 'chase' || state === 'attack'` within 40 m of the player. No allocation.
+
+**40-player**: `timeSinceHurt() -> s` (`_sinceHurt`). `canFastTravel() -> { ok, reason }` in this order: dead „Im Tod gibt es keine Reise.“ · boat
+„Nicht vom Boot aus – geh erst an Land.“ · swimming „Nicht im Wasser.“ · `G.building.active` „Beende zuerst den Baumodus.“ · `G.combat.inCombat()`
+„Im Kampf ist keine Schnellreise möglich!“. `fastTravel(x, z, yaw = this.yaw) -> bool`: re-checks; finds a free standable spot within 8 m of (x,z)
+(not water, `G.world.collide` / `G.building.collide` do not push, ring search); when mounted moves the MOUNT there (pos, ground y, speed/knockback 0) and
+reseats; else sets pos; vel 0, camera snapped behind; emits `'playerTeleported' { fromX, fromZ, x, z }`; sound `travel`. 50-creatures listens: the summoned
+elemental (unless ridden) and every tamed creature in mode `follow`/`aggressive` within 150 m of `from` → `_teleportToPlayer(c)`.
+
+**UI**: modal kind `'worldmap'`, view `#view-worldmap` (modal gets class `map` → panel ≈ 96 vw × 92 vh): `canvas#worldmap-canvas`, `#worldmap-tip`
+(hover label via `worldMapHit` on mousemove), `#worldmap-legend` (rows `.wm-leg[data-kind]` with icon + label: Du · Kattegat-Außenposten (Schnellreise) ·
+Bett / Zuhause (Schnellreise) · Karve · Gefährte · Elementar-Gefährte · Runenstein · Runen-Opferaltar · Gerücht · Unerforscht; hint „Klicke auf Kattegat oder
+ein eigenes Bett, um dorthin zu reisen.“), title „Weltkarte“, sub „Insel von Valkrym · 34 % erkundet“. Draw on open and every 0.25 s while open; sound
+`parchment` on open/close. Click on a travel POI → `#worldmap-confirm` (`#worldmap-confirm-text` „Schnellreise nach Kattegat-Außenposten? (412 m)“ /
+„Schnellreise zum Bett? …“; if `canFastTravel()` fails the reason is shown and `#worldmap-go` is disabled), `button#worldmap-go[data-act="travel-go"]`
+„Reisen“, `button#worldmap-cancel[data-act="travel-cancel"]` „Abbrechen“. Go → fade `#ui-fade` (full-screen black div, z-index above `#hud-tr`)
+opacity 1 over 0.35 s (timer advanced in `UI.update(dt)`, NOT setTimeout, so `G.loop.step` drives it) → `G.player.fastTravel(...)` → `closeMenus()` →
+fade back 0.35 s. Refusal at go time → `notify(reason, 'warn')`, map stays open. `#hud-map` click keeps `cycleZoom()`.
+
+### 21.5 Rune altar (village + buildable)
+- **Village** (20-world, `_buildVillage` dressing block 20-world.js:3731-3745, before the blocker freeze at :3844-3851; also `_addSolid` in the
+  no-Models branch :3668-3675): `put('altar', { x: cx − 4.5, z: cz + 14.5, rot: 2.84 })` → world (−104.5, 383.5), front facing the quest stone.
+  `village.altar = { x: −104.5, y: 2.8, z: 383.5, yaw: 2.84, r: 2.2 }` set in `_layoutVillage` (constructor time). Verify the spot is off the main road,
+  the 5.6 m ring path and the branches (screenshot + `collide` probes); if blocked, take candidate B (rel (−19, −13)) and note it.
+- Interaction: new internal kind 8 inside the village block, `d² < 12.25` (3.5 m from the centre), `dist = max(0, d − 2.2)`, label
+  „[E] Runen-Opferaltar – Seelen-Ritual“, pre-bound `this._actAltar` → `G.ui.openRitual({ x, y, z, kind:'village' })`.
+- Animation in `_updateVillage` (≤ 150 m block): `prop.update(dt, t, { flare, near })`, `near` = player within 12 m, `flare` = 1 on `'ritualDone'`
+  with `x/z` within 3 m of the altar, decaying over 3 s. Not a village fire (`village.fires` stays ≤ 10).
+- **Piece** `rune_altar` (core `BUILD_PIECES`): `{ name: 'Runen-Opferaltar', category: 'free', snap: null, cost: { stone: 60, iron_ingot: 8, flint: 12 },
+  engram: 'e_rune_altar', needsWorkbench: false, hp: 900, desc: 'Uralter Opferstein mit glühenden Runen. Im Seelen-Ritual bindest du gezähmte Tiere an
+  deinen Runen-Talisman.' }`. `ENGRAMS.e_rune_altar = { name: 'Runenritual', era: 3, level: 9, cost: 6, starter: false, requires: ['e_furnace'], recipes: [],
+  pieces: ['rune_altar'], desc: 'Erbaue einen Runen-Opferaltar: das Seelen-Ritual verwandelt Pferd, Wolf, Bär und Mammut in Elementar-Gefährten.' }`.
+- 70-building: `BLD_DEFS.rune_altar = { kind: 'free', hx: 1.3, hz: 1.3, y0: -0.4, y1: 2.4, br: 1.85, circle: 1.15, maxSlope: 0.45, solid: true,
+  interact: 'altar', ir: 1.2 }`, `BLD_LABELS.altar = '[E] Runen-Opferaltar – Seelen-Ritual'`, `_interact` case `'altar'` → `G.ui.openRitual({ x, y, z,
+  kind: 'piece', piece: p })`. Mesh = `Models.createRuneAltar({ variant: 'piece' }).group` (kept as `p._altar` for `update`, called within 60 m with the
+  same `flare` rule); ghost = one more instance whose meshes all use the ghost material. Village safe-zone build ban applies.
+
+### 21.6 Elementals (core table + 50-creatures)
+
+**Core** `ELEMENTALS` (keyed by species; never mutated):
+
+| species | `id` | `name` | stats | ability label | tribute `items` + `silver` | `xp` |
+|---|---|---|---|---|---|---|
+| horse | `fire` | Feuerross | `speedMult 1.35`, `freeGallop: true`, `ember: { dps: 8, t: 3, r: 1.1, life: 2.5 }` | Flammensprung | `iron_ingot 4, fur 8, hide 6` + 300 (3 Gold) | 150 |
+| bear | `frost` | Frost-Bär | `dmgTakenMult 0.7`, `frost: { k: 0.6, t: 4 }` | Frostgebrüll | `iron_ingot 6, bear_pelt 2, fur 10` + 500 | 250 |
+| mammoth | `thunder` | Donner-Mammut | `thunder: { radius: 10, dmgMult: 2.2, knock: 18 }` | Donnerschlag | `iron_ingot 10, mammoth_tusk 2, fur 20` + 800 | 400 |
+| wolf | `shadow` | Schatten-Fenrir | `scale 1.35`, `speedMult 1.5`, `crit 0.35`, `critMult 2.2` | — (`null`) | `iron_ingot 4, wolf_pelt 3` + 250 | 150 |
+
+Every entry also: `species, hpMult: 1.25` (defaults: `speedMult 1, dmgTakenMult 1, scale 1, crit 0, critMult 1`), `color` (hex: fire 0xff6a1e, frost
+0x6fd0ff, thunder 0xbfe6ff, shadow 0x8a5cff), `css` (same as '#rrggbb'), `icon` ('elem_fire'…), `desc` (one German sentence of the effects, e.g.
+„Glühende Mähne und Hufe: 35 % schneller, Galopp ohne Ausdauer, die Glutspur verbrennt Feinde.“), `tribute: { items, silver }`, `xp`, `ability`.
+
+#### 21.6.1 Creature (fields owned by 50-creatures; never on `def`)
+- `elem: null | 'fire' | 'frost' | 'thunder' | 'shadow'`; `form()` → `ELEMENTALS[species]` when `elem`, else null.
+- `setElem(id, keepRatio = true)`: like `setAlpha` (50-creatures.js:385-394): `scl = form.scale` (rad/hgt/atkR/fitsDoor recomputed), `setLevel` with hp ×
+  `hpMult` (multiplier next to the alpha one at :369; hp keeps its ratio), look via `Models.elementalLook(model, id)` (handle in `c._elemFx`, updated in the
+  full-LOD path with `{ speed, running, ridden }`).
+- `speedMult()` = (form `speedMult` or 1) × (`slowT > 0 ? slowK : 1`); applied in `_go` (want, :702) and in `drive` top speed (:871, gallop AND walk).
+  `drive`: no stamina drain while galloping when `form.freeGallop` (:878-882).
+- `canRide()` = `alive && tamed && (elem ? true : def.rideable && saddled)`; used by `mount()` (:3418-3419), `getInteractable` kind (:3402), player `_afterLoad`
+  (40-player.js:1939), minimap saddle pip, UI texts. Elementals are rideable without saddle (wolf included).
+- Status (ticked in the shared timer block :1494-1509 with the LOD `step`, also for unconscious): `slowT, slowK` (frost: blue tint via
+  `Models.tintCreature(model, 'frost')` on start, `null` on end) and `burnT, burnDps, burnSrc` (every 0.5 s `damage(c, burnDps·0.5, { source: burnSrc,
+  float: true })`, ember sparks by combat). `G.creatures.applyStatus(c, 'slow', { k, t })` / `applyStatus(c, 'burn', { dps, t, src })` refresh (max of
+  remaining). Tamed creatures and the player are never affected by these.
+- `damage()` (:3062): `amount *= form.dmgTakenMult` before `c.hp -= amount`; result additionally carries `amount` (effective). **Lethal damage on an elemental
+  does not kill it**: it is banished (dismount, fx, sound `dismiss`) into the spirit realm with `hp = 30 % maxHp`, `rest = 60` s; notify
+  „<Name> kehrt erschöpft ins Geisterreich zurück.“ (kind `warn`). `release(c)` on an elemental is refused: „Ein seelengebundenes Tier lässt sich nicht freilassen.“
+- Abilities: horse jump unchanged; frost bear roar additionally `applyStatus(slow)` on every creature it damages; thunder mammoth `_stompImpact` (:3525) keeps
+  harvesting / dust but replaces its damage loop by `G.combat.lightningShockwave(c, x, y, z, 10)`; wolf none. `CRT_RIDE.wolf = { walk: 5.5, accel: 7, decel: 8,
+  turn: 3.0, angAcc: 10, gallopTurn: 1.8, pivot: 3.2, drain: 10, regen: 14, shake: 0.12, shakeRun: 0.25, cd: 2, cost: 15 }` (fill the remaining fields like generic).
+- AI attacks: `_strike` (:2691) with an elemental attacker vs a Creature calls `G.combat.elementalStrike(c, target, dmg, opts)` instead of `this.damage`.
+
+#### 21.6.2 Ritual
+```js
+ritualCandidates(x, z) -> [ { creature, form, ok, reason } ]   // tamed, alive creatures of ELEMENTALS species within 12 m of (x,z), nearest first;
+        // reasons: 'Ist bereits ein Elementar-Gefährte' · 'Bewusstlos' · 'Zu weit vom Altar entfernt' (> 12 m) · tribute: 'Es fehlt: 2× Eisenbarren, 150 Hacksilber'
+ritualCost(species) -> { items, silver } | null
+performRitual(c, x, z) -> { ok, reason }   // re-checks; auto-dismount if ridden; consumes items (G.inv.consume) + G.craft.spendSilver BEFORE transforming
+        // (nothing taken on refusal); setElem; heal to full; another summoned elemental is dismissed first (max one summoned); c stays summoned at the altar;
+        // fx at the altar (summon fx, 'ritual' variant), sounds 'ritual' then 'summon'; G.craft.addXP(form.xp) + addSkillXP('beastmaster', 40);
+        // notify kind 'tame': '<Name> ist nun ein Feuerross – für immer an deinen Runen-Talisman gebunden!'; emits 'ritualDone' { creature, elem, x, z }
+        // and 'elementalsChanged'
+```
+
+#### 21.6.3 Summon / dismiss / spirits
+```js
+boundElementals() -> [ { id, species, elem, name, level, hp, maxHp, summoned, rest } ]   // fresh array: summoned (live) first, then spirits
+summonedElemental() -> Creature | null       // the one live elemental (at most one)
+summonElemental(id) -> { ok, reason }        // dismisses the current one first; refuses: player dead / in boat 'Auf dem Wasser kann kein Gefährte erscheinen.' /
+        // swimming 'Im Wasser kann kein Gefährte gerufen werden.' / rest > 0 '<Name> erholt sich noch im Geisterreich (0:42).' / no free spot
+        // 'Hier ist kein Platz für <Name> – such freies Gelände.' Spot: 16 angles × radii (2.5, 4.5, 7) + c.rad beside the player, land above
+        // WATER_LEVEL + 0.1, moderate slope, G.world.collide/G.building.collide do not push, G.building.raycast player→spot free.
+        // Restores the record (same id, inv, level, name, saddle, hp) via _restore, mode 'follow', scale-in 0.5 s, summon fx (form colour),
+        // sound 'summon'; notify '<Name> erscheint aus dem Geisterreich.'; emits 'elementalsChanged', 'creaturesChanged'
+dismissElemental(c = summonedElemental()) -> { ok, reason }   // ridden → dismount first (player placed beside); record = _saveCreature(c) + elem
+        // → spirits; removal like _removeAt (:1391) PLUS: splice _tamed + _reslot, clear every reference (other creatures' target / pack.target /
+        // hitWho / lost, _pTarget, _interC, rumour), set c.alive = false on the removed object; scale-out 0.4 s + fx, sound 'dismiss';
+        // notify '<Name> kehrt ins Geisterreich zurück.'; emits 'elementalsChanged', 'creaturesChanged', 'mountChanged' when it was ridden
+```
+Spirits regain 1 % maxHp/s and count `rest` down in `update`. 2 s global summon cooldown („Die Runen sammeln noch Kraft …“).
+**Save** (`creatures` section): tamed records gain `elem`; new `spirits: [ record + elem + rest ]`; `deserialize` restores them after `_clear()` and sets
+`_nextId = max(nextId, every stored id + 1)`; a record's pack exists in exactly one place (live OR spirit). Old saves: no field → none.
+
+#### 21.6.4 H key (UI `summonKey()`, public for tests)
+0 bound → notify „Kein Elementar-Gefährte gebunden – vollziehe das Seelen-Ritual an einem Runen-Opferaltar.“ (warn) · one summoned → `dismissElemental()` ·
+none summoned and exactly 1 bound → `summonElemental(id)` · ≥ 2 bound → `openSummonMenu()`. Results with `ok:false` → `notify(reason, 'warn')`.
+
+### 21.7 Models (30-models; pure, cached geometry/materials, never mutate `Mats`)
+```js
+Models.createRuneAltar({ variant = 'village' | 'piece' }) -> { group, size, solids, blockers, anchors: { fx, top }, flames, update(dt, t, { flare = 0, near = false }) }
+        // village ≈ 4.4 × 4.4 m, 3.6 m: 3-step octagonal granite platform, offering slab with orange runes, 3.2 m monolith with blue runes, four rune posts
+        // with glowing caps, ember bowl with an animated MeshBasic flame, offerings (antlers, skull, coins); solids [{x:0,z:0,r:2.0}], blockers: monolith + slab.
+        // piece ≈ 2.6 × 2.6 m, 2.4 m, same style. Glow pulses 0.6–1, flare up to 2.5. Models.createVillageProp('altar') returns the village variant.
+Models.elementalLook(creatureModel, elemId) -> { update(dt, t, { speed, running, ridden }) }   // clones the model's materials once per (species, elem)
+        // into a cache (as CRT _alphaLook does); fire: dark body, emissive orange-red mane/tail/hooves + flickering additive flame sprites on the mane;
+        // frost: blue-white fur tint + ice-blue emissive rune marks on shoulders/flanks, ice eyes; thunder: emissive pulsing tusks + flickering additive
+        // bolt sprites at the tusks, electric eyes; shadow: near-black violet body, glowing violet/blue eye sprites, dark translucent smoke sprites at the legs
+        // + violet wisps. Additive sprites: fog:false, toneMapped:false, depthWrite:false (the alpha-eye sprite program).
+Models.tintCreature(creatureModel, tint /* 'frost' | null */)   // swaps mesh materials to cached tinted clones (blue 0x9fd8ff lerp 0.45) and back
+Models.createSummonFx() -> { group, active, play(x, y, z, size, colorHex, variant = 'summon' | 'ritual' | 'dismiss'), update(dt) -> bool }
+        // ~1.6 s: ground rune circle (additive canvas runes), rising flame column, orbiting rune sprites; 'ritual' 3 s and taller; 'dismiss' collapses inwards
+```
+`MDL_RIDE.wolf` rider pose (30-models.js:870; seat at the scaled wolf seat). Creatures own two `createSummonFx()` instances (summon + ritual/dismiss).
+
+### 21.8 Combat (60-combat)
+- `elementalStrike(src, target, dmg, opts) -> res`: shadow → `Math.random() < 0.35` ⇒ dmg × 2.2, float „Kritisch! <n>“ (`'#b48cff'`, big); calls
+  `G.creatures.damage(target, dmg, opts)`; frost and target alive → `applyStatus(target, 'slow', { k: 0.6, t: 4 })` + `_burstFrost` + float „Frost“
+  (`CMB_FROST_TEXT`) + sound `frost`. Returns the damage result plus `crit`. Used by `_resolveMount` (60-combat.js:1390) when `m.elem` and by creature `_strike`.
+- `CMB_MOUNT.wolf = { dmgMult: 1.6, reach: 1.6, arc: 0.9, maxHits: 1, knock: 4, stamina: 10, cooldown: 0.8 }` + remaining fields like `CMB_MOUNT_DEFAULT`.
+- Ember trail (in `update`): if `G.creatures.summonedElemental()` is `fire`, alive and `running`, drop a patch every 0.6 m (ring of 24 `{x,y,z,t}`, life 2.5 s);
+  each patch emits ember sparks (`CMB_PAL_SPARK`) and every 0.2 s applies `burn { dps: 8, t: 3, src: horse }` to wild, conscious creatures within
+  1.1 m + radius; sound `flame` (quiet, ≥ 0.8 s apart) while trailing. Paused → frozen like the other pools.
+- `lightningShockwave(src, x, y, z, radius) -> hits`: every alive, conscious, non-tamed creature within `radius` and not behind structures
+  (`G.creatures.structureBetween(src, c)`) takes `src.dmgValue() × 2.2 × (1 − 0.5·d/radius)`, knockback 18 × the same falloff; never the player or tamed
+  creatures. FX: own additive ring (expands 0 → radius in 0.45 s), 8 pooled jagged bolt lines (additive `LineBasicMaterial` 0xcfe8ff, ≈ 0.2 s flicker),
+  spark burst, `G.player.shake(0.6)`, sound `thunder`. Objects created in `init()`.
+
+### 21.9 Player (40-player)
+Sensitivity (21.2), `timeSinceHurt`, `canFastTravel`, `fastTravel` (21.4); `_afterLoad` re-mounts when `c.canRide()`; `PLY_CAM_MOUNT.wolf = 6.2`,
+`PLY_CAM_MOUNT_H.wolf = 1.0`; riding state `'wolf'` (model pose from Models).
+
+### 21.10 Building comfort (70-building)
+- `demolishAimed()` refund `Math.floor(cost × 0.8)` (`BLD_REFUND = 0.8`, 70-building.js:2099); notify text unchanged („<Name> abgerissen · +16 Holz, …“).
+- Highlight: besides the outline `_hl` (now 0xff4a3a, opacity 0.75) a translucent box `_hlFill` (`name 'bld:aimedFill'`, `MeshBasicMaterial` 0xff3a2a, opacity
+  pulsing 0.24–0.38 (v4 fix round; 0.12–0.22 was barely visible on dark wood), depthWrite false, renderOrder 11) with the same transform; blocked target (`_demolishBlock(p)` ≠ '') → colour 0xffb040.
+  New field `aimedBlock` (reason string, '' = demolishable). Both hidden outside build mode. Build bar hint (ui.html:33) „<kbd>X</kbd> abreißen (80 %)“.
+
+### 21.11 UI modals (90-ui)
+Modal kinds add `'worldmap' | 'ritual' | 'summon'` (all via `_openModal`: `menuOpen`, `exitLock()` on open; `closeMenus()` re-locks; Escape / close button
+closes). Views in `#ui-body`: `#view-worldmap` (21.4), `#view-ritual`, `#view-summon`. Methods: `openWorldMap()`, `openRitual(altar)`, `openSummonMenu()`, `summonKey()`.
+- `#view-ritual` (title „Seelen-Ritual“, sub „Runen-Opferaltar“): short lore line; one card `.ritual-animal[data-cid]` per `ritualCandidates(altar.x, altar.z)`
+  with species icon → form icon, form name + `desc`, tribute rows `.cost-row` per item and silver (`have/need`, class `ok`/`miss`), reason line,
+  `button[data-act="ritual"][data-cid]` „Seelen-Ritual vollziehen“ (disabled unless `ok`); empty state „Führe ein gezähmtes Pferd, einen Wolf, Bären oder
+  ein Mammut an den Altar (höchstens 12 m).“ plus a preview of the four forms. Refresh on `invChanged`, `walletChanged`, `creaturesChanged`,
+  `elementalsChanged` and every 0.5 s. Result → `notify` (reason warn).
+- `#view-summon` (title „Elementar-Gefährten“, compact panel): cards `.summon-card[data-cid]` with number badge 1–4, form icon, name, form name, level,
+  hp bar, state („gerufen“ / „bereit“ / „erholt sich 0:42“), `button[data-act="summon"][data-cid]` „Rufen“ or, on the summoned one,
+  `button[data-act="dismiss"][data-cid]` „Zurückschicken“. Choosing closes the menu.
+- Companions tab: spirits listed with „Im Geisterreich“ + `data-act="summon"`; elementals show the form name instead of „gesattelt/ohne Sattel“.
+  Tame menu of an elemental: no saddle slot, release replaced by `button[data-act="dismiss"]` „Ins Geisterreich schicken“.
+  Mount HUD: ability label from `ELEMENTALS[sp].ability` when `elem` (wolf: hidden).
+- Chest pane (90-ui.js:590-591): third button `button[data-act="put-similar"]` „Ähnliches einlagern“: moves every player inventory stack (slots 0..31)
+  whose id already lies in the chest into it (`transferTo`); footnote „<n> Gegenstände eingelagert“ / „Nichts Passendes im Gepäck“ / „Kein Platz mehr“ (warn).
+
+### 21.12 Assets
+Icons (`iconSVG`): `rune_altar`, `elem_fire`, `elem_frost`, `elem_thunder`, `elem_shadow`, `summon`, `worldmap`, `travel`, `save_slot`, `file_export`,
+`file_import`, `mouse`, `runestone`, `companion`. Sounds (AUD_SOUNDS + AUD_DEFS both): `summon` (epic: horn swell + rune chord + fire whoosh, ~2 s, prio 2),
+`dismiss` (inward shimmer, ~1 s), `ritual` (deep drone/chant + bells, ~3.5 s, prio 2), `thunder` (crack + long rumble, prio 2, range 2.5), `frost`
+(icy crackle/chime, gap 0.15), `flame` (soft fire whoosh, prio 0, gap 0.25), `parchment` (paper rustle), `travel` (rising whoosh).
+
+### 21.13 Loop, events, debug
+- `LOOP_SAVE_KEYS` += `'minimap'` (end); `LOOP_LOAD_ORDER` += `'minimap'` (end, after `creatures`). Frame/init order unchanged.
+- Events (additions to §3): `'elementalsChanged'` (no payload) · `'ritualDone'` `{ creature, elem, x, z }` · `'playerTeleported'` `{ fromX, fromZ, x, z }`.
+- `G.debug` adds `elemental(species = 'horse', dx = 4, dz = 0)` → tamed level-5 creature, bound without tribute, summoned; `altar()` → tp 3.5 m in front of
+  the village altar facing it, returns the position; `revealAll()` (fog full); `slots()` → `[slotInfo(0..3)]`.
+
+### 21.14 Tests (`node tests/local.cjs g4 g5 g6 g7`; prelude helpers `key`, `domClick`, `place`, `face`, …)
+- **g4.js — saves**: `SaveFormat.slotKey(0..3)` keys; pause → `#pause-saves` → 4 rows, slots empty (load/delete disabled); level 5 + 345 silver + chest
+  with items → `slot-save` 1 → `valkrym_slot_1` valid, row shows „Stufe 5“, „3 Goldmünzen 45 Hacksilber“, day, time; mutate (level, silver, inv, tp, pieces) →
+  `slot-load` 1 restores all (pos ±1 m, chest contents), pause closed, autosave now level 5, `'loaded'` fired; overwrite and delete need the second click;
+  `exportText()` wrapper fields + all `LOOP_SAVE_KEYS` incl. `minimap`; `#pause-export` downloads `valkrym-save.json` (stub `URL.createObjectURL` / anchor
+  `click`); import roundtrip restores state + writes autosave; bare object accepted; invalid inputs (`''`, broken JSON, `[]`, wrong `format`, version 2,
+  missing `world`, `inv` as object, > 8 MB) → `ok:false`, German reason, state snapshot identical, no `'loaded'`; import through `#save-file` with a
+  `DataTransfer` File (await the FileReader) shows the reason in `#pause-status`; `loadSlot` with a modal open closes it; sensitivity slider 200 → `G.input.sensitivity
+  2`, stored in `valkrym_settings_v1`, camera yaw change for a fixed `mouseDX` doubles, not part of the save; slot load keeps current mute/volume.
+- **g5.js — world map**: M opens `'worldmap'` (menuOpen, lock released), M / Escape close, M ignored in pause / other modal; fog revealed at the player
+  after 0.5 s, not 300 m away, revealed there after a tp + 0.5 s, `exploredShare` grows; POIs: village (travel), bed after `place('bed')`, boat after
+  `G.boats.spawn`, companion after `debug.tame`, rumour after `G.creatures.revealAlpha()`, runestone only when revealed; fog survives save → mutate → load
+  and an old save without `minimap` loads; travel by clicking the village POI (`cx/cy`) → confirm → `#worldmap-go` → after 1 s within 8 m of `village.travel`,
+  modal closed, `'playerTeleported'`; travel while riding moves the mount; summoned elemental follows; bed travel lands within 4 m; combat block
+  (wolf with `target='player'`, state `'chase'` within 40 m; or `applyDamage` < 8 s ago) → refused with reason, position unchanged; allowed again after
+  8 s / without threat; refused in build mode and while swimming; screenshot.
+- **g6.js — elementals**: village altar exists, its prompt „Runen-Opferaltar“, E opens `'ritual'`; for horse/bear/mammoth/wolf: tame near the altar, card shows
+  have/need, missing tribute → button disabled and API refuses without taking anything, with tribute → `elem` set, exact items + silver consumed, XP, notify,
+  `'ritualDone'`; ineligible reasons (unconscious, > 12 m, already elemental); stats: hp ×1.25, fire gallop top ≈ 15 × 1.35 m/s and stamina unchanged,
+  frost bear takes 70 %, wolf scale 1.35 and E mounts without saddle, crit share ≈ 35 % over 200 strikes (25–45 %); frost hit → `slowT ≈ 4`, `speedMult()
+  0.6`, expires; thunder stomp (Space while riding) damages wild creatures within 10 m, never the player/tamed; ember trail burns a boar; H: single bound
+  summoned → H dismisses (gone from `list`, `boundElementals()[0].summoned === false`), H summons beside the player (≤ 9 m, on land); 2 bound → H opens
+  `'summon'`, Digit2 summons the second, only one live; H while riding it → dismount + dismiss; in water → refused; lethal damage banishes (hp 30 %, rest);
+  release refused; save → mutate → load restores `elem`, spirits, ids, re-mount without saddle; `rune_altar` piece placeable after unlock, E opens the
+  same view; scene light count unchanged.
+- **g7.js — comfort & keys**: build mode aims an own wall → `aimed`, `bld:aimedFill` visible red 0xff3a2a, blocked foundation → amber + `aimedBlock`;
+  demolish workbench → exactly +16 Holz, +6 Stein, +4 Pflanzenfaser; chest „Ähnliches einlagern“ moves wood/stone but not fiber, full-chest footnote; pause
+  has sensitivity row, slots view, Steuerung lists M/K/H; K toggles mute (M does not), M opens map (no mute), H without elementals only notifies, V still
+  cutaway, Escape closes map / summon / ritual and steps back from the slots view; K works in pause and on the title; pointer lock: stub
+  `G.input.exitLock/requestLock` counters → every new modal (map, ritual, summon, pause slots view, file dialog via `#pause-import`) released on open and
+  re-requested on close.
+
+### 21.15 As built (v4 integration; amendments to 21.1–21.14 — details in notes/<module>.md „v4“)
+**Core** — `SaveFormat.validate`: a required section that is `null` counts as missing („… fehlt.“); optional sections may be `null` (the loop writes
+`null` for a system whose serialize is missing); a wrapper whose `data` is not a plain object → „Die Datei enthält keinen VALKRYM-Spielstand.“ (checked
+after the wrapper version); whitespace-only text = empty; a leading UTF-8 BOM is stripped. `ELEMENTALS` is read-only by convention (not frozen: writes to a
+frozen object throw in module code); every entry carries every field (`ember`/`frost`/`thunder` `null` where they do not apply, wolf `ability: null`).
+`rune_altar` is appended last in `BUILD_PIECES` (build-bar order of older pieces unchanged). Engram costs now total 111 (all unlockable at level 17).
+**Icons** — `travel` is its own icon (the old alias `travel → voyage` is gone; the captain keeps `voyage`); extra legend icons `player`, `home`, `fog`
+(+ tolerant aliases, e.g. `altar`, `map`, `elemental`, `unexplored`).
+**Audio** — priorities the contract left open: `travel`, `dismiss` prio 2; `frost`, `parchment` prio 1. A replay inside a sound's gap returns false (rate limit).
+**World** — village altar at candidate A (−104.5, 383.5) as specified. Its interaction uses `d² < 12.6` (not 12.25: `G.debug.altar()` stands exactly 3.5 m
+away) and |Δy| < 3 m above / 2 m below. The altar prop stays its own object in the village group (glow/flare driven by the world, like the quest stone);
+its solids/blockers are registered exactly as `put()` would. Fallback solid circle r 2.0 when the model reports none.
+**Models** — rune altar: extra anchors `front`, `bowl`; handle extras `variant`, `runeMaterials`; the `piece` variant is the village geometry scaled
+(0.59 / 0.667 / 0.59), solid r 1.15, no shadow proxy (its meshes cast). `elementalLook` never returns null: unknown element / invalid model → frozen no-op
+handle `{ elem:null, update, dispose }`; every handle has `dispose()` (also clears a frost tint applied on top). Off-table species/element pairs get a
+generic glow dressing. `createSummonFx()` draws once at a tiny scale on creation (shader warm-up), then hides.
+**Player** — `fastTravel` with no free spot within 8 m returns false and notifies „Am Ziel ist kein freier Platz – die Reise ist nicht möglich.“ (warn);
+without `G.combat.inCombat` the combat refusal falls back to `timeSinceHurt() < 8`. The debug `teleport()` does not emit `'playerTeleported'`.
+**Creatures** — `CRT_RIDE.wolf.pivot = 0.32` (the contract's 3.2 is a typo: `pivot` is the minimum speed factor while turning, `clamp(…, pivot, 1)`;
+`drive` also caps it at 1). `ritualCandidates` lists animals up to 30 m (`CRT_RITUAL_LIST`) so „Zu weit vom Altar entfernt“ can appear; only ≤ 12 m can be
+`ok`; entries carry an extra `dist`. `performRitual(c, x, z, opts)` — `opts.free === true` skips tribute + distance (debug/tests). A banishing hit returns
+`{ …, killed:false, banished:true }`. `summonElemental(id)` of the already summoned one → `{ ok:true }` unchanged. Extra refusal texts: „Im Tod kannst du
+keinen Gefährten rufen.“, „Dieser Gefährte ist nicht an deinen Runen-Talisman gebunden.“, „Die Beschwörung ist misslungen.“, „Kein Elementar-Gefährte ist
+gerufen.“ (failed API calls play `error`). The 2 s cooldown starts only on a successful summon. A dismiss / banish requested while the creature loop runs
+is deferred to right after the loop (the call already returns `{ ok:true }`). Dismiss notifies kind `info`, summon kind `tame`; the ritual plays `ritual`
+at once and `summon` 1.6 s later. `_teleportToPlayer` also rejects spots `G.world.collide` pushes. Tamed / knocked-out / alpha records always write `elem`.
+**Combat** — the crit float is „Kritisch! <n>“ (`#b48cff`); 90-ui shows text starting with „Kritisch“ big. Bolts are pooled `LineSegments` with two strands
+(+ 4 sparks each; 1-px lines vanish in daylight). `lightningShockwave` counts a creature inside when its body edge is within the radius (falloff from the
+centre distance) and gives 2 beastmaster XP per hit when `src` is the player's mount. Ember trail: ≤ 4 patches per frame along the path, a jump > 12 m
+restarts it, never on water; with the fixed ring of 24 × 0.6 m a full fire gallop (≈ 20 m/s) recycles patches after ≈ 0.7 s (trail ≈ 14 m long).
+**Building** — refund `Math.floor(cost × 0.8 + 1e-9)` (epsilon only against 0.8's binary rounding; workbench 16/6/4, palisade 9). `aimedBlock` comes from
+`_demolishBlock` only (a chest whose contents would not fit still shows red). If `Models.createRuneAltar` is missing/throws, a procedural stand-in altar
+(same `update` interface) is used. The altar ghost is built on first selection (like the karve ghost). `'ritualDone'` without finite x/z falls back to
+`creature.pos`.
+**Minimap** — fog reveal runs only while `G.state.started`. Region labels are drawn above the fog with opacity 0.3 + 0.7 × explored share around them.
+At normal map sizes the village altar sits on the rim of the village badge along its true bearing (POI `cx/cy` = drawn position, `x/z` = world). Extras:
+`revealAll()` (→ 1), `clearFog()`, optional 4th arg `aux` of `MAP_buildBase`, margin decoration (title, longship, rune seal, „Nordmeer“). POI ids:
+`'player'`, `'village'`, `'altar:village'`, `'altar:<piece uid>'`, `'bed:<i>'` (home bed: kind `'home'`), `'boat:<id>'`, `'creature:<id>'`,
+`'runestone:<id>'`, `'rumor'`; player label „Du“, altars „Runen-Opferaltar“.
+**UI** — Escape with the travel question open closes only the question (second Escape closes the map); in pause sub-views Escape returns to the main view.
+The travel question moves to the top edge when the target lies in the southern half. The ritual modal closes after a successful ritual (failure: reason
+notified). Summon menu: „Rufen“ is disabled while a spirit rests; the menu closes after any action. Slot overwrite/delete arm on the first click
+(„Überschreiben?“ / „Wirklich löschen?“); empty slot rows use class `vacant` (`.empty` is a global rule). A successful title import starts the game at once;
+failures show in `#start-status.bad` / red `#pause-status`. Export revokes its object URL after 1.5 s. `#ui-fade` z-index 34 (above HUD/modal/pause, below
+the death screen 35 and `#ui-tip` 60). Tame-view header of an elemental „Elementar-Gefährte · <Form> · Stufe L“; „1 Gegenstand eingelagert“ (singular).
+**Loop** — `loadSlot(0)` without an autosave notifies „Keine automatische Sicherung vorhanden“; `importText` before ready / while loading →
+`{ ok:false, reason:'Das Spiel lädt noch – bitte einen Moment warten.' }`. Integration fix: after a slot-0 load (`load()`, „Saga fortsetzen“, `loadSlot(0)`)
+the per-machine settings record re-applies volume / mute over the save's `audio` section (a mute set on the title screen survives „Fortsetzen“).
+**Fix round (visual review)** — world map: boats drawn as the legend's brown karve; small POIs under the player arrow are moved out to a ring around it (POI `cx/cy` = drawn position). Demolish fill pulses 0.24–0.38 (21.10). Slot rows wrap the description, play time < 60 s „Spielzeit < 1 min“. Ritual cards of bound animals show no tribute rows. `MDL_RIDE.wolf` knees drawn up.
+**Tests** — tests/s5.js expects the 80 % refund (palisade +9 Holz); tests/village/v3.js forces item loot for its full-bag check (a roll of only Hacksilber
+legitimately opens with a full bag → was ≈ 23 % flaky); tests/regress/ru1-start.cjs labels say K. The v4 scenarios g4–g7 (21.14) exist (tests/gameplay/g4.js … g7.js) and cover the final fix round too.
+Flaky in the integration runs (each passed on rerun): r13 pack-of-three (known); 4a „horse gallops“ (once: the ridden horse stood still in front of
+a wooden structure, speed 0); g2 „companion follows back out through the door“ (timing).
+**Final fix round (review of g4–g7)** — amendments:
+- *Saves (21.2)*: undo copy `valkrym_save_prev` (per machine, never exported): `G.save.backupAuto()` stores the running game (title: the stored
+  autosave) before `load()` while started, `loadSlot`, `importText`, `GameLoop.start({ slot > 0 })`, a new saga from the title and „Neue Saga“ replace the autosave;
+  `prevInfo()` / `restorePrev()` (swap, started only); the pause slots view shows it as an extra row `.ss-prev` „Stand vor dem letzten Laden“ with
+  `button[data-act="slot-restore"]` „Wiederherstellen“ below the four `.save-slot` rows. A quota error on the autosave drops the copy and retries.
+  `loadSlot(i)` and `load({ slot > 0 })` use strict `SaveFormat.validate` (refusal „Slot n ist beschädigt: <reason>“, warn, nothing applied);
+  `slotInfo` marks such a slot `bad: <reason>` (row „Beschädigt – …“, „Laden“ disabled, not offered on the title). „Saga fortsetzen“ stays lenient.
+  The title import pins this machine's sound first (`storeSettings()`), so a file's `audio` section never changes volume / mute.
+  `SaveFormat`: numeric-string versions count as numbers, the size limit is the UTF-8 byte length, `summary` gives `t = 0` for an invalid date
+  and caps `play` at 1e8 s. Confirm texts: pause „Wirklich neu beginnen? Die automatische Sicherung wird gelöscht – deine Slots bleiben
+  erhalten.“, title „Die automatische Sicherung (…) wird überschrieben – deine Slots bleiben erhalten. Wirklich neu beginnen?“.
+- *Fast travel (21.4)*: `timeSinceHurt()` counts hits only (creature / projectile / plain `applyDamage(n)`); fall damage
+  (`applyDamage(n, { noHit: true })`) and raw meat do not block travel. Riding an animal through water deeper than 0.6 m → „Nicht im Wasser.“.
+  An arrival more than 1 m from the target faces the target (beds: no longer yaw 0 into a wall). The fade is bound to its map session: closing
+  the map (Esc / M / death / pause) or reopening it (M, M) before full black cancels the travel and fades straight back. POIs may carry `hr`
+  (drawn radius; village badge, rumour) — `worldMapHit` uses `max(14, hr)`. „Strand der Ankunft“ sits at spawn + 36 m.
+- *Elementals (21.6 / 21.7)*: the ritual returns a worn saddle (bag, else the animal's pack); `equipSaddle` refuses elementals; an elemental from
+  an older save that still wears one can take it off in its tame view. Creatures own **three** `createSummonFx` instances; a running 'ritual'
+  effect is never the one restarted while another instance can be taken. A spirit record repeating a live / resting id is skipped but its pack
+  is merged into that animal. Burns of a dismissed fire horse's trail credit the player.
+- *Comfort (21.10 / 21.11)*: a chest with contents is torn down only if contents + refund fit together („Inventar voll – Inhalt und Material der
+  Truhe passen nicht ins Gepäck“; highlight stays red). „Ähnliches einlagern“ leaves tools / weapons on the hotbar. Ritual card subtitles wrap.
+- Known, accepted: the first world-map draw at a new size costs ≈ 40 ms at DPR 2 (layer rebuild; steady state 4–6 ms). H inside a closed hut is
+  refused with the „kein Platz“ text (spot needs a free line from the player). `_findTravelSpot` has no reachability check beyond „free within 8 m“.

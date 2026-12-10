@@ -30,7 +30,7 @@
         <div class="bb-info"><div class="bb-cost" id="bb-cost"></div><div class="bb-reason" id="bb-reason"></div></div>
         <div class="bb-keys">
           <span><kbd>Rechtsklick</kbd> platzieren</span><span><kbd>R</kbd> drehen</span><span><kbd>Mausrad</kbd> / <kbd>←</kbd><kbd>→</kbd> wechseln</span>
-          <span><kbd>X</kbd> abreißen</span><span><kbd>B</kbd> beenden</span>
+          <span><kbd>X</kbd> abreißen (80 %)</span><span><kbd>B</kbd> beenden</span>
         </div>
       </div>
       <div id="hud-held"></div>
@@ -108,6 +108,25 @@
         <div class="view ui-hidden" id="view-tavern"></div>
         <div class="view ui-hidden" id="view-captain"></div>
         <div class="view ui-hidden" id="view-quests"></div>
+        <!-- v4: world map (fog of war, fast travel), rune altar ritual, elemental summoning — filled by 90-ui.js -->
+        <div class="view ui-hidden" id="view-worldmap">
+          <div class="wm-map" id="worldmap-frame">
+            <canvas id="worldmap-canvas"></canvas>
+            <div class="wm-tip ui-hidden" id="worldmap-tip"></div>
+            <div class="wm-confirm ui-hidden" id="worldmap-confirm">
+              <div class="wm-c-head"><span class="ico" id="worldmap-confirm-ico"></span><span id="worldmap-confirm-text">Schnellreise?</span></div>
+              <div class="wm-c-reason ui-hidden" id="worldmap-confirm-reason"></div>
+              <div class="wm-c-btns"><button class="vk-btn sm primary" type="button" id="worldmap-go" data-act="travel-go">Reisen</button><button class="vk-btn sm" type="button" id="worldmap-cancel" data-act="travel-cancel">Abbrechen</button></div>
+            </div>
+          </div>
+          <div class="wm-side">
+            <div class="wm-explored"><span class="lbl">Erkundet</span><b id="worldmap-share">0 %</b><i class="wm-ex-bar"><i id="worldmap-share-bar"></i></i></div>
+            <div class="wm-legend" id="worldmap-legend"></div>
+            <div class="wm-hint">Klicke auf Kattegat oder ein eigenes Bett, um dorthin zu reisen.</div>
+          </div>
+        </div>
+        <div class="view ui-hidden" id="view-ritual"></div>
+        <div class="view ui-hidden" id="view-summon"></div>
       </div>
       <div id="ui-foot"></div>
     </div>
@@ -123,23 +142,35 @@
         <button class="vk-btn primary" type="button" id="pause-resume">Weiter</button>
         <button class="vk-btn" type="button" id="pause-save">Speichern</button>
         <button class="vk-btn" type="button" id="pause-load">Laden</button>
+        <button class="vk-btn" type="button" id="pause-saves">Spielstände &amp; Dateien</button>
         <div class="p-vol">
           <label for="pause-volume">Lautstärke</label>
           <input type="range" id="pause-volume" min="0" max="100" step="1" value="80">
           <output id="pause-volume-n">80 %</output>
           <button type="button" id="pause-mute" aria-label="Stumm"></button>
         </div>
+        <div class="p-vol p-sens"><label for="pause-sens">Mausempfindlichkeit</label><input type="range" id="pause-sens" min="30" max="250" step="5" value="100">
+          <output id="pause-sens-n">1,00×</output></div>
         <button class="vk-btn" type="button" id="pause-controls">Steuerung</button>
         <button class="vk-btn" type="button" id="pause-fullscreen" title="Im Vollbild gehören auch Strg+W und Esc dem Spiel">Vollbild an / aus</button>
         <button class="vk-btn danger" type="button" id="pause-new">Neue Saga</button>
         <div class="p-confirm ui-hidden" id="pause-confirm">
-          <span>Wirklich neu beginnen? Dein Spielstand wird unwiderruflich gelöscht.</span>
+          <span>Wirklich neu beginnen? Die automatische Sicherung wird gelöscht – deine Slots bleiben erhalten.</span>
           <div><button class="vk-btn danger sm" type="button" id="pause-new-yes">Ja, löschen</button><button class="vk-btn sm" type="button" id="pause-new-no">Abbrechen</button></div>
         </div>
       </div>
       <div class="ui-hidden" id="pause-keys">
         <div class="p-keys" id="pause-keys-list"></div>
         <div class="btn-row"><button class="vk-btn" type="button" id="pause-keys-back">Zurück</button></div>
+      </div>
+      <!-- v4: save slots + JSON files -->
+      <div class="ui-hidden" id="pause-slots">
+        <div class="ss-list" id="pause-slots-list"></div>
+        <div class="ss-files">
+          <button class="vk-btn sm" type="button" id="pause-export">Spielstand als Datei speichern (.json)</button>
+          <button class="vk-btn sm" type="button" id="pause-import">Spielstand aus Datei laden (.json)</button>
+        </div>
+        <div class="btn-row"><button class="vk-btn" type="button" id="pause-slots-back">Zurück</button></div>
       </div>
       <div id="pause-status"></div>
     </div>
@@ -207,9 +238,14 @@
         <button id="btn-start" class="vk-btn primary big" type="button" disabled>Neue Saga beginnen</button>
         <button id="btn-continue" class="vk-btn big ui-hidden" type="button" disabled>Saga fortsetzen<small id="btn-continue-info"></small></button>
         <div class="p-confirm ui-hidden" id="start-confirm">
-          <span id="start-confirm-text">Deine bestehende Saga wird überschrieben. Wirklich neu beginnen?</span>
+          <span id="start-confirm-text">Die automatische Sicherung wird überschrieben – deine Slots bleiben erhalten. Wirklich neu beginnen?</span>
           <div><button class="vk-btn danger sm" type="button" id="start-new-yes">Ja, neu beginnen</button><button class="vk-btn sm" type="button" id="start-new-no">Abbrechen</button></div>
         </div>
+      </div>
+      <div class="st-slots ui-hidden" id="start-slots">
+        <div class="st-slots-head">Gespeicherte Spielstände</div>
+        <div class="st-slots-list" id="start-slots-list"></div>
+        <button class="vk-btn sm" type="button" id="start-import">Spielstand aus Datei laden (.json)</button>
       </div>
       <p id="start-status">Die Nornen weben die Welt …</p>
     </div>
@@ -228,12 +264,18 @@
       <span><kbd>B</kbd> Bauen</span>
       <span><kbd>V</kbd> Schnittansicht</span>
       <span><kbd>F</kbd> Gefährten-Befehl</span>
-      <span><kbd>M</kbd> Ton</span>
+      <span><kbd>M</kbd> Karte</span>
+      <span><kbd>H</kbd> Elementar</span>
+      <span><kbd>K</kbd> Ton</span>
       <span><kbd>Esc</kbd> Pause</span>
     </div>
     <div class="st-foot">Überleben · Zähmen · Bauen — eine Saga aus dem Norden</div>
-    <button id="start-mute" type="button" aria-label="Ton an/aus"><span class="ico" id="start-mute-ico"></span><span id="start-mute-lbl">Ton an</span><kbd>M</kbd></button>
+    <button id="start-mute" type="button" aria-label="Ton an/aus"><span class="ico" id="start-mute-ico"></span><span id="start-mute-lbl">Ton an</span><kbd>K</kbd></button>
   </div>
+
+  <!-- v4: black fade for fast travel (above the minimap corner) and the one shared save-file picker (pause + title) -->
+  <div id="ui-fade" class="ui-hidden"></div>
+  <input type="file" id="save-file" accept=".json,application/json" class="ui-hidden" tabindex="-1">
 
   <div id="ui-tip"></div>
   <div id="ui-drag"></div>
