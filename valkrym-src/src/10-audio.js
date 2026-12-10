@@ -1,0 +1,1668 @@
+// VALKRYM — 10-audio.js
+// AudioEngine: a small Web Audio synth. Every sound of the game is synthesised at runtime (no samples):
+// shared noise buffers, enveloped oscillators, filtered noise bursts, formant banks, a procedural "fjord" reverb,
+// and a set of ambient loops (surf, wind, fire, drone, sparse wildlife) driven from the game state.
+// TAG for private top-level helpers: AUD_
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Constants
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const AUD_MAX_VOICES = 24;          // simultaneous one-shot voices
+const AUD_RANGE = 60;               // m — positional sounds are inaudible beyond this (× def.range for the big ones)
+const AUD_TRIM = 0.8;               // output trim behind the compressor (compensates its make-up gain)
+const AUD_cache = new Map();        // sampleRate → shared AudioBuffers (noise, crackle, impulse response)
+let AUD_curveSet = null;            // shared WaveShaper curves
+
+// partial ratios of the struck / ringing things
+const AUD_BELL = [1, 2.76, 5.4, 8.93];          // iron on stone
+const AUD_CLANG = [1, 1.58, 2.41, 3.9, 5.2];    // shield boss
+const AUD_CHIME = [1, 2.0, 3.01, 4.2];          // rune chime
+const AUD_GLINT = [1, 2.01];
+const AUD_RUNE_NOTES = [220, 329.63, 440, 523.25, 659.25, 880];
+const AUD_SPARK_NOTES = [1318.5, 1760, 1975.5, 2637, 3520];
+const AUD_HORN_DETUNE = [-9, 0, 8];
+
+// coast probing: 5 rings × 8 directions (odd rings rotated by 22.5°)
+const AUD_RINGS = [6, 14, 26, 42, 60];
+const AUD_DIRS = new Float32Array(32);
+for (let AUD_i = 0; AUD_i < 16; AUD_i++) {
+  AUD_DIRS[AUD_i * 2] = Math.sin(AUD_i * Math.PI / 8);
+  AUD_DIRS[AUD_i * 2 + 1] = Math.cos(AUD_i * Math.PI / 8);
+}
+
+function AUD_noop() {}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Shared buffers (generated once per sample rate; AudioBuffers are not bound to one context)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function AUD_fillWhite(d) {
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+
+// Paul Kellet's pink filter (−3 dB / octave).
+function AUD_fillPink(d) {
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+  for (let i = -4000; i < d.length; i++) {              // pre-roll: let the filter settle
+    const w = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + w * 0.0555179;
+    b1 = 0.99332 * b1 + w * 0.0750759;
+    b2 = 0.96900 * b2 + w * 0.1538520;
+    b3 = 0.86650 * b3 + w * 0.3104856;
+    b4 = 0.55000 * b4 + w * 0.5329522;
+    b5 = -0.7616 * b5 - w * 0.0168980;
+    if (i >= 0) d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11;
+    b6 = w * 0.115926;
+  }
+}
+
+// Brown noise (−6 dB / octave) from a leaky integrator; the leak keeps infrasonic rumble from eating headroom.
+function AUD_fillBrown(d) {
+  let last = 0;
+  for (let i = -4000; i < d.length; i++) {
+    last = last * 0.996 + (Math.random() * 2 - 1) * 0.06;
+    if (i >= 0) d[i] = last;
+  }
+}
+
+// Fire crackle bed: Poisson-distributed resonant ticks of very different sizes over a faint hiss.
+function AUD_fillCrackle(d, sr) {
+  const n = d.length;
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * 0.012;
+  let t = 0;
+  for (;;) {
+    t += -Math.log(1 - Math.random() * 0.999) / 11;       // ≈ 11 pops per second
+    const i0 = Math.floor(t * sr);
+    if (i0 >= n) break;
+    const big = Math.random();
+    const amp = 0.05 + 0.95 * big * big * big;            // many small snaps, few loud ones
+    const len = Math.floor(sr * (0.002 + 0.012 * Math.random() + 0.02 * big * big));
+    const w = 2 * Math.PI * (900 + Math.random() * 4200) / sr, r = 0.86 + Math.random() * 0.1;
+    const c1 = 2 * r * Math.cos(w), c2 = r * r;
+    let y1 = 0, y2 = 0;
+    for (let k = 0; k < len && i0 + k < n; k++) {
+      const e = Math.exp(-5 * k / len);
+      const y = (Math.random() * 2 - 1) * e + c1 * y1 - c2 * y2;
+      y2 = y1; y1 = y;
+      d[i0 + k] += y * amp * (1 - r) * 3;
+    }
+  }
+}
+
+// Builds a seamlessly looping mono buffer: generates a little more than needed and equal-power crossfades the
+// surplus into the head, then normalises the peak.
+function AUD_makeLoop(ctx, seconds, fill) {
+  const sr = ctx.sampleRate;
+  const n = Math.max(64, Math.floor(sr * seconds)), fade = Math.min(n >> 1, Math.floor(sr * 0.2));
+  const raw = new Float32Array(n + fade);
+  fill(raw, sr);
+  const buf = ctx.createBuffer(1, n, sr), out = buf.getChannelData(0);
+  let peak = 1e-6;
+  for (let i = 0; i < n; i++) {
+    let s = raw[i];
+    if (i < fade) { const u = i / fade; s = s * Math.sqrt(u) + raw[n + i] * Math.sqrt(1 - u); }
+    out[i] = s;
+    const a = s < 0 ? -s : s;
+    if (a > peak) peak = a;
+  }
+  const k = 0.9 / peak;
+  for (let i = 0; i < n; i++) out[i] *= k;
+  return buf;
+}
+
+// Procedural impulse response of a wide rocky fjord valley: sparse early slaps + a long tail that darkens over time.
+function AUD_makeIR(ctx) {
+  const sr = ctx.sampleRate, n = Math.floor(sr * 2.6);
+  const buf = ctx.createBuffer(2, n, sr);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    const kEnv = Math.exp(-2.9 / sr), kDark = Math.exp(-1.7 / sr), rise = Math.floor(sr * 0.015);
+    let lp = 0, env = 1, dark = 0.5;
+    for (let i = 0; i < n; i++) {
+      lp += ((Math.random() * 2 - 1) - lp) * (dark + 0.07);
+      d[i] = lp * env * (i < rise ? i / rise : 1);
+      env *= kEnv;                                                        // RT60 ≈ 2.4 s
+      dark *= kDark;                                                      // the tail loses its highs
+    }
+    for (let e = 0; e < 7; e++) {
+      const i = Math.floor(sr * (0.012 + Math.random() * 0.085));
+      d[i] += (Math.random() < 0.5 ? -1 : 1) * (0.42 - e * 0.045);
+    }
+  }
+  return buf;
+}
+
+function AUD_buffers(ctx) {
+  const sr = ctx.sampleRate;
+  let b = AUD_cache.get(sr);
+  if (!b) {
+    b = {
+      white: AUD_makeLoop(ctx, 2.3, AUD_fillWhite),
+      pink: AUD_makeLoop(ctx, 5.7, AUD_fillPink),
+      brown: AUD_makeLoop(ctx, 6.9, AUD_fillBrown),
+      crackle: AUD_makeLoop(ctx, 7.3, AUD_fillCrackle),
+      ir: AUD_makeIR(ctx)
+    };
+    AUD_cache.set(sr, b);
+  }
+  return b;
+}
+
+function AUD_curves() {
+  if (AUD_curveSet) return AUD_curveSet;
+  const n = 2049, clip = new Float32Array(n), soft = new Float32Array(n), hard = new Float32Array(n);   // odd: u = 0 is a sample
+  for (let i = 0; i < n; i++) {
+    const u = i / (n - 1) * 2 - 1;
+    // output safety: the shaper input is pre-scaled by 0.5, so u = ±1 means ±2.0 full scale. Linear up to 0.6,
+    // then a smooth knee that never exceeds ±0.98.
+    const x = u * 2, a = x < 0 ? -x : x;
+    const y = a <= 0.6 ? a : 0.6 + 0.38 * Math.tanh((a - 0.6) / 0.38);
+    clip[i] = x < 0 ? -y : y;
+    soft[i] = Math.tanh(u * 1.8) / Math.tanh(1.8);                        // brass warmth
+    hard[i] = u >= 0 ? Math.tanh(u * 3.6) : Math.tanh(u * 2.1) * 0.82;    // asymmetric: throaty roar
+  }
+  AUD_curveSet = { clip, soft, hard };
+  return AUD_curveSet;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Rig: the fixed part of the graph of one (live or offline) context
+//   voices → sfx ─┐
+//   ambience → amb ┼→ compressor → trim → soft clip → master (volume / mute) → destination
+//   voices → rev → pre-delay → convolver ─┘        rev → echo delay ⟲ (damped feedback) → convolver
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+class AUD_Rig {
+  constructor(ctx) {
+    const b = AUD_buffers(ctx), cv = AUD_curves();
+    this.ctx = ctx;
+    this.maxHz = Math.min(18000, ctx.sampleRate * 0.45);
+    this.white = b.white; this.pink = b.pink; this.brown = b.brown; this.crackle = b.crackle;
+    this.soft = cv.soft; this.hard = cv.hard;
+
+    this.sfx = ctx.createGain();
+    this.amb = ctx.createGain();
+    this.rev = ctx.createGain();
+    this.master = ctx.createGain();
+    this.master.gain.value = 0;
+
+    const comp = this.comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -15; comp.knee.value = 12; comp.ratio.value = 4;
+    comp.attack.value = 0.004; comp.release.value = 0.22;
+    const trim = ctx.createGain();
+    trim.gain.value = 0.5 * AUD_TRIM;
+    const clip = ctx.createWaveShaper();
+    clip.curve = cv.clip;
+    this.sfx.connect(comp); this.amb.connect(comp);
+    comp.connect(trim); trim.connect(clip); clip.connect(this.master); this.master.connect(ctx.destination);
+
+    // reverb send
+    const pre = ctx.createDelay(0.1);
+    pre.delayTime.value = 0.026;
+    const conv = ctx.createConvolver();
+    conv.buffer = b.ir;
+    const ret = ctx.createGain();
+    ret.gain.value = 0.6;
+    this.rev.connect(pre); pre.connect(conv); conv.connect(ret); ret.connect(comp);
+    // one damped echo off the far cliffs, fed back and smeared by the same space
+    const echo = ctx.createDelay(1);
+    echo.delayTime.value = 0.39;
+    const dull = ctx.createBiquadFilter();
+    dull.type = 'lowpass'; dull.frequency.value = 1500; dull.Q.value = 0.5;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.34;
+    const eout = ctx.createGain();
+    eout.gain.value = 0.45;
+    this.rev.connect(echo); echo.connect(dull); dull.connect(fb); fb.connect(echo);
+    dull.connect(eout); eout.connect(conv);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Voice: one playing one-shot (output gain + everything that has to be stopped / disconnected later)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+class AUD_Voice {
+  constructor(rig, name, prio, gain) {
+    this.rig = rig;
+    this.ctx = rig.ctx;
+    this.name = name;
+    this.prio = prio;
+    this.end = 0;                       // context time at which the last source stops
+    this.srcs = [];                     // scheduled sources
+    this.out = rig.ctx.createGain();    // the sound's graph ends here
+    this.out.gain.value = gain;
+    this.tail = this.out;               // last node of the voice (→ rig.sfx)
+    this.send = null;                   // reverb send gain
+  }
+
+  add(src, stopAt) {
+    this.srcs.push(src);
+    if (stopAt > this.end) this.end = stopAt;
+  }
+
+  // Fast fade-out (voice stealing / stopAll).
+  kill(now) {
+    const g = this.out.gain;
+    try {
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(0, now, 0.012);
+      for (let i = 0; i < this.srcs.length; i++) this.srcs[i].stop(now + 0.07);
+    } catch (err) { /* already stopped */ }
+    this.end = now + 0.09;
+  }
+
+  dispose() {
+    try { this.tail.disconnect(); } catch (err) { /* ignore */ }
+    if (this.send) { try { this.send.disconnect(); } catch (err) { /* ignore */ } }
+    this.srcs.length = 0;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Synth building blocks (v = AUD_Voice, t = context start time; everything is scheduled, nothing is polled)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function AUD_hz(v, f) {
+  const m = v.rig.maxHz;
+  return f < 20 ? 20 : (f > m ? m : f);
+}
+
+// Exponential glide of a frequency parameter (clamped to the valid range → never a console warning).
+function AUD_sweep(v, param, f, when) { param.exponentialRampToValueAtTime(AUD_hz(v, f), when); }
+
+// Percussive envelope: 0 → peak within `a`, exponential decay reaching −60 dB at t + dur.
+function AUD_env(param, t, a, peak, dur) {
+  if (!(a > 0.0003)) a = 0.0003;
+  if (a > dur * 0.8) a = dur * 0.8;
+  param.setValueAtTime(0, t);
+  param.linearRampToValueAtTime(peak, t + a);
+  param.exponentialRampToValueAtTime(peak * 0.001 + 1e-6, t + dur);
+  param.linearRampToValueAtTime(0, t + dur + 0.01);
+}
+
+// Sustained envelope: attack `a`, hold, release `r` (exponential body, linear end → no click).
+function AUD_swell(param, t, a, peak, hold, r) {
+  if (!(hold > 0.001)) hold = 0.001;
+  param.setValueAtTime(0, t);
+  param.linearRampToValueAtTime(peak, t + a);
+  param.setValueAtTime(peak, t + a + hold);
+  param.exponentialRampToValueAtTime(peak * 0.02 + 1e-6, t + a + hold + r * 0.8);
+  param.linearRampToValueAtTime(0, t + a + hold + r);
+}
+
+function AUD_gain(v, value, dest) {
+  const g = v.ctx.createGain();
+  g.gain.value = value;
+  g.connect(dest || v.out);
+  return g;
+}
+
+function AUD_filter(v, type, f, q, dest) {
+  const n = v.ctx.createBiquadFilter();
+  n.type = type;
+  n.frequency.value = AUD_hz(v, f);
+  n.Q.value = q;
+  n.connect(dest || v.out);
+  return n;
+}
+
+function AUD_shaper(v, curve, dest) {
+  const n = v.ctx.createWaveShaper();
+  n.curve = curve;
+  n.connect(dest || v.out);
+  return n;
+}
+
+// Raw oscillator running from t for dur seconds (no envelope) → dest. Returns the oscillator.
+// (Also used for LFOs, so only the upper frequency bound is enforced here.)
+function AUD_src(v, type, f, t, dur, dest) {
+  const o = v.ctx.createOscillator(), m = v.rig.maxHz;
+  o.type = type;
+  o.frequency.setValueAtTime(f > m ? m : (f > 0.01 ? f : 0.01), t);
+  o.connect(dest || v.out);
+  o.start(t);
+  o.stop(t + dur + 0.03);
+  v.add(o, t + dur + 0.03);
+  return o;
+}
+
+// Enveloped oscillator with an optional exponential pitch sweep f0 → f1. Returns the oscillator.
+function AUD_tone(v, type, f0, f1, t, dur, peak, a, dest) {
+  const g = v.ctx.createGain();
+  AUD_env(g.gain, t, a === undefined ? 0.004 : a, peak, dur);
+  g.connect(dest || v.out);
+  const o = AUD_src(v, type, f0, t, dur, g);
+  if (f1 > 0 && f1 !== f0) AUD_sweep(v, o.frequency, f1, t + dur);
+  return o;
+}
+
+// Enveloped burst of filtered noise ('white' | 'pink' | 'brown'); ftype null = unfiltered.
+// Returns the filter (so callers can add their own frequency moves) or the envelope gain.
+function AUD_burst(v, kind, ftype, f0, f1, q, t, dur, peak, a, dest) {
+  const ctx = v.ctx, buf = v.rig[kind];
+  const s = ctx.createBufferSource();
+  s.buffer = buf;
+  s.loop = true;
+  const g = ctx.createGain();
+  AUD_env(g.gain, t, a === undefined ? 0.002 : a, peak, dur);
+  g.connect(dest || v.out);
+  let head = g;
+  if (ftype) {
+    const f = ctx.createBiquadFilter();
+    f.type = ftype;
+    f.frequency.setValueAtTime(AUD_hz(v, f0), t);
+    if (f1 > 0 && f1 !== f0) AUD_sweep(v, f.frequency, f1, t + dur);
+    f.Q.value = q;
+    f.connect(g);
+    head = f;
+  }
+  s.connect(head);
+  s.start(t, Math.random() * (buf.duration - 0.05));
+  s.stop(t + dur + 0.03);
+  v.add(s, t + dur + 0.03);
+  return head;
+}
+
+// Low-frequency modulator → param (vibrato, tremolo, roughness). Returns the depth gain node.
+function AUD_lfo(v, type, hz, depth, param, t, dur) {
+  const g = v.ctx.createGain();
+  g.gain.value = depth;
+  g.connect(param);
+  AUD_src(v, type, hz, t, dur, g);
+  return g;
+}
+
+// Parallel band-pass formants: spec = [freq, Q, gain, …]. Returns [input, filter1, filter2, …].
+function AUD_bank(v, dest, spec) {
+  const ctx = v.ctx, input = ctx.createGain(), res = [input];
+  for (let i = 0; i + 2 < spec.length; i += 3) {
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = AUD_hz(v, spec[i]);
+    f.Q.value = spec[i + 1];
+    const g = ctx.createGain();
+    g.gain.value = spec[i + 2];
+    input.connect(f); f.connect(g); g.connect(dest || v.out);
+    res.push(f);
+  }
+  return res;
+}
+
+// Vocal-tract voice: buzzing source (optionally amplitude-modulated for roughness) → formant bank → envelope gain.
+// The envelope starts silent; the caller shapes x.env (AudioParam) and x.o.frequency.
+function AUD_vox(v, t, dur, type, f0, formants, amHz, amDepth, dest) {
+  const env = AUD_gain(v, 0, dest);
+  const bank = AUD_bank(v, env, formants);
+  let input = bank[0];
+  if (amHz > 0) {
+    const am = AUD_gain(v, 1 - amDepth * 0.5, input);
+    AUD_lfo(v, 'sine', amHz, amDepth * 0.5, am.gain, t, dur);
+    input = am;
+  }
+  const o = AUD_src(v, type, f0, t, dur, input);
+  return { o, env: env.gain, bank };
+}
+
+// Wooden knock: resonant body + bright contact click.
+function AUD_knock(v, t, f, gain, dest) {
+  AUD_tone(v, 'sine', f * 1.25, f * 0.72, t, 0.09, 0.7 * gain, 0.002, dest);
+  AUD_tone(v, 'triangle', f * 2.9, f * 2.2, t, 0.04, 0.22 * gain, 0.001, dest);
+  AUD_burst(v, 'white', 'bandpass', f * 4.6, 0, 2.5, t, 0.035, 0.5 * gain, 0.001, dest);
+}
+
+// Dull low impact: dropping sine + a puff of low-passed noise.
+function AUD_thump(v, t, f0, f1, dur, gain, dest) {
+  AUD_tone(v, 'sine', f0, f1, t, dur, gain, 0.004, dest);
+  AUD_burst(v, 'brown', 'lowpass', f0 * 5, f0 * 2, 0.7, t, dur * 0.6, gain * 0.8, 0.003, dest);
+}
+
+// Struck metal / chime: inharmonic sine partials, higher ones die sooner.
+function AUD_ring(v, t, f, gain, dur, ratios, dest) {
+  for (let i = 0; i < ratios.length; i++) {
+    AUD_tone(v, 'sine', f * ratios[i], 0, t, dur / (1 + i * 0.7), gain / (1 + i * 0.6), 0.001, dest);
+  }
+}
+
+// Wolf howl: gliding sine (+ soft overtones) with slowly growing vibrato and a breath of air.
+function AUD_howl(v, t, p, d) {
+  const lp = AUD_filter(v, 'lowpass', 1900, 0.8);
+  const env = AUD_gain(v, 0, lp);
+  AUD_swell(env.gain, t, 0.32, 0.8, d - 1.25, 0.9);
+  const f0 = 292 * p, f1 = (500 + Math.random() * 45) * p, f2 = (395 + Math.random() * 25) * p;
+  for (let h = 1; h <= 3; h++) {
+    const g = AUD_gain(v, h === 1 ? 0.7 : (h === 2 ? 0.2 : 0.06), env);
+    const o = AUD_src(v, h === 1 ? 'sine' : 'triangle', f0 * h, t, d, g);
+    AUD_sweep(v, o.frequency, f1 * h, t + 0.5);
+    o.frequency.setValueAtTime(AUD_hz(v, f1 * h), t + d * 0.6);
+    AUD_sweep(v, o.frequency, f2 * h, t + d);
+    const vib = AUD_lfo(v, 'sine', 5.4, 0, o.frequency, t, d);
+    vib.gain.setValueAtTime(0, t + 0.4);
+    vib.gain.linearRampToValueAtTime(12 * h * p, t + d * 0.7);
+  }
+  const air = AUD_burst(v, 'pink', 'bandpass', f0 * 2, 0, 2.5, t, d, 0.1, 0.4, lp);
+  AUD_sweep(v, air.frequency, f1 * 2, t + 0.5);
+}
+
+// Viking war horn: detuned saws + octave + sub through a slowly opening low-pass; scooped attack, sagging release.
+function AUD_horn(v, t, f, hold, peak) {
+  const a = 0.3, r = 1.35, d = a + hold + r;
+  const lp = AUD_filter(v, 'lowpass', 150, 1.3);
+  lp.frequency.setValueAtTime(150, t);
+  AUD_sweep(v, lp.frequency, 820, t + a + hold * 0.65);
+  AUD_sweep(v, lp.frequency, 230, t + d);
+  const env = AUD_gain(v, 0, lp);
+  AUD_swell(env.gain, t, a, peak, hold, r);
+  for (let i = 0; i < 3; i++) {
+    const o = AUD_src(v, 'sawtooth', f, t, d, env);
+    const c = AUD_HORN_DETUNE[i];
+    o.detune.setValueAtTime(c - 60, t);                    // scoop up into the note
+    o.detune.linearRampToValueAtTime(c, t + 0.32);
+    o.detune.setValueAtTime(c, t + a + hold);
+    o.detune.linearRampToValueAtTime(c - 28, t + d);       // the breath runs out
+  }
+  AUD_src(v, 'triangle', f * 2.003, t, d, AUD_gain(v, 0.5, env));
+  AUD_src(v, 'sine', f * 0.5, t, d, AUD_gain(v, 0.7, env));
+  const trem = AUD_lfo(v, 'sine', 4.3, 0, env.gain, t, d);     // slow waver once the note stands
+  trem.gain.setValueAtTime(0, t + a);
+  trem.gain.linearRampToValueAtTime(peak * 0.07, t + a + hold * 0.7);
+  trem.gain.linearRampToValueAtTime(0, t + a + hold + r * 0.3);
+  AUD_burst(v, 'pink', 'bandpass', f * 7, f * 5, 1.1, t, a + hold, peak * 0.12, a);   // breath in the horn
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// The sounds. Signature: (v, t, p) — voice, start time, pitch factor (already randomised).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const AUD_SOUNDS = {
+  // ── interface ──────────────────────────────────────────────────────────────────────────────
+  ui(v, t, p) {                                   // bone rune tile
+    AUD_tone(v, 'sine', 920 * p, 700 * p, t, 0.07, 0.5, 0.002);
+    AUD_tone(v, 'triangle', 1840 * p, 0, t, 0.035, 0.12, 0.001);
+    AUD_burst(v, 'white', 'bandpass', 2600 * p, 0, 2, t, 0.02, 0.15, 0.001);
+  },
+
+  error(v, t, p) {                                // two dull falling notes
+    const lp = AUD_filter(v, 'lowpass', 950, 0.7);
+    AUD_tone(v, 'square', 174.6 * p, 0, t, 0.12, 0.3, 0.004, lp);
+    AUD_tone(v, 'square', 130.8 * p, 0, t + 0.1, 0.18, 0.3, 0.004, lp);
+    AUD_tone(v, 'sine', 87.3 * p, 65.4 * p, t, 0.28, 0.35, 0.006);
+  },
+
+  pickup(v, t, p) {                               // soft rising blip + rustle
+    AUD_tone(v, 'sine', 540 * p, 860 * p, t, 0.11, 0.4, 0.004);
+    AUD_tone(v, 'triangle', 1080 * p, 1720 * p, t + 0.02, 0.07, 0.1, 0.004);
+    AUD_burst(v, 'pink', 'bandpass', 3200, 1800, 1.2, t, 0.06, 0.25, 0.004);
+  },
+
+  craft(v, t, p) {                                // two hammer knocks and a tink
+    AUD_knock(v, t, 210 * p, 0.8);
+    AUD_knock(v, t + 0.14, 245 * p, 0.6);
+    AUD_ring(v, t + 0.29, 1650 * p, 0.25, 0.4, AUD_BELL);
+    AUD_burst(v, 'white', 'highpass', 4000, 0, 0.7, t + 0.29, 0.02, 0.2, 0.001);
+  },
+
+  build(v, t, p) {                                // heavy timber set down, planks rattle
+    AUD_thump(v, t, 150 * p, 62 * p, 0.22, 0.9);
+    AUD_knock(v, t, 180 * p, 0.6);
+    AUD_knock(v, t + 0.085, 290 * p, 0.35);
+    AUD_knock(v, t + 0.19, 235 * p, 0.22);
+    AUD_burst(v, 'pink', 'bandpass', 900 * p, 500 * p, 1.5, t, 0.16, 0.3, 0.003);
+  },
+
+  demolish(v, t, p) {                             // splintering crack, boards tumbling
+    AUD_burst(v, 'white', 'bandpass', 2600 * p, 380 * p, 1.1, t, 0.4, 0.7, 0.003);
+    AUD_burst(v, 'white', 'highpass', 3000, 0, 0.7, t, 0.03, 0.5, 0.001);
+    AUD_thump(v, t + 0.03, 120 * p, 48 * p, 0.3, 0.8);
+    for (let i = 0; i < 6; i++) {
+      AUD_knock(v, t + 0.06 + i * 0.07 + Math.random() * 0.05, (170 + Math.random() * 260) * p, 0.5 - i * 0.06);
+    }
+  },
+
+  // ── harvesting ─────────────────────────────────────────────────────────────────────────────
+  chop(v, t, p) {                                 // woody thock + crack
+    AUD_tone(v, 'sine', 205 * p, 92 * p, t, 0.14, 0.9, 0.002);
+    AUD_tone(v, 'triangle', 410 * p, 215 * p, t, 0.06, 0.3, 0.001);
+    AUD_burst(v, 'white', 'bandpass', 1150 * p, 800 * p, 3, t, 0.08, 0.6, 0.001);
+    AUD_burst(v, 'white', 'highpass', 2400, 0, 0.7, t, 0.022, 0.55, 0.0005);
+    AUD_burst(v, 'white', 'bandpass', 3400 * p, 0, 4, t + 0.012 + Math.random() * 0.02, 0.03, 0.25, 0.001);
+  },
+
+  treefall(v, t, p) {                             // long strained creak … then the crash (trunk lands at +1.45 s)
+    const c = t + 1.4;
+    const env = AUD_gain(v, 0);
+    AUD_swell(env.gain, t, 0.2, 0.6, 0.85, 0.3);
+    const bp = AUD_filter(v, 'bandpass', 600 * p, 6, env);
+    bp.frequency.setValueAtTime(AUD_hz(v, 600 * p), t);
+    AUD_sweep(v, bp.frequency, 1500 * p, c);
+    const o = AUD_src(v, 'sawtooth', 44 * p, t, 1.4, bp);
+    AUD_sweep(v, o.frequency, 132 * p, c);
+    AUD_lfo(v, 'triangle', 13, 15, o.frequency, t, 1.4);                 // stick-slip judder
+    for (let i = 0; i < 6; i++) {                                         // fibres snapping
+      AUD_burst(v, 'white', 'bandpass', 1800 + Math.random() * 2600, 0, 3,
+        t + 0.1 + i * 0.2 + Math.random() * 0.12, 0.035, 0.25 + Math.random() * 0.3, 0.0005);
+    }
+    AUD_burst(v, 'white', 'bandpass', 3300, 1300, 0.7, c - 0.45, 1.5, 0.3, 0.4);   // crown rushing through the air
+    AUD_thump(v, c, 96 * p, 34 * p, 0.65, 1.0);
+    AUD_burst(v, 'brown', 'lowpass', 900, 200, 0.7, c, 0.85, 0.9, 0.008);
+    AUD_burst(v, 'white', 'highpass', 2200, 0, 0.7, c, 0.05, 0.4, 0.001);
+    for (let i = 0; i < 4; i++) AUD_knock(v, c + 0.05 + Math.random() * 0.4, (140 + Math.random() * 200) * p, 0.4);
+  },
+
+  mine(v, t, p) {                                 // bright metallic clink with a ring
+    AUD_burst(v, 'white', 'highpass', 4200, 0, 0.7, t, 0.015, 0.6, 0.0005);
+    AUD_ring(v, t, 1320 * p, 0.42, 0.55, AUD_BELL);
+    AUD_tone(v, 'square', 2648 * p, 0, t, 0.05, 0.07, 0.001);
+    AUD_thump(v, t, 170 * p, 85 * p, 0.09, 0.55);
+    AUD_burst(v, 'white', 'bandpass', 2000 * p, 900 * p, 1.5, t + 0.01, 0.12, 0.22, 0.004);   // grit and chips
+  },
+
+  // ── combat ─────────────────────────────────────────────────────────────────────────────────
+  swing(v, t, p) {                                // whoosh
+    const f = AUD_burst(v, 'white', 'bandpass', 480 * p, 0, 1.6, t, 0.26, 0.7, 0.1);
+    AUD_sweep(v, f.frequency, 2300 * p, t + 0.11);
+    AUD_sweep(v, f.frequency, 650 * p, t + 0.26);
+    AUD_burst(v, 'pink', 'highpass', 3500, 0, 0.7, t + 0.05, 0.14, 0.12, 0.05);
+  },
+
+  hit(v, t, p) {                                  // dull thud into flesh / hide
+    AUD_thump(v, t, 128 * p, 52 * p, 0.17, 1.0);
+    AUD_burst(v, 'white', 'bandpass', 1700 * p, 700 * p, 1.2, t, 0.05, 0.6, 0.001);
+    AUD_burst(v, 'pink', 'lowpass', 900, 300, 0.7, t, 0.09, 0.6, 0.002);
+  },
+
+  block(v, t, p) {                                // shield boards + iron boss
+    AUD_knock(v, t, 250 * p, 1.0);
+    AUD_thump(v, t, 140 * p, 70 * p, 0.1, 0.5);
+    AUD_ring(v, t + 0.004, 640 * p, 0.3, 0.32, AUD_CLANG);
+    AUD_burst(v, 'white', 'highpass', 3000, 0, 0.7, t, 0.02, 0.4, 0.0005);
+  },
+
+  hurt(v, t, p) {                                 // short pained grunt
+    const x = AUD_vox(v, t, 0.34, 'sawtooth', 142 * p, [680, 5, 1, 1120, 6, 0.7, 2500, 7, 0.25], 31, 0.35);
+    AUD_sweep(v, x.o.frequency, 96 * p, t + 0.3);
+    AUD_swell(x.env, t, 0.02, 2.2, 0.08, 0.22);
+    AUD_burst(v, 'pink', 'bandpass', 1300, 800, 1, t, 0.25, 0.18, 0.02);
+    AUD_thump(v, t, 110, 60, 0.1, 0.35);
+  },
+
+  death(v, t, p) {                                // falling groan ("aah" → "ooh"), then the body drops
+    const d = 1.25;
+    const x = AUD_vox(v, t, d, 'sawtooth', 150 * p, [740, 5, 1, 1180, 6, 0.6, 2600, 7, 0.2], 24, 0.4);
+    x.o.frequency.linearRampToValueAtTime(AUD_hz(v, 166 * p), t + 0.12);
+    AUD_sweep(v, x.o.frequency, 62 * p, t + d);
+    x.bank[1].frequency.setValueAtTime(740, t);
+    AUD_sweep(v, x.bank[1].frequency, 430, t + d);
+    x.bank[2].frequency.setValueAtTime(1180, t);
+    AUD_sweep(v, x.bank[2].frequency, 820, t + d);
+    AUD_lfo(v, 'sine', 5.5, 5, x.o.frequency, t + 0.3, d - 0.3);
+    AUD_swell(x.env, t, 0.04, 1.8, 0.35, 0.85);
+    AUD_burst(v, 'pink', 'bandpass', 1100, 500, 0.9, t, d, 0.2, 0.05);
+    AUD_thump(v, t + 0.95, 82, 36, 0.3, 0.7);
+    AUD_burst(v, 'pink', 'lowpass', 700, 0, 0.7, t + 0.95, 0.15, 0.3, 0.004);
+  },
+
+  bow(v, t, p) {                                  // string twang, limbs thump, arrow whistles off
+    const lp = AUD_filter(v, 'lowpass', 3200, 2);
+    lp.frequency.setValueAtTime(3200, t);
+    AUD_sweep(v, lp.frequency, 420, t + 0.2);
+    AUD_tone(v, 'sawtooth', 196 * p, 178 * p, t, 0.24, 0.5, 0.001, lp);
+    AUD_tone(v, 'sawtooth', 395 * p, 357 * p, t, 0.12, 0.2, 0.001, lp);
+    AUD_burst(v, 'white', 'highpass', 2800, 0, 0.7, t, 0.03, 0.4, 0.0005);
+    AUD_tone(v, 'sine', 120 * p, 80 * p, t, 0.07, 0.3, 0.002);
+    const f = AUD_burst(v, 'white', 'bandpass', 1500, 0, 2.2, t + 0.01, 0.22, 0.3, 0.03);
+    AUD_sweep(v, f.frequency, 4200, t + 0.2);
+  },
+
+  arrowHit(v, t, p) {                             // thunk + quivering shaft
+    AUD_tone(v, 'sine', 270 * p, 115 * p, t, 0.07, 0.8, 0.001);
+    AUD_burst(v, 'white', 'bandpass', 1500 * p, 0, 4, t, 0.035, 0.6, 0.0005);
+    const o = AUD_tone(v, 'triangle', 98 * p, 90 * p, t + 0.01, 0.2, 0.35, 0.004);
+    AUD_lfo(v, 'sine', 34, 14, o.frequency, t, 0.25);
+  },
+
+  // ── body ───────────────────────────────────────────────────────────────────────────────────
+  eat(v, t, p) {                                  // three crunchy bites
+    for (let i = 0; i < 3; i++) {
+      const s = t + i * 0.19 + Math.random() * 0.03;
+      AUD_burst(v, 'white', 'bandpass', (1500 + Math.random() * 900) * p, 900 * p, 1.4, s, 0.085, 0.55, 0.004);
+      AUD_burst(v, 'white', 'highpass', 3800, 0, 0.7, s + 0.006, 0.03, 0.2, 0.001);
+      AUD_tone(v, 'sine', 170 * p, 110 * p, s, 0.07, 0.3, 0.006);
+    }
+  },
+
+  drink(v, t, p) {                                // three gulps (rising bubbles)
+    for (let i = 0; i < 3; i++) {
+      const s = t + i * 0.21 + Math.random() * 0.03, f = (270 + i * 25 + Math.random() * 40) * p;
+      AUD_tone(v, 'sine', f, f * 1.9, s, 0.11, 0.6, 0.012);
+      AUD_tone(v, 'sine', f * 0.5, f * 0.42, s, 0.09, 0.3, 0.01);
+      AUD_burst(v, 'pink', 'lowpass', 900, 400, 0.7, s, 0.08, 0.12, 0.01);
+    }
+  },
+
+  step(v, t, p) {                                 // soft boot on earth
+    AUD_burst(v, 'brown', 'lowpass', 620 * p, 220 * p, 0.8, t, 0.085, 0.9, 0.004);
+    AUD_tone(v, 'sine', 96 * p, 58 * p, t, 0.06, 0.4, 0.004);
+    AUD_burst(v, 'pink', 'bandpass', 700 * p, 420 * p, 1.2, t, 0.05, 0.3, 0.003);
+    AUD_burst(v, 'white', 'bandpass', (2200 + Math.random() * 1600) * p, 0, 0.9, t + 0.008, 0.05, 0.2, 0.006);
+  },
+
+  roll(v, t, p) {                                 // leather and gravel tumbling
+    const f = AUD_burst(v, 'pink', 'bandpass', 480 * p, 0, 1.0, t, 0.42, 0.7, 0.07);
+    AUD_sweep(v, f.frequency, 950 * p, t + 0.18);
+    AUD_sweep(v, f.frequency, 380 * p, t + 0.42);
+    AUD_thump(v, t + 0.1, 100 * p, 55 * p, 0.12, 0.5);
+    AUD_thump(v, t + 0.27, 88 * p, 50 * p, 0.12, 0.4);
+    AUD_burst(v, 'white', 'highpass', 3000, 0, 0.7, t + 0.05, 0.3, 0.08, 0.1);
+  },
+
+  jump(v, t, p) {                                 // push-off + cloth
+    const f = AUD_burst(v, 'pink', 'bandpass', 520 * p, 0, 1.2, t, 0.16, 0.45, 0.05);
+    AUD_sweep(v, f.frequency, 1500 * p, t + 0.14);
+    AUD_tone(v, 'sine', 115 * p, 78 * p, t, 0.06, 0.45, 0.003);
+    AUD_burst(v, 'brown', 'lowpass', 380, 0, 0.7, t, 0.06, 0.5, 0.003);
+  },
+
+  land(v, t, p) {                                 // heavier than a step
+    AUD_thump(v, t, 105 * p, 44 * p, 0.2, 1.0);
+    AUD_burst(v, 'pink', 'lowpass', 800, 250, 0.7, t, 0.12, 0.6, 0.003);
+    AUD_burst(v, 'white', 'bandpass', 2600, 1500, 0.8, t + 0.01, 0.09, 0.22, 0.008);
+  },
+
+  torporDown(v, t, p) {                           // a heavy body collapsing, long exhale
+    AUD_thump(v, t, 88 * p, 36 * p, 0.34, 1.0);
+    AUD_burst(v, 'pink', 'lowpass', 500, 180, 0.7, t, 0.22, 0.6, 0.004);
+    AUD_thump(v, t + 0.19, 70 * p, 38 * p, 0.2, 0.45);
+    AUD_burst(v, 'pink', 'bandpass', 700 * p, 350 * p, 0.9, t + 0.1, 0.7, 0.16, 0.2);
+    AUD_burst(v, 'white', 'bandpass', 2400, 1200, 0.8, t + 0.02, 0.12, 0.1, 0.01);
+  },
+
+  // ── mounts ─────────────────────────────────────────────────────────────────────────────────
+  hoof(v, t, p) {                                 // clop pair
+    for (let i = 0; i < 2; i++) {
+      const s = t + i * (0.1 + Math.random() * 0.025), g = i ? 0.65 : 1, f = (i ? 1180 : 980) * p;
+      AUD_burst(v, 'white', 'bandpass', f, f * 0.8, 5, s, 0.045, 0.9 * g, 0.001);
+      AUD_tone(v, 'sine', 310 * p, 170 * p, s, 0.045, 0.5 * g, 0.001);
+      AUD_burst(v, 'brown', 'lowpass', 300, 0, 0.7, s, 0.06, 0.5 * g, 0.002);
+    }
+  },
+
+  mammothStep(v, t, p) {                          // deep sub thump + rumble
+    AUD_tone(v, 'sine', 62 * p, 29 * p, t, 0.45, 1.0, 0.008);
+    AUD_tone(v, 'triangle', 124 * p, 58 * p, t, 0.2, 0.3, 0.005);
+    AUD_burst(v, 'brown', 'lowpass', 220, 70, 0.8, t, 0.55, 0.9, 0.01);
+    AUD_burst(v, 'pink', 'bandpass', 1700, 700, 0.8, t + 0.02, 0.2, 0.12, 0.01);
+  },
+
+  stomp(v, t, p) {                                // the ground breaks; debris rains down
+    AUD_burst(v, 'white', 'highpass', 1800, 0, 0.7, t, 0.04, 0.5, 0.001);
+    AUD_tone(v, 'sine', 78 * p, 24 * p, t, 1.0, 1.0, 0.006);
+    AUD_tone(v, 'triangle', 150 * p, 45 * p, t, 0.45, 0.45, 0.004);
+    AUD_burst(v, 'brown', 'lowpass', 420, 60, 0.8, t, 1.2, 1.0, 0.008);
+    AUD_burst(v, 'pink', 'bandpass', 900, 300, 0.7, t, 0.5, 0.4, 0.01);
+    for (let i = 0; i < 9; i++) {
+      AUD_burst(v, 'white', 'bandpass', 700 + Math.random() * 2600, 0, 3, t + 0.18 + Math.random() * 0.95,
+        0.03 + Math.random() * 0.05, 0.12 + Math.random() * 0.18, 0.002);
+    }
+  },
+
+  // ── water ──────────────────────────────────────────────────────────────────────────────────
+  splash(v, t, p) {                               // plop, spray, droplets
+    AUD_tone(v, 'sine', 230 * p, 85 * p, t, 0.14, 0.6, 0.004);
+    AUD_burst(v, 'white', 'bandpass', 1900 * p, 560 * p, 0.8, t, 0.55, 0.7, 0.012);
+    AUD_burst(v, 'white', 'highpass', 4200, 0, 0.7, t + 0.02, 0.3, 0.22, 0.03);
+    for (let i = 0; i < 5; i++) {
+      const f = (800 + Math.random() * 1400) * p;
+      AUD_tone(v, 'sine', f, f * 1.6, t + 0.06 + Math.random() * 0.35, 0.05, 0.12, 0.004);
+    }
+  },
+
+  row(v, t, p) {                                  // oar knocks the gunwale, blade pulls through the water
+    AUD_knock(v, t, 165 * p, 0.35);
+    const f = AUD_burst(v, 'white', 'bandpass', 520 * p, 0, 0.9, t + 0.05, 0.62, 0.6, 0.2);
+    AUD_sweep(v, f.frequency, 1350 * p, t + 0.3);
+    AUD_sweep(v, f.frequency, 480 * p, t + 0.67);
+    AUD_burst(v, 'pink', 'lowpass', 500, 250, 0.7, t + 0.08, 0.5, 0.35, 0.15);
+    for (let i = 0; i < 3; i++) {
+      const d = (900 + Math.random() * 1200) * p;
+      AUD_tone(v, 'sine', d, d * 1.5, t + 0.5 + Math.random() * 0.25, 0.05, 0.08, 0.004);
+    }
+  },
+
+  // ── creatures ──────────────────────────────────────────────────────────────────────────────
+  growl(v, t, p) {                                // shadow wolf: rattling saw through a snarling throat
+    const d = 0.85;
+    const x = AUD_vox(v, t, d, 'sawtooth', 86 * p, [470 * p, 4, 1, 1150 * p, 5, 0.6, 2300 * p, 6, 0.25], 27 * p, 0.85);
+    x.o.frequency.linearRampToValueAtTime(AUD_hz(v, 96 * p), t + 0.3);
+    x.o.frequency.linearRampToValueAtTime(AUD_hz(v, 70 * p), t + d);
+    AUD_lfo(v, 'sine', 6.3, 4, x.o.frequency, t, d);
+    x.bank[1].frequency.setValueAtTime(AUD_hz(v, 470 * p), t);                 // jaw opens
+    x.bank[1].frequency.linearRampToValueAtTime(AUD_hz(v, 640 * p), t + 0.4);
+    x.bank[1].frequency.linearRampToValueAtTime(AUD_hz(v, 430 * p), t + d);
+    AUD_swell(x.env, t, 0.09, 2.6, 0.42, 0.32);
+    AUD_burst(v, 'pink', 'bandpass', 1500 * p, 1000 * p, 1.2, t, d, 0.3, 0.15);
+  },
+
+  howl(v, t, p) { AUD_howl(v, t, p, 2.6); },
+
+  bearRoar(v, t, p) {                             // huge, rough and breathy
+    const d = 1.5;
+    const sh = AUD_shaper(v, v.rig.hard);
+    const x = AUD_vox(v, t, d, 'sawtooth', 72 * p, [360 * p, 2.5, 1, 880 * p, 3, 0.7, 2100 * p, 3.5, 0.3], 21, 0.8, sh);
+    x.o.frequency.linearRampToValueAtTime(AUD_hz(v, 100 * p), t + 0.3);
+    AUD_sweep(v, x.o.frequency, 56 * p, t + d);
+    AUD_lfo(v, 'sine', 7.1, 5, x.o.frequency, t, d);
+    x.bank[1].frequency.setValueAtTime(AUD_hz(v, 360 * p), t);
+    x.bank[1].frequency.linearRampToValueAtTime(AUD_hz(v, 560 * p), t + 0.35);
+    x.bank[1].frequency.linearRampToValueAtTime(AUD_hz(v, 330 * p), t + d);
+    AUD_swell(x.env, t, 0.1, 1.6, 0.75, 0.6);
+    AUD_src(v, 'square', 36 * p, t, d, AUD_gain(v, 0.5, x.bank[0]));            // sub-octave body
+    AUD_burst(v, 'pink', null, 0, 0, 0, t, d, 1.2, 0.2, x.bank[0]);             // breath through the same throat
+  },
+
+  boar(v, t, p) {                                 // two nasal grunts with a snort
+    for (let i = 0; i < 2; i++) {
+      const s = t + i * 0.2, d = i ? 0.2 : 0.14;
+      const x = AUD_vox(v, s, d, 'sawtooth', (118 - i * 14) * p, [560, 4, 1, 1350, 6, 0.6, 2400, 6, 0.2], 41, 0.8);
+      AUD_sweep(v, x.o.frequency, (92 - i * 10) * p, s + d);
+      AUD_swell(x.env, s, 0.015, 2.4, d * 0.4, d * 0.5);
+      AUD_burst(v, 'pink', 'bandpass', 950, 600, 2, s, d, 0.5, 0.01);
+    }
+  },
+
+  deer(v, t, p) {                                 // short nasal bleat
+    const d = 0.5;
+    const x = AUD_vox(v, t, d, 'sawtooth', 440 * p, [950, 5, 1, 1850, 7, 0.7, 2900, 8, 0.35], 13, 0.25);
+    x.o.frequency.linearRampToValueAtTime(AUD_hz(v, 472 * p), t + 0.08);
+    AUD_sweep(v, x.o.frequency, 365 * p, t + d);
+    AUD_lfo(v, 'sine', 9, 14, x.o.frequency, t, d);
+    AUD_swell(x.env, t, 0.03, 1.3, 0.22, 0.24);
+  },
+
+  neigh(v, t, p) {                                // falling whinny with a strong flutter, closing snort
+    const d = 1.25;
+    const x = AUD_vox(v, t, d, 'sawtooth', 1250 * p, [1350, 2.5, 1, 2700, 3, 0.6, 3900, 4, 0.2], 11.5, 0.5);
+    const f = x.o.frequency;
+    AUD_sweep(v, f, 1900 * p, t + 0.13);
+    AUD_sweep(v, f, 1500 * p, t + 0.5);
+    AUD_sweep(v, f, 620 * p, t + d);
+    const vib = AUD_lfo(v, 'sine', 11.5, 30, f, t, d);
+    vib.gain.setValueAtTime(30, t);
+    vib.gain.linearRampToValueAtTime(170 * p, t + 0.6);
+    vib.gain.linearRampToValueAtTime(50 * p, t + d);
+    x.bank[1].frequency.setValueAtTime(1350, t + 0.4);
+    AUD_sweep(v, x.bank[1].frequency, 850, t + d);
+    AUD_swell(x.env, t, 0.05, 0.9, 0.6, 0.6);
+    AUD_burst(v, 'pink', 'bandpass', 800, 400, 1, t + d - 0.08, 0.32, 0.3, 0.03);
+  },
+
+  trumpet(v, t, p) {                              // mammoth: brassy pitch-bent blast
+    const d = 1.6;
+    const lp = AUD_filter(v, 'lowpass', 500, 3);
+    lp.frequency.setValueAtTime(500, t);
+    AUD_sweep(v, lp.frequency, 3600, t + 0.3);
+    AUD_sweep(v, lp.frequency, 900, t + d);
+    const sh = AUD_shaper(v, v.rig.soft, lp);
+    const env = AUD_gain(v, 0, sh);
+    AUD_swell(env.gain, t, 0.07, 0.8, 0.9, 0.6);
+    const am = AUD_gain(v, 0.8, env);
+    AUD_lfo(v, 'sawtooth', 31, 0.2, am.gain, t, d);                        // rattling lips
+    for (let i = 0; i < 3; i++) {
+      const k = (1 + (i - 1) * 0.008) * p;
+      const f = AUD_src(v, 'sawtooth', 236 * k, t, d, am).frequency;
+      AUD_sweep(v, f, 455 * k, t + 0.22);
+      f.setValueAtTime(AUD_hz(v, 455 * k), t + 0.7);
+      AUD_sweep(v, f, 520 * k, t + 0.95);
+      AUD_sweep(v, f, 300 * k, t + d);
+    }
+    const sub = AUD_src(v, 'square', 118 * p, t, d, AUD_gain(v, 0.3, am)).frequency;
+    AUD_sweep(v, sub, 227 * p, t + 0.22);
+    AUD_sweep(v, sub, 150 * p, t + d);
+    AUD_burst(v, 'pink', 'bandpass', 1800, 900, 0.8, t, d * 0.8, 0.15, 0.05);
+  },
+
+  // ── saga moments ───────────────────────────────────────────────────────────────────────────
+  horn(v, t, p) { AUD_horn(v, t, 73.42 * p, 1.5, 0.55); },
+
+  levelup(v, t, p) {                              // horn call rising a fifth, runes glinting on the rise
+    AUD_horn(v, t, 73.42 * p, 0.55, 0.5);
+    AUD_horn(v, t + 0.95, 110 * p, 1.5, 0.55);
+    const n = [587.33, 880, 1174.66, 1760];
+    for (let i = 0; i < 4; i++) AUD_ring(v, t + 0.95 + i * 0.09, n[i] * p, 0.09, 0.9, AUD_CHIME);
+  },
+
+  skillup(v, t, p) {                              // short bright rune chime
+    const n = [587.33, 880, 1174.66];
+    for (let i = 0; i < 3; i++) AUD_ring(v, t + i * 0.075, n[i] * p, 0.3, 0.7, AUD_CHIME);
+    AUD_burst(v, 'white', 'bandpass', 6500, 9000, 3, t, 0.3, 0.06, 0.05);
+  },
+
+  rune(v, t, p) {                                 // mystic shimmer: slow open chord, sparks, a rising breath
+    const d = 2.6;
+    for (let i = 0; i < AUD_RUNE_NOTES.length; i++) {
+      const g = AUD_gain(v, 0);
+      AUD_swell(g.gain, t + i * 0.07, 0.35 + i * 0.05, 0.17 / (1 + i * 0.25), 0.7, 1.4);
+      const trem = AUD_gain(v, 0.75, g);
+      AUD_lfo(v, 'sine', 2.1 + i * 0.83, 0.25, trem.gain, t, d + 0.5);
+      const o = AUD_src(v, i & 1 ? 'triangle' : 'sine', AUD_RUNE_NOTES[i] * p, t, d + 0.5, trem);
+      o.detune.value = (Math.random() - 0.5) * 14;
+    }
+    for (let i = 0; i < 10; i++) {
+      AUD_ring(v, t + 0.15 + Math.random() * 1.8, AUD_SPARK_NOTES[(Math.random() * 5) | 0] * p,
+        0.04 + Math.random() * 0.05, 0.5, AUD_GLINT);
+    }
+    const f = AUD_burst(v, 'white', 'bandpass', 2500, 0, 6, t, d, 0.08, 0.8);
+    AUD_sweep(v, f.frequency, 7500, t + d);
+    AUD_tone(v, 'sine', 55 * p, 0, t, 1.8, 0.3, 0.5);
+  },
+
+  // ── fire & house ───────────────────────────────────────────────────────────────────────────
+  fireLight(v, t, p) {                            // whoomp of catching tinder, first crackles
+    const f = AUD_burst(v, 'pink', 'lowpass', 220, 0, 0.8, t, 0.6, 0.8, 0.16);
+    AUD_sweep(v, f.frequency, 1700 * p, t + 0.2);
+    AUD_sweep(v, f.frequency, 400, t + 0.6);
+    AUD_tone(v, 'sine', 70 * p, 105 * p, t, 0.35, 0.4, 0.1);
+    for (let i = 0; i < 6; i++) {
+      AUD_burst(v, 'white', 'bandpass', 1500 + Math.random() * 4000, 0, 4, t + 0.12 + Math.random() * 0.5,
+        0.012 + Math.random() * 0.02, 0.2 + Math.random() * 0.3, 0.0005);
+    }
+  },
+
+  sizzle(v, t, p) {                               // fat hissing on embers
+    const d = 1.0;
+    const am = AUD_gain(v, 0.6);
+    AUD_lfo(v, 'sawtooth', 23, 0.25, am.gain, t, d);
+    AUD_lfo(v, 'sine', 37, 0.15, am.gain, t, d);
+    AUD_burst(v, 'white', 'highpass', 3600 * p, 0, 0.7, t, d, 0.5, 0.03, am);
+    AUD_burst(v, 'white', 'bandpass', 6200 * p, 5000 * p, 1.5, t, d * 0.8, 0.3, 0.02, am);
+    for (let i = 0; i < 5; i++) {
+      AUD_burst(v, 'white', 'bandpass', 2500 + Math.random() * 3000, 0, 5, t + 0.05 + Math.random() * 0.6,
+        0.015, 0.25 + Math.random() * 0.25, 0.0005);
+    }
+  },
+
+  door(v, t, p) {                                 // dry hinge creak, then the latch
+    const d = 0.55;
+    const env = AUD_gain(v, 0);
+    AUD_swell(env.gain, t, 0.05, 1.8, 0.3, 0.2);
+    const bp = AUD_filter(v, 'bandpass', 900 * p, 9, env);
+    bp.frequency.setValueAtTime(AUD_hz(v, 900 * p), t);
+    AUD_sweep(v, bp.frequency, 1500 * p, t + 0.3);
+    AUD_sweep(v, bp.frequency, 1100 * p, t + d);
+    const bp2 = AUD_filter(v, 'bandpass', 2350 * p, 7, AUD_gain(v, 0.5, env));
+    const o = AUD_src(v, 'sawtooth', 52 * p, t, d, bp);
+    o.connect(bp2);
+    AUD_sweep(v, o.frequency, 96 * p, t + 0.3);
+    AUD_sweep(v, o.frequency, 64 * p, t + d);
+    AUD_lfo(v, 'triangle', 7.3, 9, o.frequency, t, d);
+    AUD_knock(v, t + d + 0.02, 190 * p, 0.5);
+  },
+
+  // ── ambient wildlife (played by update(); extra names, also valid for play()) ────────────────
+  farHowl(v, t, p) { AUD_howl(v, t, p, 3.1); },
+
+  owl(v, t, p) {                                  // "hoo … hoo-hoo"
+    const f = 345 * p;
+    for (let i = 0; i < 3; i++) {
+      const s = t + (i === 0 ? 0 : 0.5 + i * 0.26), d = i === 0 ? 0.44 : 0.27;
+      AUD_tone(v, 'sine', f * 0.93, f, s, d, 0.6, 0.07);
+      AUD_tone(v, 'sine', f * 1.87, f * 2, s, d * 0.8, 0.06, 0.07);
+      AUD_burst(v, 'pink', 'bandpass', f, 0, 12, s, d, 0.3, 0.07);
+    }
+  },
+
+  raven(v, t, p) {                                // hoarse croaks
+    const n = 2 + ((Math.random() * 2) | 0);
+    for (let i = 0; i < n; i++) {
+      const s = t + i * 0.36, d = 0.24;
+      const x = AUD_vox(v, s, d, 'sawtooth', 540 * p, [1500, 3, 1, 2500, 4, 0.7, 3400, 5, 0.3], 68, 0.9);
+      AUD_sweep(v, x.o.frequency, 430 * p, s + d);
+      AUD_swell(x.env, s, 0.02, 2.0, 0.1, 0.12);
+      AUD_burst(v, 'pink', 'bandpass', 2000, 1500, 1.5, s, d, 0.12, 0.02);
+    }
+  },
+
+  gull(v, t, p) {                                 // keening cries over the fjord
+    for (let i = 0; i < 3; i++) {
+      const s = t + i * 0.42, d = 0.36 - i * 0.05;
+      const x = AUD_vox(v, s, d, 'sawtooth', 1050 * p, [1900, 3, 1, 3100, 4, 0.6], 0, 0);
+      AUD_sweep(v, x.o.frequency, 1550 * p, s + d * 0.3);
+      AUD_sweep(v, x.o.frequency, 900 * p, s + d);
+      AUD_swell(x.env, s, 0.03, 0.7, d * 0.35, d * 0.5);
+    }
+  }
+};
+
+// Per-sound mixing data.
+//   vol: base gain · gap: min. seconds between two starts of the same name · rev: reverb send ·
+//   pv / vv: random pitch / volume spread (±) · prio: 0 chatter, 1 normal, 2 signature (may steal voices) ·
+//   range: × AUD_RANGE for sounds that carry far
+function AUD_def(vol, gap, rev, pv, vv, prio, range) {
+  return { vol, gap, rev, pv, vv, prio, range: range || 1, fn: null, broken: false };
+}
+
+const AUD_DEFS = {
+  ui: AUD_def(0.9, 0.03, 0, 0.02, 0.05, 1),
+  error: AUD_def(0.7, 0.12, 0, 0.01, 0, 1),
+  pickup: AUD_def(1.0, 0.05, 0, 0.06, 0.1, 1),
+  craft: AUD_def(0.6, 0.12, 0.08, 0.05, 0.08, 1),
+  build: AUD_def(0.7, 0.1, 0.12, 0.05, 0.08, 1),
+  demolish: AUD_def(0.65, 0.12, 0.15, 0.06, 0.08, 1),
+  chop: AUD_def(1.0, 0.07, 0.14, 0.08, 0.12, 1),
+  treefall: AUD_def(0.8, 0.3, 0.3, 0.07, 0.08, 2, 1.5),
+  mine: AUD_def(0.7, 0.07, 0.18, 0.07, 0.12, 1),
+  swing: AUD_def(0.9, 0.08, 0, 0.1, 0.12, 0),
+  hit: AUD_def(0.9, 0.06, 0.06, 0.1, 0.12, 1),
+  block: AUD_def(0.75, 0.08, 0.12, 0.06, 0.1, 1),
+  hurt: AUD_def(0.8, 0.15, 0.08, 0.07, 0.08, 2),
+  death: AUD_def(0.8, 0.3, 0.25, 0.05, 0.05, 2),
+  eat: AUD_def(0.7, 0.25, 0, 0.08, 0.1, 1),
+  drink: AUD_def(0.45, 0.25, 0, 0.06, 0.1, 1),
+  step: AUD_def(0.55, 0.09, 0, 0.12, 0.2, 0),
+  hoof: AUD_def(0.6, 0.09, 0.04, 0.1, 0.18, 0),
+  mammothStep: AUD_def(0.8, 0.16, 0.15, 0.08, 0.12, 0, 1.3),
+  stomp: AUD_def(1.0, 0.4, 0.4, 0.05, 0.05, 2, 1.6),
+  splash: AUD_def(0.95, 0.1, 0.1, 0.1, 0.15, 1),
+  row: AUD_def(0.8, 0.2, 0.05, 0.08, 0.12, 0),
+  bow: AUD_def(0.9, 0.1, 0.05, 0.05, 0.08, 1),
+  arrowHit: AUD_def(0.9, 0.05, 0.05, 0.08, 0.1, 1),
+  roll: AUD_def(0.55, 0.2, 0, 0.06, 0.1, 1),
+  jump: AUD_def(1.0, 0.12, 0, 0.06, 0.1, 0),
+  land: AUD_def(0.6, 0.1, 0.03, 0.08, 0.12, 0),
+  growl: AUD_def(0.8, 0.25, 0.15, 0.1, 0.1, 1, 1.2),
+  howl: AUD_def(0.6, 0.8, 0.6, 0.07, 0.1, 1, 2.2),
+  bearRoar: AUD_def(0.85, 0.5, 0.35, 0.07, 0.08, 2, 1.6),
+  boar: AUD_def(0.7, 0.25, 0.08, 0.1, 0.1, 1),
+  deer: AUD_def(0.6, 0.3, 0.15, 0.08, 0.1, 1),
+  neigh: AUD_def(0.7, 0.5, 0.2, 0.07, 0.08, 1, 1.3),
+  trumpet: AUD_def(0.7, 0.6, 0.45, 0.06, 0.06, 2, 2.0),
+  horn: AUD_def(0.95, 1.2, 0.6, 0.012, 0.03, 2, 2.2),
+  levelup: AUD_def(0.95, 2.0, 0.6, 0, 0, 2, 2.2),
+  skillup: AUD_def(0.6, 0.3, 0.35, 0.02, 0.03, 2),
+  torporDown: AUD_def(0.85, 0.3, 0.15, 0.06, 0.08, 2, 1.2),
+  fireLight: AUD_def(0.65, 0.2, 0.08, 0.08, 0.1, 1),
+  door: AUD_def(0.7, 0.2, 0.1, 0.08, 0.1, 1),
+  rune: AUD_def(0.8, 1.0, 0.7, 0.01, 0.03, 2),
+  sizzle: AUD_def(0.8, 0.3, 0, 0.08, 0.1, 1),
+  farHowl: AUD_def(0.7, 2.0, 0.9, 0.08, 0.1, 0, 2.2),
+  owl: AUD_def(0.6, 2.0, 0.4, 0.05, 0.1, 0),
+  raven: AUD_def(0.5, 2.0, 0.3, 0.08, 0.1, 0),
+  gull: AUD_def(0.45, 2.0, 0.35, 0.08, 0.1, 0)
+};
+for (const AUD_k in AUD_DEFS) AUD_DEFS[AUD_k].fn = AUD_SOUNDS[AUD_k];
+
+// Builds one voice: out → [distance low-pass] → [stereo pan] → sfx bus (+ reverb send), then runs the sound function.
+//   dn: normalised distance 0..1 (duller + wetter with distance) · pan: −1..1
+function AUD_spawn(rig, name, def, t, gain, pitch, pan, dn) {
+  const ctx = rig.ctx;
+  const v = new AUD_Voice(rig, name, def.prio, gain);
+  let node = v.out;
+  if (dn > 0.15) {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 0.5;
+    lp.frequency.value = Math.min(rig.maxHz, 700 + 15000 * Math.pow(1 - dn, 1.6));
+    node.connect(lp);
+    node = lp;
+  }
+  if (pan !== 0 && typeof ctx.createStereoPanner === 'function') {
+    const pn = ctx.createStereoPanner();
+    pn.pan.value = pan < -1 ? -1 : (pan > 1 ? 1 : pan);
+    node.connect(pn);
+    node = pn;
+  }
+  node.connect(rig.sfx);
+  v.tail = node;
+  if (def.rev > 0) {
+    const s = ctx.createGain();
+    s.gain.value = def.rev * (1 + dn * 0.9);
+    node.connect(s);
+    s.connect(rig.rev);
+    v.send = s;
+  }
+  v.end = t;
+  try {
+    def.fn(v, t, pitch);
+  } catch (err) {
+    v.kill(ctx.currentTime);
+    v.dispose();
+    throw err;
+  }
+  v.end += 0.06;
+  return v;
+}
+
+// A single live ember pop straight into the fire bus (not a voice: 3 short-lived nodes).
+function AUD_pop(rig, dest, t, gain) {
+  const ctx = rig.ctx, buf = rig.white;
+  const s = ctx.createBufferSource();
+  s.buffer = buf;
+  s.playbackRate.value = 0.5 + Math.random() * 1.2;
+  const f = ctx.createBiquadFilter();
+  f.type = 'bandpass';
+  f.frequency.value = 900 + Math.random() * 3600;
+  f.Q.value = 2 + Math.random() * 4;
+  const g = ctx.createGain();
+  const d = 0.012 + Math.random() * 0.045;
+  AUD_env(g.gain, t, 0.0005, gain, d);
+  s.connect(f); f.connect(g); g.connect(dest);
+  s.onended = () => { try { g.disconnect(); } catch (err) { /* ignore */ } };
+  s.start(t, Math.random() * (buf.duration - 0.2), d + 0.03);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Ambience: permanently running loops; only their gains / filters are steered from update()
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function AUD_loop(ctx, buffer, rate, dest) {
+  const s = ctx.createBufferSource();
+  s.buffer = buffer;
+  s.loop = true;
+  s.playbackRate.value = rate;
+  s.connect(dest);
+  s.start(0, Math.random() * buffer.duration * 0.9);
+  return s;
+}
+
+function AUD_node(ctx, kind, a, b, dest) {
+  let n;
+  if (kind === 'gain') { n = ctx.createGain(); n.gain.value = a; }
+  else if (kind === 'pan') {
+    if (typeof ctx.createStereoPanner === 'function') { n = ctx.createStereoPanner(); n.pan.value = a; }
+    else n = ctx.createGain();
+  } else { n = ctx.createBiquadFilter(); n.type = kind; n.frequency.value = a; n.Q.value = b; }
+  n.connect(dest);
+  return n;
+}
+
+function AUD_osc(ctx, type, hz, dest) {
+  const o = ctx.createOscillator();
+  o.type = type;
+  o.frequency.value = hz;
+  o.connect(dest);
+  o.start();
+  return o;
+}
+
+class AUD_Ambience {
+  constructor(rig) {
+    const ctx = rig.ctx;
+    this.rig = rig;
+    this.sources = [];
+    const bus = this.bus = ctx.createGain();
+    bus.gain.value = 0;
+    bus.connect(rig.amb);
+
+    // ── ocean surf: two decorrelated pink bands (L/R) breathing with two asymmetric swell LFOs, foam hiss, low rumble
+    // swell LFO = band-limited falling saw (sudden rise, slow fall): a wave rearing up, breaking and draining away.
+    // (Built as a PeriodicWave — a sub-audio biquad smoothing a raw saw is numerically unstable.)
+    const hr = new Float32Array(8), hi = new Float32Array(8);
+    for (let n = 1; n < 8; n++) { const x = Math.PI * n / 8; hi[n] = Math.sin(x) / x / n; }     // Lanczos-tapered 1/n
+    const swellWave = ctx.createPeriodicWave(hr, hi);
+    const swA = ctx.createOscillator(), swB = ctx.createOscillator();
+    swA.setPeriodicWave(swellWave); swA.frequency.value = 0.108;
+    swB.setPeriodicWave(swellWave); swB.frequency.value = 0.157;
+    swA.start(); swB.start();
+    this.sources.push(swA, swB);
+
+    this.oceanL = AUD_node(ctx, 'gain', 0, 0, bus);
+    this.oceanR = AUD_node(ctx, 'gain', 0, 0, bus);
+    const panL = AUD_node(ctx, 'pan', -0.7, 0, this.oceanL), panR = AUD_node(ctx, 'pan', 0.7, 0, this.oceanR);
+    const swellL = AUD_node(ctx, 'gain', 0.5, 0, panL), swellR = AUD_node(ctx, 'gain', 0.5, 0, panR);
+    const bpL = AUD_node(ctx, 'bandpass', 400, 0.5, swellL), bpR = AUD_node(ctx, 'bandpass', 450, 0.5, swellR);
+    this.sources.push(AUD_loop(ctx, rig.pink, 1.0, bpL), AUD_loop(ctx, rig.pink, 0.93, bpR));
+    swA.connect(AUD_node(ctx, 'gain', 0.36, 0, swellL.gain));
+    swB.connect(AUD_node(ctx, 'gain', 0.12, 0, swellL.gain));
+    swA.connect(AUD_node(ctx, 'gain', 0.12, 0, swellR.gain));
+    swB.connect(AUD_node(ctx, 'gain', 0.36, 0, swellR.gain));
+    swA.connect(AUD_node(ctx, 'gain', 170, 0, bpL.frequency));              // the crest is brighter
+    swB.connect(AUD_node(ctx, 'gain', 180, 0, bpR.frequency));
+
+    this.foam = AUD_node(ctx, 'gain', 0, 0, bus);
+    const foamSwell = AUD_node(ctx, 'gain', 0.3, 0, this.foam);
+    const foamHP = AUD_node(ctx, 'highpass', 2600, 0.5, foamSwell);
+    this.sources.push(AUD_loop(ctx, rig.white, 1.0, foamHP));
+    swA.connect(AUD_node(ctx, 'gain', 0.16, 0, foamSwell.gain));
+    swB.connect(AUD_node(ctx, 'gain', 0.12, 0, foamSwell.gain));
+
+    this.rumble = AUD_node(ctx, 'gain', 0, 0, bus);
+    const rumbleSwell = AUD_node(ctx, 'gain', 0.5, 0, this.rumble);
+    this.sources.push(AUD_loop(ctx, rig.brown, 0.8, AUD_node(ctx, 'lowpass', 150, 0.6, rumbleSwell)));
+    swA.connect(AUD_node(ctx, 'gain', 0.26, 0, rumbleSwell.gain));
+    swB.connect(AUD_node(ctx, 'gain', 0.2, 0, rumbleSwell.gain));
+
+    // ── wind: brown noise through two wandering band-passes (L/R) + a thin whistle for the strong gusts
+    this.wind = AUD_node(ctx, 'gain', 0, 0, bus);
+    this.windFL = AUD_node(ctx, 'bandpass', 220, 0.8, AUD_node(ctx, 'pan', -0.5, 0, this.wind));
+    this.windFR = AUD_node(ctx, 'bandpass', 250, 0.8, AUD_node(ctx, 'pan', 0.5, 0, this.wind));
+    this.sources.push(AUD_loop(ctx, rig.brown, 1.0, this.windFL), AUD_loop(ctx, rig.brown, 1.13, this.windFR));
+    this.whistle = AUD_node(ctx, 'gain', 0, 0, bus);
+    this.whistleF = AUD_node(ctx, 'bandpass', 700, 16, this.whistle);
+    this.sources.push(AUD_loop(ctx, rig.pink, 0.8, this.whistleF));
+
+    // ── fire: pre-rendered crackle bed + fluttering low roar (single pops are added live by the engine)
+    this.fire = AUD_node(ctx, 'gain', 1, 0, bus);                           // pops go here too
+    this.crackle = AUD_node(ctx, 'gain', 0, 0, this.fire);
+    this.sources.push(AUD_loop(ctx, rig.crackle, 1.0, AUD_node(ctx, 'highpass', 650, 0.5, this.crackle)));
+    this.roar = AUD_node(ctx, 'gain', 0, 0, this.fire);
+    const flutter = AUD_node(ctx, 'gain', 0.7, 0, this.roar);
+    this.sources.push(AUD_loop(ctx, rig.brown, 0.6, AUD_node(ctx, 'lowpass', 320, 0.6, flutter)));
+    this.sources.push(AUD_osc(ctx, 'sine', 6.7, AUD_node(ctx, 'gain', 0.2, 0, flutter.gain)));
+    this.sources.push(AUD_osc(ctx, 'sine', 2.3, AUD_node(ctx, 'gain', 0.1, 0, flutter.gain)));
+
+    // ── drone: a barely audible open fifth (D–A) with slow beating
+    this.drone = AUD_node(ctx, 'gain', 0, 0, bus);
+    const droneBreath = AUD_node(ctx, 'gain', 0.75, 0, this.drone);
+    const droneLP = AUD_node(ctx, 'lowpass', 300, 0.7, droneBreath);
+    this.sources.push(
+      AUD_osc(ctx, 'sine', 73.42, AUD_node(ctx, 'gain', 1, 0, droneLP)),
+      AUD_osc(ctx, 'triangle', 73.64, AUD_node(ctx, 'gain', 0.6, 0, droneLP)),
+      AUD_osc(ctx, 'sine', 109.9, AUD_node(ctx, 'gain', 0.55, 0, droneLP)),
+      AUD_osc(ctx, 'sine', 147.1, AUD_node(ctx, 'gain', 0.3, 0, droneLP)),
+      AUD_osc(ctx, 'sine', 0.047, AUD_node(ctx, 'gain', 0.25, 0, droneBreath.gain)));
+
+    // fade the whole bed in
+    const t = ctx.currentTime;
+    bus.gain.setValueAtTime(0, t);
+    bus.gain.linearRampToValueAtTime(1, t + 3.5);
+  }
+
+  // Steers all layers (inputs 0..1; bal −1..1 = sea to the left / right; gust ≈ 0..1.25). Called ~12×/s.
+  apply(now, ocean, bal, wind, gust, fire, night) {
+    const tc = 0.15;
+    this.oceanL.gain.setTargetAtTime(0.6 * ocean * (1 - 0.7 * bal), now, tc);
+    this.oceanR.gain.setTargetAtTime(0.6 * ocean * (1 + 0.7 * bal), now, tc);
+    this.foam.gain.setTargetAtTime(0.15 * ocean * ocean, now, tc);
+    this.rumble.gain.setTargetAtTime(0.28 * ocean, now, tc);
+
+    const w = wind * (0.3 + 0.95 * gust);
+    this.wind.gain.setTargetAtTime(1.1 * w, now, 0.3);
+    const wf = 170 + 500 * w;
+    this.windFL.frequency.setTargetAtTime(wf, now, 0.35);
+    this.windFR.frequency.setTargetAtTime(wf * 1.13 + 25, now, 0.35);
+    const wh = w > 0.42 ? w - 0.42 : 0;
+    this.whistle.gain.setTargetAtTime(Math.min(0.5, 1.1 * wh * wh), now, 0.4);
+    this.whistleF.frequency.setTargetAtTime(560 + 560 * w, now, 0.5);
+
+    this.crackle.gain.setTargetAtTime(0.25 * fire, now, tc);
+    this.roar.gain.setTargetAtTime(0.24 * fire * Math.sqrt(fire), now, tc);
+    this.drone.gain.setTargetAtTime(0.009 * (0.55 + 0.45 * night), now, 1.2);
+  }
+
+  dispose() {
+    for (let i = 0; i < this.sources.length; i++) { try { this.sources[i].stop(); } catch (err) { /* ignore */ } }
+    this.sources.length = 0;
+    try { this.bus.disconnect(); } catch (err) { /* ignore */ }
+  }
+}
+
+function AUD_inSpring(springs, x, z) {
+  if (!springs) return false;
+  for (let i = 0; i < springs.length; i++) {
+    const s = springs[i], sp = s && s.pos;
+    if (!sp) continue;
+    const dx = x - sp.x, dz = z - sp.z, r = (s.radius || 8) * 1.6 + 2;
+    if (dx * dx + dz * dz < r * r) return true;
+  }
+  return false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// AudioEngine
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+class AudioEngine {
+  constructor() {
+    this.muted = false;
+    this.volume = 0.8;                // 0..1 (linear slider value)
+    this.ctx = null;                  // AudioContext (after init())
+    this.available = true;            // false once Web Audio turned out to be unusable
+
+    this._rig = null;
+    this._amb = null;
+    this._voices = [];                // playing one-shots (≤ AUD_MAX_VOICES)
+    this._dying = [];                 // stolen voices fading out
+    this._last = Object.create(null); // name → context time of the last start (rate limit)
+    this._bound = false;
+    this._armed = false;              // init() was requested → the first gesture may create the context
+    this._gesture = false;            // a user gesture has been seen (browsers without navigator.userActivation)
+    this._resumeAt = 0;
+
+    // ambience state (targets are sensed ~5×/s, values are smoothed every frame)
+    this._clock = Math.random() * 100;
+    this._senseT = 0;
+    this._pushT = 0;
+    this._popT = 0.5;
+    this._nightT = 14;
+    this._dayT = 30;
+    this._ocean = 0; this._tOcean = 0;
+    this._bal = 0; this._tBal = 0;
+    this._wind = 0.2; this._tWind = 0.2;
+    this._fire = 0; this._tFire = 0;
+    this._night = 0; this._tNight = 0;
+    this._biome = '';
+    this._afloat = false;
+    this._senseFailed = false;
+
+    this._onGesture = (e) => {
+      if (!this._gesture) {
+        const ua = typeof navigator !== 'undefined' ? navigator.userActivation : null;
+        if (ua ? (ua.isActive || ua.hasBeenActive) : !(e && e.type === 'keydown' && e.key === 'Escape')) this._gesture = true;
+      }
+      if (this.ctx) this._resume(false);
+      else if (this._gesture && this._armed) this.init();
+    };
+    this._onVisibility = () => {
+      const ctx = this.ctx;
+      if (!ctx) return;
+      if (document.hidden) {
+        if (ctx.state === 'running') { try { const p = ctx.suspend(); if (p && p.catch) p.catch(AUD_noop); } catch (err) { /* ignore */ } }
+      } else this._resume(true);
+    };
+  }
+
+  // ── lifecycle ──────────────────────────────────────────────────────────────────────────────
+  // Creates / resumes the AudioContext. Safe to call repeatedly; never throws. Returns true once a context exists.
+  // Without a user gesture (e.g. the loop's init at page load) nothing is created — browsers would refuse to start
+  // the context and log a warning. The engine is then "armed": the first real gesture (or the next init() call
+  // inside one, i.e. the start click) creates the context.
+  init() {
+    if (!this.available) return false;
+    try {
+      if (!this.ctx) {
+        const AC = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+        if (!AC) { this.available = false; return false; }
+        this._bind();
+        this._armed = true;
+        if (!this._activated()) return false;
+        let ctx;
+        try { ctx = new AC({ latencyHint: 'interactive' }); } catch (err) { ctx = new AC(); }
+        this.ctx = ctx;
+        this._rig = new AUD_Rig(ctx);
+        this._rig.master.gain.value = this._masterGain();
+        this._amb = new AUD_Ambience(this._rig);
+      }
+      this._resume(true);
+      return true;
+    } catch (err) {
+      this.available = false;
+      this._teardown();
+      return false;
+    }
+  }
+
+  _activated() {
+    if (this._gesture) return true;
+    const ua = typeof navigator !== 'undefined' ? navigator.userActivation : null;
+    if (ua && (ua.isActive || ua.hasBeenActive)) this._gesture = true;
+    return this._gesture;
+  }
+
+  // True while sound can actually be produced right now.
+  get running() { return !!this._rig && this.ctx.state === 'running'; }
+
+  // Number of one-shot voices currently playing.
+  get activeVoices() { return this._voices.length; }
+
+  _teardown() {
+    const ctx = this.ctx;
+    try { if (this._amb) this._amb.dispose(); } catch (err) { /* ignore */ }
+    this._amb = null; this._rig = null; this.ctx = null;
+    this._voices.length = 0; this._dying.length = 0;
+    try { if (ctx && ctx.state !== 'closed') { const p = ctx.close(); if (p && p.catch) p.catch(AUD_noop); } } catch (err) { /* ignore */ }
+  }
+
+  // Page plumbing (no gameplay input is read): a gesture creates the context if init() came too early, or re-unlocks
+  // one the browser suspended; a hidden tab stops the audio clock so nothing drones on (or piles up) in the background.
+  _bind() {
+    if (this._bound || typeof window === 'undefined' || typeof document === 'undefined') return;
+    this._bound = true;
+    const o = { capture: true, passive: true };
+    window.addEventListener('pointerdown', this._onGesture, o);
+    window.addEventListener('mousedown', this._onGesture, o);
+    window.addEventListener('keydown', this._onGesture, o);
+    window.addEventListener('touchend', this._onGesture, o);
+    document.addEventListener('visibilitychange', this._onVisibility);
+  }
+
+  _resume(force) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (!force && now < this._resumeAt) return;
+    this._resumeAt = now + 400;
+    try { const p = ctx.resume(); if (p && p.catch) p.catch(AUD_noop); } catch (err) { /* ignore */ }
+  }
+
+  // ── volume / mute (applied to the master gain) ─────────────────────────────────────────────
+  _masterGain() {
+    if (this.muted) return 0;
+    const v = this.volume;
+    return v <= 0 ? 0 : Math.pow(v, 1.6);            // perceptually even slider
+  }
+
+  _applyMaster() {
+    const rig = this._rig;
+    if (!rig) return;
+    try {
+      const now = rig.ctx.currentTime, g = rig.master.gain;
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(this._masterGain(), now, 0.04);
+    } catch (err) { /* ignore */ }
+  }
+
+  setMuted(b) {
+    this.muted = !!b;
+    this._applyMaster();
+    return this.muted;
+  }
+
+  toggleMute() { return this.setMuted(!this.muted); }
+
+  setVolume(v) {
+    v = +v;
+    if (v !== v) return this.volume;
+    this.volume = v < 0 ? 0 : (v > 1 ? 1 : v);
+    this._applyMaster();
+    return this.volume;
+  }
+
+  // ── one-shots ──────────────────────────────────────────────────────────────────────────────
+  // play(name, { volume = 1, pitch = 1, pos = null }) → true if a voice was started.
+  play(name, opts) {
+    const rig = this._rig;
+    if (!rig || this.muted || !(this.volume > 0.001)) return false;
+    const ctx = rig.ctx;
+    if (ctx.state !== 'running') return false;
+    const def = Object.prototype.hasOwnProperty.call(AUD_DEFS, name) ? AUD_DEFS[name] : null;
+    if (!def || def.broken) return false;
+
+    let volume = 1, pitch = 1, pos = null;
+    if (opts) {
+      if (opts.volume !== undefined && opts.volume !== null) volume = +opts.volume;
+      if (opts.pitch !== undefined && opts.pitch !== null) pitch = +opts.pitch;
+      if (opts.pos) pos = opts.pos;
+    }
+    if (volume !== volume) volume = 1;
+    if (!(pitch > 0)) pitch = 1;
+    if (volume > 2) volume = 2;
+    if (!(volume > 0.001)) return false;
+
+    const now = ctx.currentTime;
+    const last = this._last[name];
+    if (last !== undefined && now - last < def.gap && now >= last) return false;
+
+    // distance attenuation / stereo placement relative to the player (ears) and the camera (facing)
+    let pan = 0, dn = 0, att = 1;
+    if (pos) {
+      const pl = G.player, lp = pl && pl.pos;
+      if (lp) {
+        const dx = pos.x - lp.x, dy = pos.y - lp.y, dz = pos.z - lp.z;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (d === d) {
+          const range = AUD_RANGE * def.range;
+          if (d >= range) return false;
+          dn = d / range;
+          att = Math.pow(1 - dn, 1.5) / (1 + d / (18 * def.range));
+          const cam = G.camera;
+          if (d > 0.5 && cam && cam.matrixWorld) {
+            const e = cam.matrixWorld.elements;
+            pan = (dx * e[0] + dz * e[2]) / d * 0.8 * (d < 4 ? d / 4 : 1);
+            if (pan !== pan) pan = 0;
+          }
+        }
+      }
+    }
+    const gain = volume * def.vol * (1 + (Math.random() * 2 - 1) * def.vv) * att;
+    if (gain < 0.003) return false;
+    pitch *= 1 + (Math.random() * 2 - 1) * def.pv;
+    return this._start(name, def, now, gain, pitch, pan, dn);
+  }
+
+  _start(name, def, now, gain, pitch, pan, dn) {
+    const rig = this._rig;
+    this._sweep(now);
+    if (this._voices.length >= AUD_MAX_VOICES && !this._steal(def.prio, now)) return false;
+    if (pitch < 0.4) pitch = 0.4; else if (pitch > 2.5) pitch = 2.5;
+    this._last[name] = now;
+    try {
+      this._voices.push(AUD_spawn(rig, name, def, now + 0.005, gain, pitch, pan, dn));
+      return true;
+    } catch (err) {
+      def.broken = true;                                // never retry a sound that cannot be built
+      console.error('[Audio] sound "' + name + '" failed:', err);
+      return false;
+    }
+  }
+
+  // Releases finished voices.
+  _sweep(now) {
+    const vs = this._voices;
+    for (let i = vs.length - 1; i >= 0; i--) {
+      if (vs[i].end <= now) {
+        vs[i].dispose();
+        vs[i] = vs[vs.length - 1];
+        vs.pop();
+      }
+    }
+    const dy = this._dying;
+    for (let i = dy.length - 1; i >= 0; i--) {
+      if (dy[i].end <= now) {
+        dy[i].dispose();
+        dy[i] = dy[dy.length - 1];
+        dy.pop();
+      }
+    }
+  }
+
+  // Frees one slot for a sound of priority `prio`: fades the least important voice (ties: the one closest to its
+  // end). Returns false if everything playing is more important.
+  _steal(prio, now) {
+    const vs = this._voices;
+    let k = -1;
+    for (let i = 0; i < vs.length; i++) {
+      if (k < 0 || vs[i].prio < vs[k].prio || (vs[i].prio === vs[k].prio && vs[i].end < vs[k].end)) k = i;
+    }
+    if (k < 0 || vs[k].prio > prio || this._dying.length >= 8) return false;
+    const v = vs[k];
+    vs[k] = vs[vs.length - 1];
+    vs.pop();
+    v.kill(now);
+    this._dying.push(v);
+    return true;
+  }
+
+  // Fades out every one-shot (the ambience keeps running).
+  stopAll() {
+    const rig = this._rig;
+    if (!rig) return;
+    const now = rig.ctx.currentTime, vs = this._voices;
+    for (let i = 0; i < vs.length; i++) { vs[i].kill(now); this._dying.push(vs[i]); }
+    vs.length = 0;
+  }
+
+  // Internal: distant wildlife call somewhere around the listener.
+  _call(name, volume, pitch) {
+    const rig = this._rig, def = AUD_DEFS[name];
+    if (!rig || !def || def.broken || this.muted) return false;
+    const now = rig.ctx.currentTime;
+    return this._start(name, def, now, volume * def.vol, pitch * (1 + (Math.random() * 2 - 1) * def.pv),
+      Math.random() * 1.5 - 0.75, 0.5 + Math.random() * 0.3);
+  }
+
+  // ── ambience ───────────────────────────────────────────────────────────────────────────────
+  update(dt) {
+    const rig = this._rig, amb = this._amb;
+    if (!rig || !amb || !(dt > 0)) return;
+    if (dt > 0.25) dt = 0.25;
+    const ctx = rig.ctx;
+    if (ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    if (this._voices.length || this._dying.length) this._sweep(now);
+
+    this._clock += dt;
+    this._senseT -= dt;
+    if (this._senseT <= 0) {
+      this._senseT = 0.2;
+      if (!this._senseFailed) {
+        try { this._sense(); }
+        catch (err) { this._senseFailed = true; console.error('[Audio] ambience probing failed:', err); }
+      }
+    }
+    this._ocean = damp(this._ocean, this._tOcean, 1.5, dt);
+    this._bal = damp(this._bal, this._tBal, 2.5, dt);
+    this._wind = damp(this._wind, this._tWind, 0.6, dt);
+    this._fire = damp(this._fire, this._tFire, 2.2, dt);
+    this._night = damp(this._night, this._tNight, 0.8, dt);
+
+    this._pushT -= dt;
+    if (this._pushT <= 0) {
+      this._pushT = 0.08;
+      const c = this._clock;
+      // gusts: slow swell + quicker flurries (value noise → never periodic)
+      let gust = 0.5 + 1.7 * (valueNoise2(c * 0.085, 7.3, 911) - 0.5) + 0.7 * (valueNoise2(c * 0.33, 2.1, 912) - 0.5);
+      gust = gust < 0 ? 0 : (gust > 1.25 ? 1.25 : gust);
+      amb.apply(now, this._ocean, this._bal, this._wind, gust, this._fire, this._night);
+    }
+
+    // live ember pops on top of the crackle bed
+    if (this._fire > 0.04) {
+      this._popT -= dt;
+      if (this._popT <= 0) {
+        this._popT = (0.2 + Math.random() * 1.0) / (0.35 + this._fire);
+        if (!this.muted) AUD_pop(rig, amb.fire, now + 0.01, (0.25 + Math.random() * 0.75) * 0.3 * this._fire);
+      }
+    }
+
+    // sparse wildlife
+    if (G.state.started) this._wildlife(dt);
+  }
+
+  // Reads the game state into ambience targets (≈ 5×/s; 40 height samples, no allocations).
+  _sense() {
+    const p = G.player, w = G.world;
+    const pos = p && p.pos;
+    if (!pos) return;
+    const x = pos.x, y = pos.y, z = pos.z;
+    if (!(x === x && y === y && z === z)) return;
+
+    // coast proximity: the nearest ring that finds sea counts most; the mean direction of the sea samples
+    // (relative to the camera) steers the left / right balance of the surf
+    let coast = 0, wx = 0, wz = 0, wsum = 0;
+    if (w && typeof w.getHeight === 'function') {
+      const springs = w.springs, limit = WATER_LEVEL - 0.3;
+      for (let k = 0; k < AUD_RINGS.length; k++) {
+        const r = AUD_RINGS[k];
+        let hits = 0;
+        for (let d = 0; d < 8; d++) {
+          const j = (d * 2 + (k & 1)) * 2, dx = AUD_DIRS[j], dz = AUD_DIRS[j + 1];
+          const sx = x + dx * r, sz = z + dz * r;
+          if (w.getHeight(sx, sz) < limit && !AUD_inSpring(springs, sx, sz)) { hits++; wx += dx / r; wz += dz / r; wsum += 1 / r; }
+        }
+        if (hits) {
+          const c = (1 - r / 100) * (0.6 + 0.4 * (hits >= 3 ? 1 : hits / 3));
+          if (c > coast) coast = c;
+        }
+      }
+    } else {
+      const d = Math.sqrt(x * x + z * z);
+      coast = smoothstep(WORLD_RADIUS - 110, WORLD_RADIUS - 15, d);
+      if (d > 1) { wx = x / d; wz = z / d; wsum = 1; }
+    }
+    coast *= 1 - 0.6 * smoothstep(12, 50, y);
+    const afloat = !!(p.boat || p.swimming);
+    if (p.boat) coast = 1;
+    else if (p.swimming && coast < 0.9) coast = 0.9;
+    this._afloat = afloat;
+    this._tOcean = coast;
+
+    let bal = 0;
+    const cam = G.camera;
+    if (!p.boat && wsum > 0 && cam && cam.matrixWorld) {
+      const e = cam.matrixWorld.elements;
+      bal = (wx * e[0] + wz * e[2]) / wsum;          // 0 when surrounded by water, ±1 when it lies to one side
+      if (bal !== bal) bal = 0;
+      bal = bal < -1 ? -1 : (bal > 1 ? 1 : bal);
+    }
+    this._tBal = bal;
+
+    // wind: tundra / mountains, altitude and night make it howl; forest shelters a little
+    const biome = w && typeof w.getBiome === 'function' ? w.getBiome(x, z) : '';
+    let night = w && typeof w.nightFactor === 'function' ? w.nightFactor() : 0;
+    night = night === night ? (night < 0 ? 0 : (night > 1 ? 1 : night)) : 0;
+    this._biome = biome;
+    this._tNight = night;
+    const cold = biome === 'tundra' || biome === 'mountain' ? 1 : 0;
+    let wind = 0.2 + 0.3 * cold + 0.3 * smoothstep(10, 55, y) + 0.2 * night + 0.1 * coast;
+    if (biome === 'forest') wind *= 0.8;
+    this._tWind = wind > 1 ? 1 : wind;
+
+    // fire: nearest lit fire of the building system; a burning hand torch crackles quietly too
+    let fire = 0;
+    const b = G.building;
+    if (b && typeof b.nearestFireDistance === 'function') {
+      const fd = b.nearestFireDistance(pos);
+      if (fd === fd && fd < 24) { const k = 1 - (fd < 1.5 ? 0 : fd - 1.5) / 22.5; fire = k * k; }
+    }
+    const torch = p.torchLight;
+    if (torch && torch.intensity > 0.05 && fire < 0.2) fire = 0.2;
+    this._tFire = fire;
+  }
+
+  // Distant howls and owls at night, ravens / gulls by day — rare, quiet, far away.
+  _wildlife(dt) {
+    const night = this._night, biome = this._biome;
+    if (night > 0.6) {
+      this._nightT -= dt;
+      if (this._nightT <= 0) {
+        this._nightT = 26 + Math.random() * 50;
+        const woods = biome === 'forest' || biome === 'meadow';
+        if (this._afloat || biome === 'ocean') { /* silence on the water */ }
+        else if (woods && Math.random() < 0.55) this._call('owl', 0.3 + Math.random() * 0.2, 0.9 + Math.random() * 0.25);
+        else this._call('farHowl', 0.3 + Math.random() * 0.25, 0.85 + Math.random() * 0.3);
+      }
+    } else if (this._nightT < 12) {
+      this._nightT = 12 + Math.random() * 20;            // the first call comes a while after dusk
+    }
+    if (night < 0.25) {
+      this._dayT -= dt;
+      if (this._dayT <= 0) {
+        this._dayT = 50 + Math.random() * 90;
+        if (this._ocean > 0.4) this._call('gull', 0.3 + Math.random() * 0.2, 0.9 + Math.random() * 0.25);
+        else if (biome && biome !== 'ocean') this._call('raven', 0.3 + Math.random() * 0.2, 0.85 + Math.random() * 0.3);
+      }
+    }
+  }
+
+  // ── offline rendering (tests / tooling): one sound through the full chain → Promise<AudioBuffer | null> ─────
+  renderOffline(name, opts) {
+    const def = Object.prototype.hasOwnProperty.call(AUD_DEFS, name) ? AUD_DEFS[name] : null;
+    const OAC = typeof window !== 'undefined' ? (window.OfflineAudioContext || window.webkitOfflineAudioContext) : null;
+    if (!def || !OAC) return Promise.resolve(null);
+    try {
+      const o = opts || {};
+      const sr = o.sampleRate > 0 ? o.sampleRate : 44100;
+      const pitch = o.pitch > 0 ? Math.min(2.5, Math.max(0.4, o.pitch)) : 1;
+      const volume = o.volume >= 0 ? o.volume : 1;
+      let seconds = o.seconds;
+      if (!(seconds > 0)) {
+        // dry run in a throw-away context to learn the length of the sound
+        const probe = AUD_spawn(new AUD_Rig(new OAC(2, 64, sr)), name, def, 0.02, 1, pitch, 0, 0);
+        seconds = probe.end + (def.rev > 0 ? 1.6 : 0.15);
+        probe.dispose();
+      }
+      const ctx = new OAC(2, Math.ceil(sr * seconds), sr);
+      const rig = new AUD_Rig(ctx);
+      rig.master.gain.value = 1;
+      AUD_spawn(rig, name, def, 0.02, volume * def.vol, pitch, o.pan || 0, o.distance > 0 ? Math.min(0.99, o.distance) : 0);
+      return ctx.startRendering();
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+
+  // ── persistence ────────────────────────────────────────────────────────────────────────────
+  serialize() { return { muted: this.muted, volume: this.volume }; }
+
+  deserialize(d) {
+    if (!d || typeof d !== 'object') return;
+    if (d.muted !== undefined) this.muted = !!d.muted;
+    const v = +d.volume;
+    if (d.volume !== undefined && d.volume !== null && v === v) this.volume = v < 0 ? 0 : (v > 1 ? 1 : v);
+    this._applyMaster();
+  }
+}

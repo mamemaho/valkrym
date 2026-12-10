@@ -1,0 +1,2775 @@
+// VALKRYM — 50-creatures.js
+// Creature (one animal: stats, steering, riding) and MountAndTamingSystem (population, AI state machines per
+// temperament, torpor taming, companions, mounts + abilities, overhead bars, loot, respawn, save/load).
+// TAG for private top-level helpers: CRT_
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Tuning tables
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const CRT_NEAR = 160;                   // beyond: AI at ~5 Hz, no animation
+const CRT_HIDE = 260;                   // beyond: hidden
+const CRT_BAR_RANGE = 35;               // overhead bars only within this distance
+const CRT_BAR_POOL = 10;                // max. simultaneously visible bar sets
+const CRT_PLAYER_R = 0.45;
+const CRT_MAX_SLOPE = 1.25;             // gradient creatures refuse to climb
+const CRT_BOUND = WORLD_SIZE / 2 - 12;
+const CRT_MAX_LEVEL = 40;
+const CRT_MODES = ['follow', 'stay', 'aggressive'];
+const CRT_MODE_LABEL = { follow: 'Folgen', stay: 'Bleiben', aggressive: 'Aggressiv' };
+const CRT_MODE_COLOR = { follow: '#7ecb6b', stay: '#8fb2d9', aggressive: '#e2574a' };
+const CRT_STOMP_TYPES = ['tree', 'bush', 'narco_bush', 'apple_tree', 'fiber_plant'];
+const CRT_FORAGE_TYPES = ['bush', 'narco_bush'];
+const CRT_AVOID = [0, 0.7, 1.4, 2.1, 2.8];
+const CRT_NARCO_TORPOR = 30;
+const CRT_NOOPTS = Object.freeze({});
+
+// Per-species behaviour / feel. atkDur + impact (fraction of the animation at which the blow lands) match 30-models.
+const CRT_AI = {
+  deer:    { atkDur: 0.6,  impact: 0.45, voice: 'deer',     voicePitch: 1.0,  group: 0, stride: 1.3, strideRun: 2.6, step: 'hoof',        stepVol: 0.2,  stepPitch: 1.35, wade: 0.55, leash: 70, mass: 1,   accel: 5 },
+  boar:    { atkDur: 0.6,  impact: 0.45, voice: 'boar',     voicePitch: 1.0,  group: 0, stride: 1.0, strideRun: 1.8, step: null,          stepVol: 0,    stepPitch: 1,    wade: 0.4,  leash: 55, mass: 1.4, accel: 4 },
+  wolf:    { atkDur: 0.55, impact: 0.42, voice: 'growl',    voicePitch: 1.0,  group: 0, stride: 1.2, strideRun: 2.2, step: null,          stepVol: 0,    stepPitch: 1,    wade: 0.45, leash: 90, mass: 1,   accel: 5 },
+  horse:   { atkDur: 0.9,  impact: 0.66, voice: 'neigh',    voicePitch: 1.0,  group: 0, stride: 1.7, strideRun: 3.3, step: 'hoof',        stepVol: 0.42, stepPitch: 1,    wade: 0.95, leash: 80, mass: 3,   accel: 4.5 },
+  bear:    { atkDur: 0.9,  impact: 0.5,  voice: 'bearRoar', voicePitch: 1.0,  group: 0, stride: 1.5, strideRun: 2.4, step: null,          stepVol: 0,    stepPitch: 1,    wade: 1.0,  leash: 50, mass: 6,   accel: 3.2 },
+  mammoth: { atkDur: 1.1,  impact: 0.6,  voice: 'trumpet',  voicePitch: 0.9,  group: 3, stride: 2.4, strideRun: 3.1, step: 'mammothStep', stepVol: 0.75, stepPitch: 1,    wade: 2.3,  leash: 60, mass: 30,  accel: 1.8 }
+};
+
+// Riding feel: speeds (m/s), linear accel/decel (m/s²), max turn rate (rad/s) + angular acceleration (rad/s²),
+// turn factor at full gallop, speed factor while pivoting hard, stamina drain (gallop) / regen per second,
+// camera shake per footfall (walk → gallop), ability cooldown (s) + stamina cost.
+const CRT_RIDE = {
+  horse:   { walk: 6.2, accel: 11,  decel: 10,  turn: 3.7, angAcc: 17,  gallopTurn: 0.62, pivot: 0.3,  drain: 9,  regen: 17, shake: 0,    shakeRun: 0.02, cd: 0.9, cost: 18 },
+  bear:    { walk: 4.2, accel: 5,   decel: 6.5, turn: 2.3, angAcc: 7,   gallopTurn: 0.8,  pivot: 0.3,  drain: 11, regen: 13, shake: 0.03, shakeRun: 0.07, cd: 8,   cost: 35 },
+  mammoth: { walk: 3.6, accel: 2.1, decel: 2.8, turn: 1.0, angAcc: 1.9, gallopTurn: 0.8,  pivot: 0.45, drain: 13, regen: 15, shake: 0.16, shakeRun: 0.26, cd: 6,   cost: 60 },
+  generic: { walk: 3.5, accel: 6,   decel: 7,   turn: 2.6, angAcc: 9,   gallopTurn: 0.8,  pivot: 0.3,  drain: 10, regen: 12, shake: 0,    shakeRun: 0,    cd: 2,   cost: 15 }
+};
+
+const CRT_NAMES = {
+  deer: ['Eikthyrnir', 'Dain', 'Dvalin', 'Duneyr'],
+  boar: ['Hildisvini', 'Gullinborsti', 'Borki', 'Grimnir', 'Runki', 'Ottar'],
+  wolf: ['Fenrir', 'Geri', 'Freki', 'Sköll', 'Hati', 'Garm', 'Vidar'],
+  horse: ['Sleipnir', 'Gullfaxi', 'Skinfaxi', 'Hrimfaxi', 'Falhofnir', 'Glad', 'Gyllir'],
+  bear: ['Björn', 'Bersi', 'Bjarki', 'Hrammi', 'Bruni', 'Jorek'],
+  mammoth: ['Ymir', 'Brimir', 'Aurgelmir', 'Thrym', 'Bergelmir', 'Hrungnir']
+};
+
+// Scratch objects (never hold on to them across calls).
+const CRT_anim = { speed: 0, running: false, unconscious: false, dead: false, tamed: false };
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Small helpers
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function CRT_sound(name, pos, volume, pitch) {
+  const a = G.audio;
+  if (!a || typeof a.play !== 'function') return;
+  a.play(name, { volume: volume === undefined ? 1 : volume, pitch: pitch === undefined ? 1 : pitch, pos: pos || null });
+}
+
+function CRT_notify(text, kind) {
+  const ui = G.ui;
+  if (ui && typeof ui.notify === 'function') ui.notify(text, kind || 'info');
+}
+
+// Floating combat text above a creature (allocates a fresh vector: the UI may keep the reference while it animates).
+function CRT_float(c, text, color, lift) {
+  const ui = G.ui;
+  if (!ui || typeof ui.floatText !== 'function' || c.pd > 45) return;
+  const h = c.state === 'unconscious' || !c.alive ? c.def.radius * 1.4 : c.def.height * 0.85;
+  ui.floatText(new THREE.Vector3(c.pos.x + (Math.random() - 0.5) * c.def.radius, c.pos.y + h + (lift || 0), c.pos.z + (Math.random() - 0.5) * c.def.radius), text, color);
+}
+
+function CRT_shake(amount) {
+  const p = G.player;
+  if (amount > 0.004 && p && typeof p.shake === 'function') p.shake(amount);
+}
+
+function CRT_beastBonus() {
+  const cr = G.craft;
+  const b = cr && typeof cr.skillBonus === 'function' ? cr.skillBonus('beastmaster') : 1;
+  return b > 0 ? b : 1;
+}
+
+function CRT_num(v, def) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : def; }
+
+// Is the spot (x, z) off-limits for something standing on ground height curY that takes a step of length `run`?
+// Water deeper than `wade` and steep walls block; walking downhill on land never does. An animal that already stands
+// too deep may only move to shallower ground (so it can always walk back out, but never further in — no tolerance
+// here: on a gently shelving seabed every single step is only centimetres deeper than the last one).
+function CRT_blocked(x, z, wade, curY, run) {
+  if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) return true;
+  const w = G.world, h = w.getHeight(x, z);
+  if (!(h === h)) return true;
+  if (h < WATER_LEVEL - wade && h <= curY + 1e-4) return true;
+  if (h - curY > 0.9 * run && h > curY + 0.04 && w.getSlope(x, z) > CRT_MAX_SLOPE) return true;
+  return false;
+}
+
+// "+3 Holz, +2 Stein" builder for aggregated loot notifications.
+function CRT_lootText(text, id, n) { return text + (text ? ', ' : '') + '+' + n + ' ' + itemName(id); }
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Creature
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+class Creature {
+  constructor(species, id = 0, level = 1) {
+    const def = CREATURE_DEFS[species] || CREATURE_DEFS.deer;
+    this.id = id;
+    this.species = def.id;
+    this.def = def;
+    this.model = Models.createCreature(def.id);
+    this.pos = this.model.group.position;
+    this.yaw = 0;
+    this.level = 1;
+    this.xp = 0;                        // companion XP inside the current level
+    this.maxHp = def.hp;
+    this.hp = def.hp;
+    this.maxStamina = def.stamina;
+    this.stamina = def.stamina;
+    this.torpor = 0;
+    this.state = 'idle';                // 'idle'|'wander'|'flee'|'chase'|'attack'|'unconscious'|'follow'|'stay'|'dead'
+    this.tamed = false;
+    this.tameProgress = 0;
+    this.tameEff = 1;                   // taming effectiveness (drops when the sleeping animal is hit)
+    this.name = '';
+    this.mode = 'follow';
+    this.saddled = false;
+    this.rider = false;
+    this.inv = new Inventory(def.id === 'mammoth' ? 24 : 12, this);
+    this.target = null;                 // null | 'player' | Creature
+    this.alive = true;
+    this.abilityCooldown = 0;           // 0 (ready) .. 1 (just used) — for the HUD
+    this.exhausted = false;             // ridden: out of breath, cannot gallop until recovered
+
+    // ── motion ──
+    this.speed = 0;                     // current forward speed (m/s)
+    this.running = false;
+    this.yawVel = 0;
+    this.kx = 0; this.kz = 0;           // knockback velocity
+    this.air = 0; this.airV = 0;        // jump height above ground / vertical speed
+    this.landed = false;
+    this.groundY = 0;
+    this.blocked = false;
+    this.baseYaw = 0; this.avoid = 0; this.avoidSide = Math.random() < 0.5 ? 1 : -1;
+    this.wantMove = false;
+    this.collR = Math.min(def.radius * 0.6, 1.0);                         // against trees / rocks (forests stay passable)
+    this.bldR = def.radius > 1 ? Math.min(def.radius * 0.8, 1.7) : this.collR;  // against structures: big bodies do not sink into walls
+    this.stepAcc = 0;
+    this.pd = 0;                        // distance to the player (refreshed every frame)
+
+    // ── AI ──
+    this.sub = '';                      // sub-state: ''|'howl'|'warn'|'windup'|'charge'|'recover'|'forage'|'munch'
+    this.subT = 0;
+    this.stateT = rand(0.5, 5);
+    this.thinkT = Math.random() * 0.3;
+    this.lodAcc = Math.random() * 0.2;
+    this.pack = null;
+    this.ox = 0; this.oz = 0;           // own offset from the pack's home
+    this.tx = 0; this.tz = 0;           // wander target
+    this.fx = 0; this.fz = 0;           // what it flees from
+    this.ax = 0; this.az = 0;           // anchor for 'stay'
+    this.gait = 0.75;
+    this.attackCd = rand(0, 1);
+    this.windup = 0; this.hitDone = true;
+    this.chaseT = 0; this.calmT = 0; this.combatT = 0; this.staminaDelay = 0;
+    this.chargeCd = 0; this.cyaw = 0;
+    this.warnCd = 0; this.warnTarget = null; this.irrit = 0; this.warned = false;
+    this.flank = 0; this.circleDir = Math.random() < 0.5 ? 1 : -1;
+    this.voiceCd = rand(0, 4);
+    this.stuckT = 0; this.stunT = 0;
+    this.torporHitT = 99;               // seconds since the player last drugged it (companions hold back meanwhile)
+    this.sightBlk = false; this.sightT = 0;   // a structure stands between it and its target / for how long already
+    this.hasGap = false; this.gapX = 0; this.gapZ = 0;   // … but from this spot it would see the target (way round / open door)
+    this.lx = 0; this.lz = 0; this.pressT = 0; this.pressN = 0;   // … and it is pushing against it (position at the last think)
+    this.shy = false;                   // wolf: the target stands in firelight → keep the distance
+    this.holdBack = false;              // wolf: two pack mates are already at the prey's throat → wait for an opening
+    this.lost = null; this.lostT = 0;   // companion: a target it could not get at (ignored for a while)
+    this.eatT = 3.5; this.narcoT = 0;
+    this.healT = 4; this.forageT = rand(3, 8); this.forage = null;
+    this.slot = 0; this.moving = false;
+    this.abilityCd = 0; this.abilityMax = 1; this.stompT = 0; this.tiredMsgT = 0;
+    this.deadT = 0;
+    this.bar = null; this.barH = def.height + 0.4;
+    this._driven = false;
+
+    this.setLevel(level, true);
+  }
+
+  // ── stats ──────────────────────────────────────────────────────────────────────────────────
+  setLevel(level, fill = false) {
+    const L = clamp(Math.floor(CRT_num(level, 1)), 1, CRT_MAX_LEVEL), def = this.def;
+    const oldMax = this.maxHp;
+    this.level = L;
+    this.maxHp = Math.round(def.hp * (1 + 0.06 * (L - 1)));
+    this.maxStamina = Math.round(def.stamina * (1 + 0.03 * (L - 1)));
+    if (fill) { this.hp = this.maxHp; this.stamina = this.maxStamina; }
+    else {
+      if (this.maxHp > oldMax && this.alive) this.hp += this.maxHp - oldMax;
+      if (this.hp > this.maxHp) this.hp = this.maxHp;
+      if (this.stamina > this.maxStamina) this.stamina = this.maxStamina;
+    }
+  }
+
+  xpToNext() { return 50 + 45 * this.level; }
+
+  displayName() { return this.tamed && this.name ? this.name : this.def.name; }
+
+  // def.dmg scaled by level; tamed creatures additionally by the player's beastmaster skill.
+  dmgValue() {
+    const v = this.def.dmg * (1 + 0.05 * (this.level - 1));
+    return this.tamed ? v * CRT_beastBonus() : v;
+  }
+
+  acceptsFood(itemId) {
+    const t = TAME_FOOD[this.def.diet];
+    return !!(t && t[itemId] > 0);
+  }
+
+  // Slot index of the most valuable accepted food in the inventory (-1 if none).
+  bestFoodSlot() {
+    const t = TAME_FOOD[this.def.diet], slots = this.inv.slots;
+    if (!t) return -1;
+    let best = -1, bv = 0;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (s && t[s.id] > bv) { bv = t[s.id]; best = i; }
+    }
+    return best;
+  }
+
+  getSeatPosition(target) {
+    const t = target || new THREE.Vector3();
+    this.model.group.rotation.y = this.yaw;
+    return this.model.seat.getWorldPosition(t);
+  }
+
+  conscious() { return this.alive && this.state !== 'unconscious'; }
+
+  // ── steering primitives ────────────────────────────────────────────────────────────────────
+  _turnToward(yaw, rate, dt) {
+    const d = angleDiff(this.yaw, yaw), m = rate * dt;
+    this.yaw += d > m ? m : (d < -m ? -m : d);
+    if (this.yaw > 50 || this.yaw < -50) this.yaw = angleDiff(0, this.yaw);
+    return d;
+  }
+
+  // Turns on the spot towards a direction; returns the remaining signed angle.
+  _face(dx, dz, dt, mul = 1) {
+    if (dx === 0 && dz === 0) return 0;
+    return this._turnToward(Math.atan2(dx, dz), this.def.turnSpeed * mul, dt);
+  }
+
+  // Finds a walkable heading near baseYaw; returns the yaw offset to apply (0 = straight ahead is fine).
+  _probe(baseYaw, wade) {
+    const p = this.pos, L = this.def.radius + 1.6 + this.speed * 0.4, gy = this.groundY, side = this.avoidSide;
+    for (let i = 0; i < CRT_AVOID.length; i++) {
+      const off = CRT_AVOID[i];
+      let a = baseYaw + off * side;
+      if (!CRT_blocked(p.x + Math.sin(a) * L, p.z + Math.cos(a) * L, wade, gy, L)) return off * side;
+      if (off > 0) {
+        a = baseYaw - off * side;
+        if (!CRT_blocked(p.x + Math.sin(a) * L, p.z + Math.cos(a) * L, wade, gy, L)) { this.avoidSide = -side; return -off * side; }
+      }
+    }
+    return Math.PI;
+  }
+
+  // AI locomotion: turn towards a world direction (plus the current avoidance offset) and approach the wanted speed.
+  _go(dt, dirX, dirZ, want, full, wade) {
+    const def = this.def;
+    let diff = 0;
+    if (want > 0.01 && (dirX !== 0 || dirZ !== 0)) {
+      this.baseYaw = Math.atan2(dirX, dirZ);
+      this.wantMove = true;
+      diff = this._turnToward(this.baseYaw + this.avoid, def.turnSpeed, dt);
+    } else {
+      want = 0;
+      this.wantMove = false;
+    }
+    const ad = diff < 0 ? -diff : diff;
+    const align = ad > 1.7 ? 0.12 : (ad > 0.5 ? 1 - (ad - 0.5) * 0.7 : 1);
+    const target = want * align;
+    this.speed = damp(this.speed, target, target > this.speed ? CRT_AI[this.species].accel : 7, dt);
+    if (target === 0 && this.speed < 0.03) this.speed = 0;
+    this.running = this.speed > def.walkSpeed * 1.35;
+    this._advance(dt, wade, full);
+  }
+
+  // Integrates position (forward speed + knockback), blocks at deep water / cliffs, collides, follows the ground.
+  _advance(dt, wade, full) {
+    const p = this.pos, w = G.world;
+    let vx = this.kx, vz = this.kz;
+    if (this.speed !== 0) { vx += Math.sin(this.yaw) * this.speed; vz += Math.cos(this.yaw) * this.speed; }
+    this.blocked = false;
+    if (vx !== 0 || vz !== 0) {
+      const sx = vx * dt, sz = vz * dt, run = Math.sqrt(sx * sx + sz * sz);
+      if (run > 1e-6) {
+        let nx = p.x + sx, nz = p.z + sz;
+        const gy = this.groundY;
+        if (CRT_blocked(nx, nz, wade, gy, run)) {
+          this.blocked = true;
+          if (!CRT_blocked(nx, p.z, wade, gy, run)) nz = p.z;
+          else if (!CRT_blocked(p.x, nz, wade, gy, run)) nx = p.x;
+          else { nx = p.x; nz = p.z; }
+          this.speed *= Math.max(0, 1 - 6 * dt);
+          this.kx = 0; this.kz = 0;
+        }
+        const slice = this.collR * 0.6;
+        if (full && run > slice) {
+          // A gallop / charge covers more than a wall's thickness per frame at low frame rates: go in slices and
+          // collide after each one, so nothing is skipped (the last slice is resolved by the collide below).
+          const n = Math.ceil(run / slice), ix = (nx - p.x) / n, iz = (nz - p.z) / n, b = G.building;
+          for (let i = 1; i < n; i++) {
+            p.x += ix; p.z += iz;
+            w.collide(p, this.collR);
+            if (b && typeof b.collide === 'function') b.collide(p, this.bldR);
+          }
+          nx = p.x + ix; nz = p.z + iz;
+        }
+        p.x = nx; p.z = nz;
+      }
+      if (this.kx !== 0 || this.kz !== 0) {
+        const k = Math.exp(-5 * dt);
+        this.kx *= k; this.kz *= k;
+        if (this.kx * this.kx + this.kz * this.kz < 0.01) { this.kx = 0; this.kz = 0; }
+      }
+    }
+    if (full) {
+      w.collide(p, this.collR);
+      const b = G.building;
+      if (b && typeof b.collide === 'function') b.collide(p, this.bldR);
+    }
+    let h = w.getHeight(p.x, p.z);
+    // decks count as ground for every animal (wild and sleeping ones included: no wolf wading through the planks)
+    const bl = G.building;
+    if (bl && typeof bl.getFloorHeight === 'function') { const f = bl.getFloorHeight(p.x, p.z, p.y); if (f > h) h = f; }
+    if (!(h === h)) h = this.groundY;
+    this.groundY = h;
+    if (this.air > 0 || this.airV > 0) {
+      this.airV -= 24 * dt;
+      this.air += this.airV * dt;
+      if (this.air <= 0) { this.air = 0; this.airV = 0; this.landed = true; }
+      p.y = h + this.air;
+    } else {
+      const dy = h - p.y;
+      p.y = dy > 3 || dy < -3 ? h : damp(p.y, h, 18, dt);
+    }
+    this.model.group.rotation.y = this.yaw;
+  }
+
+  // ── riding ─────────────────────────────────────────────────────────────────────────────────
+  // Ridden: move in world direction (dirX, dirZ) (length 0..1) with species-specific speed / turn inertia;
+  // sprint = gallop (costs stamina). Deep water and cliffs stop the mount; shallow fords are fine.
+  drive(dt, dirX, dirZ, sprint) {
+    if (!(dt > 0) || !this.alive || this.state === 'unconscious') return;
+    this._driven = true;
+    const def = this.def, R = CRT_RIDE[this.species] || CRT_RIDE.generic, A = CRT_AI[this.species];
+    dirX = CRT_num(dirX, 0); dirZ = CRT_num(dirZ, 0);
+    let len = Math.sqrt(dirX * dirX + dirZ * dirZ);
+    if (len > 1) { dirX /= len; dirZ /= len; len = 1; }
+    const airborne = this.air > 0;
+    const moving = len > 0.05 && this.stompT <= 0;
+
+    if (this.exhausted && this.stamina > this.maxStamina * 0.25) this.exhausted = false;
+    const gallop = moving && !!sprint && !this.exhausted && this.stamina > 0;
+
+    // turning with angular inertia (bang-bang with braking → no overshoot)
+    let diff = 0, rate = 0;
+    if (moving) {
+      diff = angleDiff(this.yaw, Math.atan2(dirX, dirZ));
+      const ad = diff < 0 ? -diff : diff;
+      const speedK = this.speed > R.walk ? lerp(1, R.gallopTurn, clamp((this.speed - R.walk) / Math.max(0.1, def.runSpeed - R.walk), 0, 1)) : 1;
+      const maxRate = R.turn * speedK * (airborne ? 0.35 : 1);
+      rate = Math.min(maxRate, Math.sqrt(2 * R.angAcc * ad)) * (diff < 0 ? -1 : 1);
+    }
+    const dv = rate - this.yawVel, av = R.angAcc * (moving ? 1 : 1.6) * dt;
+    this.yawVel += dv > av ? av : (dv < -av ? -av : dv);
+    let dyaw = this.yawVel * dt;
+    if (moving && diff !== 0 && dyaw / diff > 1) { dyaw = diff; this.yawVel = 0; }
+    this.yaw += dyaw;
+    if (this.yaw > 50 || this.yaw < -50) this.yaw = angleDiff(0, this.yaw);
+
+    // speed with linear inertia
+    if (!airborne) {
+      const ad = diff < 0 ? -diff : diff;
+      const align = moving ? clamp(1.3 - ad / 1.3, R.pivot, 1) : 0;
+      let top = gallop ? def.runSpeed : R.walk;
+      if (def.carry > 0 && this.inv.weight() > def.carry) top *= 0.55;       // overloaded pack animal
+      if (this.groundY < WATER_LEVEL - 0.35) top *= 0.6;                     // wading
+      const target = top * len * align;
+      if (target > this.speed) this.speed = Math.min(target, this.speed + R.accel * dt);
+      else this.speed = Math.max(target, this.speed - R.decel * (moving ? 1 : 1.25) * dt);
+    }
+    if (gallop && this.speed > R.walk * 1.05) {
+      this.stamina -= R.drain / CRT_beastBonus() * dt;         // Bestienmeister: mounts last longer at the gallop
+      this.staminaDelay = 1.2;
+      if (this.stamina <= 0) { this.stamina = 0; this.exhausted = true; }
+    }
+    this.running = this.speed > R.walk * 1.12;
+    this.wantMove = moving;
+    this.avoid = 0;
+    const p = this.pos, x0 = p.x, z0 = p.z;
+    this._advance(dt, A.wade, true);
+    if (this.blocked) {
+      // Deep water / a cliff ahead: sliding along the edge keeps a slow walk, a dead stop is a dead stop
+      // (no treading on the spot, no creeping further in).
+      const mx = p.x - x0, mz = p.z - z0;
+      if (mx * mx + mz * mz > 0.09 * dt * dt) { if (this.speed > 1.2) this.speed = Math.max(1.2, this.speed - R.decel * 3 * dt); }
+      else this.speed = Math.max(0, this.speed - R.decel * 4 * dt);
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Overhead bar set: one pooled billboard sprite with its own small canvas (name tag, hp, torpor, taming).
+// Redrawn only when a displayed value changes.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+class CRT_Bar {
+  constructor() {
+    const cv = document.createElement('canvas');
+    cv.width = 256; cv.height = 128;
+    this.canvas = cv;
+    this.ctx = cv.getContext('2d');
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    this.tex = tex;
+    this.mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false, toneMapped: false });
+    this.sprite = new THREE.Sprite(this.mat);
+    this.sprite.center.set(0.5, 0);
+    this.sprite.visible = false;
+    this.sprite.renderOrder = 30;
+    this.owner = null;
+    this.base = 1; this.k = 0;
+    this.hp = -1; this.tor = -1; this.tame = -1; this.lv = -1; this.nm = null; this.tm = false; this.md = '';
+  }
+
+  attach(c) {
+    this.owner = c;
+    c.bar = this;
+    this.hp = -1;                       // force a redraw
+    this.base = clamp(0.72 + c.def.height * 0.26, 0.95, 1.95) * 1.75;
+    this.k = 0;                         // distance factor, applied by the system every frame
+    this.sprite.scale.set(this.base, this.base * 0.5, 1);
+    this.sprite.visible = true;
+  }
+
+  detach() {
+    if (this.owner) this.owner.bar = null;
+    this.owner = null;
+    this.sprite.visible = false;
+  }
+
+  refresh() {
+    const c = this.owner;
+    const hp = Math.ceil(clamp(c.hp / c.maxHp, 0, 1) * 100);
+    const tor = c.tamed ? 0 : Math.ceil(clamp(c.torpor / c.def.torporMax, 0, 1) * 100);
+    const tame = !c.tamed && c.state === 'unconscious' ? 1 + Math.floor(clamp(c.tameProgress, 0, 1) * 100) : 0;
+    const nm = c.tamed ? c.name : c.def.name;
+    if (hp === this.hp && tor === this.tor && tame === this.tame && c.level === this.lv && nm === this.nm && c.tamed === this.tm && c.mode === this.md) return;
+    this.hp = hp; this.tor = tor; this.tame = tame; this.lv = c.level; this.nm = nm; this.tm = c.tamed; this.md = c.mode;
+    this._draw(c, hp / 100, tor / 100, tame > 0 ? (tame - 1) / 100 : -1);
+  }
+
+  _rr(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.arcTo(x + w, y, x + w, y + r, r);
+    g.lineTo(x + w, y + h - r); g.arcTo(x + w, y + h, x + w - r, y + h, r);
+    g.lineTo(x + r, y + h); g.arcTo(x, y + h, x, y + h - r, r);
+    g.lineTo(x, y + r); g.arcTo(x, y, x + r, y, r);
+    g.closePath();
+  }
+
+  _gauge(g, x, y, w, h, frac, c0, c1, rim) {
+    this._rr(g, x, y, w, h, h * 0.45);
+    g.fillStyle = 'rgba(12,9,7,0.86)';
+    g.fill();
+    g.lineWidth = 1.6;
+    g.strokeStyle = rim;
+    g.stroke();
+    const fw = (w - 4) * clamp(frac, 0, 1);
+    if (fw > 0.5) {
+      const grad = g.createLinearGradient(0, y + 2, 0, y + h - 2);
+      grad.addColorStop(0, c0); grad.addColorStop(1, c1);
+      g.fillStyle = grad;
+      this._rr(g, x + 2, y + 2, Math.max(fw, h - 4), h - 4, (h - 4) * 0.45);
+      g.fill();
+      g.fillStyle = 'rgba(255,255,255,0.22)';
+      g.fillRect(x + 4, y + 3, Math.max(0, fw - 5), 1.5);
+    }
+  }
+
+  _draw(c, hp, tor, tame) {
+    const g = this.ctx, W = 256, H = 128;
+    g.clearRect(0, 0, W, H);
+    const x0 = 36, bw = 184;
+    let y = H - 6;
+    y -= 16;
+    this._gauge(g, x0, y, bw, 16, hp, c.tamed ? '#e0564a' : '#d2473a', '#7a1b16', c.tamed ? 'rgba(232,196,118,0.9)' : 'rgba(190,170,140,0.6)');
+    if (tor > 0) { y -= 14; this._gauge(g, x0 + 12, y, bw - 24, 11, tor, '#bd84ee', '#5c2c8e', 'rgba(170,140,200,0.6)'); }
+    if (tame >= 0) { y -= 14; this._gauge(g, x0 + 12, y, bw - 24, 11, tame, '#f6d273', '#a9741c', 'rgba(232,196,118,0.85)'); }
+    // name tag
+    const text = (c.tamed ? c.name : c.def.name) + ' · St. ' + c.level;
+    let size = 25;
+    g.font = 'bold ' + size + 'px Georgia, "Times New Roman", serif';
+    const dot = c.tamed ? 16 : 0;
+    const tw = g.measureText(text).width;
+    if (tw > 240 - dot) { size = Math.max(13, Math.floor(size * (240 - dot) / tw)); g.font = 'bold ' + size + 'px Georgia, "Times New Roman", serif'; }
+    const w2 = g.measureText(text).width;
+    const tx = W / 2 + dot / 2, ty = y - 9;
+    g.textAlign = 'center';
+    g.textBaseline = 'alphabetic';
+    g.lineJoin = 'round';
+    g.lineWidth = 5;
+    g.strokeStyle = 'rgba(8,6,4,0.92)';
+    g.strokeText(text, tx, ty);
+    g.fillStyle = c.tamed ? '#f6dfa4' : '#ece5d6';
+    g.fillText(text, tx, ty);
+    if (c.tamed) {                       // mode gem: green = follow, blue = stay, red = aggressive
+      const dx = tx - w2 / 2 - 11, dy = ty - size * 0.33;
+      g.beginPath();
+      g.moveTo(dx, dy - 7); g.lineTo(dx + 6, dy); g.lineTo(dx, dy + 7); g.lineTo(dx - 6, dy);
+      g.closePath();
+      g.fillStyle = CRT_MODE_COLOR[c.mode] || '#ffffff';
+      g.fill();
+      g.lineWidth = 2;
+      g.strokeStyle = 'rgba(8,6,4,0.92)';
+      g.stroke();
+    }
+    this.tex.needsUpdate = true;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// MountAndTamingSystem
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+class MountAndTamingSystem {
+  constructor() {
+    this.list = [];                     // all creatures (wild + tamed), incl. fresh corpses
+    this.mounted = null;                // the creature the player currently rides
+    this.group = null;
+    this._ready = false;
+    this._tamed = [];
+    this._packs = [];
+    this._near = [];
+    this._nextId = 1;
+    this._bars = [];
+    this._barT = 0;
+    this._slowT = 0;
+    this._respawnT = {};
+    this._voiceT = 6;
+    this._mounting = false;
+    this._px = 0; this._py = 0; this._pz = 0; this._pYaw = 0;
+    this._pOk = false; this._pBoat = false; this._pRad = CRT_PLAYER_R; this._pMount = null;
+    this._pTarget = null; this._pTargetT = 0;       // what the player hit last (companions assist)
+    this._pLit = false;                             // the player stands in firelight / carries a burning torch
+    this._fireHintT = 0;
+    this._huntT = 0;                                // night: seconds until the nearest wolf pack comes looking
+    this._clock = 0;                                // running game time (s)
+    this._gapDir = new Float32Array(128); this._gapN = 0; this._gapFor = null; this._gapAt = -1;
+    this._gapX = 0; this._gapY = 0; this._gapZ = 0;
+    this._thrX = 0; this._thrZ = 0;
+    this._dmgOpts = { torpor: 0, source: null, knockback: 0, dirX: 0, dirZ: 0, float: true };
+    this._nodeBuf = [];
+    this._dropBuf = [];
+    this._inter = { dist: 0, label: '', action: null, creature: null };
+    this._interC = null;
+    this._actMenu = () => { const c = this._interC; if (c && c.alive && G.ui && typeof G.ui.openTameMenu === 'function') G.ui.openTameMenu(c); };
+    this._actMount = () => {
+      const c = this._interC;
+      if (!c || !c.alive) return;
+      // Shift+E = menu, but Shift is also the sprint key: running up to the mount and pressing E must mount.
+      // So the menu variant only counts while standing (no movement key held, hardly any speed left).
+      const inp = G.input, P = G.player;
+      const shift = !!inp && (inp.down('ShiftLeft') || inp.down('ShiftRight'));
+      const still = !!inp && !inp.down('KeyW') && !inp.down('KeyA') && !inp.down('KeyS') && !inp.down('KeyD') && !(P && P.speed > 1.2);
+      if (shift && still) this._actMenu();
+      else this.mount(c);
+    };
+    this._onPlayerDied = () => {
+      if (this.mounted) this.dismount();
+      for (let i = 0; i < this.list.length; i++) {
+        const c = this.list[i];
+        if (c.target === 'player') { c.target = null; if (c.alive && c.state !== 'unconscious') this._dropTarget(c); c.calmT = 12; }
+      }
+      for (let i = 0; i < this._packs.length; i++) if (this._packs[i].target === 'player') this._packs[i].target = null;
+      this._endStalk();                               // the night hunt is over for now: no pack waits at the respawn point
+      this._huntT = rand(70, 100);
+    };
+    // effects
+    this._ring = null; this._ringMat = null; this._ringT = 0; this._ringDur = 1; this._ringR = 1;
+    this._puffs = []; this._puffMat = null; this._puffNext = 0;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // setup
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  init() {
+    if (this._ready) return;
+    this.group = new THREE.Group();
+    this.group.name = 'creatures';
+    G.scene.add(this.group);
+    for (let i = 0; i < CRT_BAR_POOL; i++) {
+      const b = new CRT_Bar();
+      this._bars.push(b);
+      this.group.add(b.sprite);
+    }
+    this._buildFx();
+    this._ready = true;
+    for (const id in CREATURE_DEFS) this._respawnT[id] = rand(40, 80);
+    this._cachePlayer();
+    this._populate();
+    G.events.on('playerDied', this._onPlayerDied);
+  }
+
+  _buildFx() {
+    const ringGeo = new THREE.RingGeometry(0.8, 1, 44, 1);
+    ringGeo.rotateX(-Math.PI / 2);
+    this._ringMat = new THREE.MeshBasicMaterial({ color: 0xd2c4a4, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
+    this._ring = new THREE.Mesh(ringGeo, this._ringMat);
+    this._ring.visible = false;
+    this._ring.renderOrder = 6;
+    this.group.add(this._ring);
+    const puffGeo = new THREE.IcosahedronGeometry(0.5, 1);
+    puffGeo.scale(1, 0.72, 1);
+    this._puffMat = new THREE.MeshLambertMaterial({ color: 0x9d917c, transparent: true, opacity: 0.42, depthWrite: false });
+    for (let i = 0; i < 30; i++) {
+      const m = new THREE.Mesh(puffGeo, this._puffMat);
+      m.visible = false;
+      m.renderOrder = 5;
+      this.group.add(m);
+      this._puffs.push({ mesh: m, vx: 0, vy: 0, vz: 0, t: 0, dur: 1, size: 1, on: false });
+    }
+  }
+
+  // Dust burst: `count` puffs flying outward from a circle of radius r.
+  _burst(x, y, z, r, count, power, size) {
+    const P = this._puffs;
+    for (let i = 0; i < count; i++) {
+      const p = P[this._puffNext];
+      this._puffNext = (this._puffNext + 1) % P.length;
+      const a = (i / count) * Math.PI * 2 + Math.random() * 0.6, rr = r * (0.5 + Math.random() * 0.5);
+      p.mesh.position.set(x + Math.cos(a) * rr, y + 0.2, z + Math.sin(a) * rr);
+      p.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      p.vx = Math.cos(a) * power * (0.6 + Math.random() * 0.6);
+      p.vz = Math.sin(a) * power * (0.6 + Math.random() * 0.6);
+      p.vy = power * (0.25 + Math.random() * 0.35);
+      p.t = 0; p.dur = 0.8 + Math.random() * 0.7; p.size = size * (0.7 + Math.random() * 0.7);
+      p.on = true;
+      p.mesh.scale.setScalar(0.01);
+      p.mesh.visible = true;
+    }
+  }
+
+  _shock(x, y, z, r, dur) {
+    this._ring.position.set(x, y + 0.18, z);
+    this._ringT = dur; this._ringDur = dur; this._ringR = r;
+    this._ring.scale.setScalar(0.5);
+    this._ring.visible = true;
+  }
+
+  _updateFx(dt) {
+    if (this._ringT > 0) {
+      this._ringT -= dt;
+      const u = 1 - Math.max(0, this._ringT) / this._ringDur, e = 1 - (1 - u) * (1 - u);
+      this._ring.scale.setScalar(0.5 + e * this._ringR);
+      this._ringMat.opacity = 0.55 * (1 - u);
+      if (this._ringT <= 0) this._ring.visible = false;
+    }
+    const P = this._puffs;
+    for (let i = 0; i < P.length; i++) {
+      const p = P[i];
+      if (!p.on) continue;
+      p.t += dt;
+      const u = p.t / p.dur;
+      if (u >= 1) { p.on = false; p.mesh.visible = false; continue; }
+      const m = p.mesh, k = Math.exp(-2.4 * dt);
+      p.vx *= k; p.vz *= k; p.vy = p.vy * k + 0.25 * dt;
+      m.position.x += p.vx * dt; m.position.y += p.vy * dt; m.position.z += p.vz * dt;
+      m.rotation.y += dt * 0.8;
+      const s = p.size * (u < 0.25 ? u / 0.25 : 1 + (u - 0.25) * 0.5) * (u > 0.6 ? 1 - (u - 0.6) / 0.4 : 1);
+      m.scale.setScalar(Math.max(0.01, s));
+    }
+  }
+
+  // ── population ─────────────────────────────────────────────────────────────────────────────
+  _groupSize(def) { return Math.max(1, CRT_AI[def.id].group || def.packSize || 1); }
+
+  _newPack(species, x, z) {
+    const pack = { species, members: [], hx: x, hz: z, target: null, driftT: rand(40, 110), hungerT: rand(40, 120), howlCd: 0,
+      stalk: false, sx: x, sz: z, told: false, biteAt: 0 };          // night hunt: on the player's trail / own ground to return to
+    this._packs.push(pack);
+    return pack;
+  }
+
+  _populate() {
+    for (const id in CREATURE_DEFS) {
+      const def = CREATURE_DEFS[id];
+      let left = def.count | 0, guard = 0;
+      const gs = this._groupSize(def);
+      while (left > 0 && guard++ < 60) {
+        const pt = this._findSpawnPoint(def, false);
+        if (!pt) continue;
+        const n = Math.min(left, gs);
+        this._spawnGroup(id, pt.x, pt.z, n);
+        left -= n;
+      }
+    }
+  }
+
+  // A land point in the species' biomes. hidden = far away from the player (respawn out of sight).
+  _findSpawnPoint(def, hidden) {
+    const w = G.world, sp = w.spawnPoint;
+    const safe = def.temperament === 'aggressive' ? 85 : 28;
+    let fallback = null;
+    for (let t = 0; t < 14; t++) {
+      const p = w.randomPointInBiome(def.biomes);
+      if (!p) continue;
+      if (hidden) {
+        const dx = p.x - this._px, dz = p.z - this._pz;
+        if (dx * dx + dz * dz < 125 * 125) continue;
+      }
+      if (sp) {
+        const dx = p.x - sp.x, dz = p.z - sp.z;
+        if (dx * dx + dz * dz < safe * safe) continue;
+      }
+      if (!hidden && G.player) {                           // (re)population after a load: not on top of the player
+        const dx = p.x - this._px, dz = p.z - this._pz;
+        if (dx * dx + dz * dz < safe * safe * 0.6) continue;
+      }
+      fallback = p;
+      let crowded = false;
+      for (let i = 0; i < this._packs.length && !crowded; i++) {
+        const k = this._packs[i];
+        if (k.species !== def.id) continue;
+        const dx = p.x - k.hx, dz = p.z - k.hz;
+        if (dx * dx + dz * dz < 40 * 40) crowded = true;
+      }
+      if (!crowded) return p;
+    }
+    return fallback;
+  }
+
+  _spawnGroup(species, x, z, n) {
+    const def = CREATURE_DEFS[species], pack = this._newPack(species, x, z), w = G.world;
+    for (let i = 0; i < n; i++) {
+      let sx = x, sz = z;
+      if (i > 0) {
+        for (let t = 0; t < 6; t++) {
+          const a = Math.random() * Math.PI * 2, r = def.radius * 2 + 2 + Math.random() * 5;
+          const cx = x + Math.cos(a) * r, cz = z + Math.sin(a) * r;
+          if (!w.isWater(cx, cz) && def.biomes.indexOf(w.getBiome(cx, cz)) >= 0) { sx = cx; sz = cz; break; }
+        }
+      }
+      this.spawn(species, sx, sz, { pack });
+    }
+    return pack;
+  }
+
+  // Creates a creature at (x, z). opts: { level, yaw, pack, tamed, name, mode, saddled, id, hp }.
+  spawn(species, x, z, opts = {}) {
+    const def = CREATURE_DEFS[species];
+    if (!def) { console.warn('[Creatures] unknown species "' + species + '"'); return null; }
+    if (!this._ready) { console.warn('[Creatures] spawn() before init()'); return null; }
+    const o = opts || CRT_NOOPTS;
+    let id = CRT_num(o.id, 0);
+    if (!(id > 0)) id = this._nextId;
+    if (id >= this._nextId) this._nextId = id + 1;
+    const level = o.level > 0 ? o.level : 1 + Math.floor(Math.pow(Math.random(), 1.8) * 8);
+    const c = new Creature(species, id, level);
+    x = clamp(CRT_num(x, 0), -CRT_BOUND, CRT_BOUND);
+    z = clamp(CRT_num(z, 0), -CRT_BOUND, CRT_BOUND);
+    const h = CRT_num(G.world.getHeight(x, z), 0);
+    c.pos.set(x, h, z);
+    c.groundY = h;
+    c.yaw = CRT_num(o.yaw, Math.random() * Math.PI * 2);
+    c.model.group.rotation.y = c.yaw;
+    c.ax = x; c.az = z;
+    if (o.tamed) {
+      c.tamed = true;
+      c.tameProgress = 1;
+      c.name = this._cleanName(o.name) || this._pickName(c);
+      c.mode = CRT_MODES.indexOf(o.mode) >= 0 ? o.mode : 'follow';
+      c.state = c.mode === 'stay' ? 'stay' : 'follow';
+      c.saddled = !!o.saddled && !!def.saddle;
+      if (c.saddled) c.model.setSaddle(true);
+      this._tamed.push(c);
+      this._reslot();
+    } else {
+      const pack = o.pack || this._newPack(species, x, z);
+      c.pack = pack;
+      c.flank = (pack.members.length % 2 ? 1 : -1) * Math.ceil(pack.members.length / 2) * 0.9;
+      pack.members.push(c);
+      c.ox = x - pack.hx; c.oz = z - pack.hz;
+      c.state = 'idle';
+    }
+    if (o.hp > 0) c.hp = Math.min(c.maxHp, o.hp);
+    const dx = x - this._px, dz = z - this._pz;
+    c.pd = Math.sqrt(dx * dx + dz * dz);
+    c.model.group.visible = c.pd < CRT_HIDE;
+    c.model.update(0.016, this._animState(c));
+    this.group.add(c.model.group);
+    this.list.push(c);
+    if (o.tamed) G.events.emit('creaturesChanged');
+    return c;
+  }
+
+  _pickName(c) {
+    const names = CRT_NAMES[c.species] || CRT_NAMES.deer;
+    for (let t = 0; t < names.length; t++) {
+      const n = names[(t + c.id) % names.length];
+      let used = false;
+      for (let i = 0; i < this._tamed.length && !used; i++) if (this._tamed[i] !== c && this._tamed[i].name === n) used = true;
+      if (!used) return n;
+    }
+    return names[c.id % names.length] + ' ' + (this._tamed.length + 1);
+  }
+
+  _cleanName(name) {
+    if (typeof name !== 'string') return '';
+    return name.replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 22);
+  }
+
+  _reslot() { for (let i = 0; i < this._tamed.length; i++) this._tamed[i].slot = i; }
+
+  _animState(c) {
+    const a = CRT_anim;
+    a.speed = c.speed; a.running = c.running; a.unconscious = c.state === 'unconscious'; a.dead = !c.alive; a.tamed = c.tamed;
+    return a;
+  }
+
+  _removeAt(i) {
+    const c = this.list[i];
+    this.list.splice(i, 1);
+    if (c.bar) c.bar.detach();
+    this.group.remove(c.model.group);       // geometries / materials are shared by all models → nothing to dispose
+    c.inv.owner = null;
+    c.target = null; c.pack = null; c.forage = null; c.lost = null;
+  }
+
+  _leavePack(c) {
+    const pack = c.pack;
+    if (!pack) return;
+    const i = pack.members.indexOf(c);
+    if (i >= 0) pack.members.splice(i, 1);
+    c.pack = null;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // frame update
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _cachePlayer() {
+    const P = G.player;
+    if (P && P.pos) {
+      this._px = CRT_num(P.pos.x, this._px); this._py = CRT_num(P.pos.y, this._py); this._pz = CRT_num(P.pos.z, this._pz);
+      this._pYaw = CRT_num(P.yaw, 0);
+      this._pOk = !!G.state.started && !P.dead;
+      this._pBoat = !!P.boat;
+      const m = P.mount || null;
+      this._pMount = m;
+      this._pRad = m && m.def ? m.def.radius : CRT_PLAYER_R;
+      // keep rider flags in sync even if somebody called player.setMount() directly
+      if (m !== this.mounted) {
+        if (this.mounted) { this.mounted.rider = false; this._afterDismount(this.mounted); }
+        this.mounted = m && m instanceof Creature ? m : null;
+        if (this.mounted) { this.mounted.rider = true; this.mounted.target = null; this.mounted.sub = ''; this.mounted.forage = null; }
+        G.events.emit('mountChanged', this.mounted);
+      }
+    } else {
+      const cam = G.camera;
+      if (cam) { this._px = cam.position.x; this._py = cam.position.y; this._pz = cam.position.z; }
+      this._pOk = false; this._pBoat = false; this._pMount = null; this._pRad = CRT_PLAYER_R;
+    }
+  }
+
+  update(dt) {
+    if (!this._ready || !(dt > 0)) return;
+    this._cachePlayer();
+    if (G.input.gameplay() && G.input.pressed('KeyF')) this.cycleMode();
+    if (this._pTargetT > 0) { this._pTargetT -= dt; if (this._pTargetT <= 0) this._pTarget = null; }
+    this._clock += dt;
+    if (this._fireHintT > 0) this._fireHintT -= dt;
+    const P = G.player, bld = G.building, torch = P ? P.torchLight : null;
+    this._pLit = this._pOk && ((!!torch && torch.intensity > 0) || (!!bld && typeof bld.isWarmAt === 'function' && bld.isWarmAt(P.pos)));
+
+    const list = this.list, near = this._near, px = this._px, pz = this._pz;
+    near.length = 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const c = list[i];
+      const dx = c.pos.x - px, dz = c.pos.z - pz, d2 = dx * dx + dz * dz;
+      c.pd = Math.sqrt(d2);
+      const g = c.model.group, vis = d2 < CRT_HIDE * CRT_HIDE;
+      if (g.visible !== vis) g.visible = vis;
+      let step = dt, full = true;
+      if (d2 > CRT_NEAR * CRT_NEAR && !c.rider) {
+        c.lodAcc += dt;
+        if (c.lodAcc < 0.2) continue;
+        step = c.lodAcc > 0.3 ? 0.3 : c.lodAcc;
+        c.lodAcc = 0;
+        full = false;
+      } else near.push(c);
+      if (this._updateCreature(c, step, full)) this._removeAt(i);
+    }
+    this._separate(dt);
+    this._updateBars(dt);
+    this._updateFx(dt);
+    this._slowT -= dt;
+    if (this._slowT <= 0) { this._slowT = 1; this._slowTick(); }
+    this._voiceT -= dt;
+    if (this._voiceT <= 0) { this._voiceT = rand(9, 18); this._ambientVoice(); }
+  }
+
+  // Returns true when the creature (a sunken corpse) should be removed.
+  _updateCreature(c, dt, full) {
+    const def = c.def;
+    if (!c.alive) {
+      c.deadT += dt;
+      c.speed = 0;
+      if (c.kx !== 0 || c.kz !== 0) c._advance(dt, 99, false);
+      if (c.deadT > 7) {                                        // the earth takes the body
+        const u = (c.deadT - 7) / 3.5;
+        c.pos.y = c.groundY - u * u * (def.radius * 2 + 0.6);
+        const s = Math.max(0.05, 1 - u * 0.25);
+        c.model.group.scale.setScalar(s);
+        if (u >= 1) return true;
+      } else c.pos.y = damp(c.pos.y, c.groundY, 10, dt);
+      if (full && c.deadT < 4) c.model.update(dt, this._animState(c));
+      return false;
+    }
+
+    // ── timers shared by all living creatures ──
+    if (c.attackCd > 0) c.attackCd -= dt;
+    if (c.calmT > 0) c.calmT -= dt;
+    if (c.combatT > 0) c.combatT -= dt;
+    if (c.chargeCd > 0) c.chargeCd -= dt;
+    if (c.warnCd > 0) c.warnCd -= dt;
+    if (c.voiceCd > 0) c.voiceCd -= dt;
+    if (c.tiredMsgT > 0) c.tiredMsgT -= dt;
+    if (c.lostT > 0) { c.lostT -= dt; if (c.lostT <= 0) c.lost = null; }
+    if (c.torporHitT < 99) c.torporHitT += dt;
+    // a conscious animal shakes the drug off again once the darts stop coming
+    if (c.torpor > 0 && c.torporHitT > 5 && c.state !== 'unconscious') c.torpor = Math.max(0, c.torpor - def.torporDecay * 2 * dt);
+    if (c.abilityCd > 0) {
+      c.abilityCd -= dt;
+      c.abilityCooldown = c.abilityCd > 0 ? clamp(c.abilityCd / c.abilityMax, 0, 1) : 0;
+    }
+    if (c.stompT > 0) { c.stompT -= dt; if (c.stompT <= 0) this._stompImpact(c); }
+
+    // stamina: running drains (wild), resting restores
+    if (c.staminaDelay > 0) c.staminaDelay -= dt;
+    else if (c.stamina < c.maxStamina) {
+      const R = CRT_RIDE[c.species] || CRT_RIDE.generic;
+      c.stamina = Math.min(c.maxStamina, c.stamina + R.regen * (c.speed < 0.5 ? 1.3 : 1) * dt);
+    }
+    if (!c.rider && c.running) { c.stamina = Math.max(0, c.stamina - 5 * dt); c.staminaDelay = 1.5; }
+
+    // slow natural healing out of combat
+    if (c.combatT <= 0 && c.hp < c.maxHp && c.state !== 'unconscious') {
+      c.hp = Math.min(c.maxHp, c.hp + c.maxHp * (c.tamed ? 0.004 : 0.0025) * dt);
+    }
+
+    if (c.state === 'unconscious') {
+      c.speed = 0; c.running = false;
+      this._updateTaming(c, dt);
+      if (c.alive && c.state === 'unconscious') {
+        c._advance(dt, 99, false);
+        if (full) c.model.update(dt, this._animState(c));
+      }
+      return false;
+    }
+
+    if (c.tamed) this._tamedUpkeep(c, dt);
+
+    if (c.rider) {
+      if (!c._driven) c.drive(dt, 0, 0, false);
+      c._driven = false;
+      if (c.landed) {
+        c.landed = false;
+        const A = CRT_AI[c.species];
+        CRT_sound('land', c.pos, 0.8);
+        if (A.step) CRT_sound(A.step, c.pos, 0.7, A.stepPitch * 0.8); else CRT_sound('step', c.pos, 0.9, 0.55);
+        CRT_shake(0.12);
+      }
+      // Safety net: a mount that somehow stands far out of its depth (restored there, shoved in) lets its rider swim.
+      if (c.air <= 0 && c.groundY < WATER_LEVEL - CRT_AI[c.species].wade - 0.7) {
+        this.dismount();
+        CRT_notify(c.displayName() + ' verliert den Grund unter den Füßen – du musst schwimmen.', 'warn');
+      }
+    } else {
+      c.thinkT -= dt;
+      if (c.thinkT <= 0) {
+        const tdt = 0.2 + Math.random() * 0.12;
+        c.thinkT = tdt;
+        if (c.tamed) this._thinkTamed(c, tdt); else this._thinkWild(c, tdt);
+        this._thinkFight(c, tdt);
+        // obstacle / water look-ahead for whatever direction it currently wants to go
+        const wade = this._wade(c);
+        c.avoid = c.wantMove ? c._probe(c.baseYaw, wade) : 0;
+        // stuck? (wants to move but hardly does) → try the other way round / give the leg up
+        if (c.wantMove && c.speed < 0.25 && c.blocked) {
+          c.stuckT += tdt;
+          if (c.stuckT > 1.2) { c.stuckT = 0; c.avoidSide = -c.avoidSide; if (c.state === 'wander') this._toIdle(c, rand(0.5, 2), false); }
+        } else c.stuckT = 0;
+      }
+      if (c.stunT > 0) { c.stunT -= dt; c._go(dt, 0, 0, 0, full, this._wade(c)); }
+      else if (c.tamed) this._actTamed(c, dt, full);
+      else this._actWild(c, dt, full);
+      if (c.landed) c.landed = false;
+    }
+
+    if (full) {
+      this._footsteps(c, dt);
+      c.model.update(dt, this._animState(c));
+    }
+    return false;
+  }
+
+  _wade(c) {
+    const A = CRT_AI[c.species];
+    return c.tamed ? A.wade * 0.9 : 0.3;
+  }
+
+  _footsteps(c, dt) {
+    if (c.speed < 0.7 || c.air > 0) { return; }
+    const A = CRT_AI[c.species];
+    c.stepAcc += c.speed * dt;
+    const stride = c.running ? A.strideRun : A.stride;
+    if (c.stepAcc < stride) return;
+    c.stepAcc -= stride;
+    if (c.stepAcc > stride) c.stepAcc = 0;
+    if (c.pd > 48) return;
+    const wet = c.groundY < WATER_LEVEL - 0.3;
+    if (c.rider) {
+      const R = CRT_RIDE[c.species] || CRT_RIDE.generic;
+      if (wet) CRT_sound('splash', c.pos, 0.45, 0.9 + Math.random() * 0.3);
+      else if (A.step) CRT_sound(A.step, c.pos, c.running ? 0.9 : 0.6, A.stepPitch * (0.94 + Math.random() * 0.12));
+      else CRT_sound('step', c.pos, c.running ? 1 : 0.75, 0.6 * (0.94 + Math.random() * 0.12));     // paws: a dull thud, no hoof clatter
+      CRT_shake(c.running ? R.shakeRun : R.shake);
+    } else if (A.step && (c.running || c.species === 'mammoth')) {
+      if (wet) { if (c.pd < 25) CRT_sound('splash', c.pos, 0.3); }
+      else CRT_sound(A.step, c.pos, A.stepVol, A.stepPitch * (0.94 + Math.random() * 0.12));
+      if (c.species === 'mammoth' && c.pd < 16) CRT_shake(0.07 * (1 - c.pd / 16));
+    }
+  }
+
+  // Soft separation: creatures push each other (and are pushed by the player) apart, weighted by mass.
+  _separate(dt) {
+    const a = this._near, n = a.length, k = Math.min(1, 9 * dt);
+    for (let i = 0; i < n; i++) {
+      const ci = a[i];
+      if (!ci.alive || ci.air > 0.3) continue;
+      const ri = ci.def.radius, fi = ci.state === 'unconscious';
+      for (let j = i + 1; j < n; j++) {
+        const cj = a[j];
+        if (!cj.alive || cj.air > 0.3) continue;
+        const rr = (ri + cj.def.radius) * 0.82;
+        let dx = cj.pos.x - ci.pos.x, dz = cj.pos.z - ci.pos.z;
+        if (dx > rr || dx < -rr || dz > rr || dz < -rr) continue;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= rr * rr) continue;
+        const fj = cj.state === 'unconscious';
+        if (fi && fj) continue;
+        let d = Math.sqrt(d2);
+        if (d < 1e-3) { dx = 1; dz = 0; d = 1; }
+        const mi = CRT_AI[ci.species].mass * (ci.rider ? 3 : 1), mj = CRT_AI[cj.species].mass * (cj.rider ? 3 : 1);
+        const wi = fi ? 0 : (fj ? 1 : mj / (mi + mj)), wj = fj ? 0 : (fi ? 1 : mi / (mi + mj));
+        const push = (rr - d) * k / d;
+        ci.pos.x -= dx * push * wi; ci.pos.z -= dz * push * wi;
+        cj.pos.x += dx * push * wj; cj.pos.z += dz * push * wj;
+      }
+      // the player on foot
+      if (this._pOk && !this._pMount && !fi && !ci.rider && ci.pd < ri + CRT_PLAYER_R) {
+        let dx = ci.pos.x - this._px, dz = ci.pos.z - this._pz, d = Math.sqrt(dx * dx + dz * dz);
+        if (d < 1e-3) { dx = Math.sin(ci.yaw); dz = Math.cos(ci.yaw); d = 1; }
+        const push = (ri + CRT_PLAYER_R - d) * Math.min(1, 7 * dt / Math.sqrt(CRT_AI[ci.species].mass)) / d;
+        ci.pos.x += dx * push; ci.pos.z += dz * push;
+      }
+    }
+  }
+
+  // ── once per second: packs drift, population respawns ──
+  _slowTick() {
+    const w = G.world, packs = this._packs;
+    for (let i = packs.length - 1; i >= 0; i--) {
+      const p = packs[i];
+      if (!p.members.length) { packs.splice(i, 1); continue; }
+      if (p.howlCd > 0) p.howlCd -= 1;
+      if (p.hungerT > 0) p.hungerT -= 1;
+      if (p.target && !this._valid(p.target)) p.target = null;
+      p.driftT -= 1;
+      if (p.driftT <= 0 && !p.target && !p.stalk) {
+        p.driftT = rand(50, 120);
+        const def = CREATURE_DEFS[p.species];
+        for (let t = 0; t < 6; t++) {                      // the herd / pack moves on to new ground
+          const a = Math.random() * Math.PI * 2, r = 25 + Math.random() * 40;
+          const x = p.hx + Math.cos(a) * r, z = p.hz + Math.sin(a) * r;
+          if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) continue;
+          if (w.isWater(x, z) || def.biomes.indexOf(w.getBiome(x, z)) < 0 || w.getSlope(x, z) > 0.6) continue;
+          p.hx = x; p.hz = z;
+          break;
+        }
+      }
+    }
+    this._nightHunt();
+    // respawn of the wild population (out of sight)
+    for (const id in CREATURE_DEFS) {
+      const def = CREATURE_DEFS[id];
+      let alive = 0;
+      for (let i = 0; i < this.list.length; i++) { const c = this.list[i]; if (c.species === id && c.alive && !c.tamed) alive++; }
+      if (alive >= def.count) { if (this._respawnT[id] < 30) this._respawnT[id] = rand(40, 80); continue; }
+      this._respawnT[id] -= 1;
+      if (this._respawnT[id] > 0) continue;
+      this._respawnT[id] = rand(40, 80);
+      const gs = this._groupSize(def);
+      let joined = false;
+      for (let i = 0; i < packs.length && !joined; i++) {
+        const p = packs[i];
+        if (p.species !== id || p.members.length >= gs || p.target) continue;
+        const dx = p.hx - this._px, dz = p.hz - this._pz;
+        if (dx * dx + dz * dz < 125 * 125) continue;
+        this.spawn(id, p.hx + rand(-4, 4), p.hz + rand(-4, 4), { pack: p });
+        joined = true;
+      }
+      if (!joined) {
+        const pt = this._findSpawnPoint(def, true);
+        if (pt) this._spawnGroup(id, pt.x, pt.z, 1);
+      }
+    }
+  }
+
+  // Night makes the island dangerous (once per second): when it is dark, the nearest wolf pack (up to ~420 m) comes
+  // looking for the player — its ground moves to just inside pouncing distance and the wolves trot there (see
+  // _thinkWild). From then on the normal hunt takes over: howl, chase — or pacing around the firelight. At dawn
+  // (or when the player has fallen) the pack returns to its own territory.
+  _endStalk() {
+    const packs = this._packs;
+    for (let i = 0; i < packs.length; i++) {
+      const p = packs[i];
+      if (p.stalk) { p.stalk = false; p.hx = p.sx; p.hz = p.sz; p.driftT = rand(50, 120); }
+    }
+  }
+
+  _nightHunt() {
+    const w = G.world, packs = this._packs, px = this._px, pz = this._pz;
+    if (!(CRT_num(w.nightFactor(), 0) > 0.5)) { this._huntT = rand(15, 40); this._endStalk(); return; }
+    if (!this._pOk || this._pBoat) return;
+    if (this._huntT > 0) { this._huntT -= 1; return; }
+    let best = null, bd = 420;
+    for (let i = 0; i < packs.length; i++) {
+      const p = packs[i];
+      if (p.species !== 'wolf' || !p.members.length) continue;
+      const m = p.members[0], d = Math.hypot(m.pos.x - px, m.pos.z - pz);
+      if (p.stalk && d < 520) { best = p; bd = d; break; }        // the pack that is already on the trail stays on it
+      if (d < bd) { bd = d; best = p; }
+    }
+    if (!best) return;
+    if (!best.stalk) { best.stalk = true; best.sx = best.hx; best.sz = best.hz; best.told = false; }
+    if (!best.told && bd < 75) {
+      best.told = true;
+      if (!this._pLit) CRT_notify('Wölfe streifen durch die Nacht – entzünde eine Fackel oder bleib am Feuer!', 'warn');
+    }
+    if (best.target) return;
+    // new ground: on the pack's side of the player, well inside the range at which wolves take up the hunt at night
+    const m = best.members[0], a0 = Math.atan2(m.pos.x - px, m.pos.z - pz);
+    for (let i = 0; i < 7; i++) {
+      const a = a0 + ((i & 1) ? 1 : -1) * Math.ceil(i / 2) * 0.5;
+      const x = px + Math.sin(a) * 20, z = pz + Math.cos(a) * 20;
+      if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) continue;
+      if (w.getHeight(x, z) < WATER_LEVEL + 0.3 || w.getSlope(x, z) > 0.8) continue;
+      best.hx = x; best.hz = z;
+      break;
+    }
+  }
+
+  _ambientVoice() {
+    if (!G.state.started) return;
+    const near = this._near;
+    if (!near.length) return;
+    const c = near[(Math.random() * near.length) | 0];
+    if (!c.alive || c.rider || c.state === 'unconscious' || c.pd > 45 || c.voiceCd > 0) return;
+    const A = CRT_AI[c.species];
+    c.voiceCd = 8;
+    if (c.species === 'wolf') {
+      if (c.state === 'chase') CRT_sound('growl', c.pos, 0.6);
+      else if (!c.tamed && G.world.isNight() && Math.random() < 0.5) CRT_sound('howl', c.pos, 0.5, rand(0.9, 1.1));
+    } else if (c.species === 'bear') { if (c.state === 'chase') CRT_sound('growl', c.pos, 0.7, 0.7); }
+    else CRT_sound(A.voice, c.pos, c.species === 'mammoth' ? 0.4 : 0.3, A.voicePitch * rand(0.92, 1.08));
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // targets
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _valid(t) { return t === 'player' ? this._pOk : !!(t && t.alive && t.state !== 'unconscious'); }
+
+  _tpos(t) { return t === 'player' ? G.player.pos : t.pos; }
+
+  _trad(t) { return t === 'player' ? this._pRad : t.def.radius; }
+
+  // Does a wall, palisade, closed door, deck or roof stand between the animal and its target (chest to chest)?
+  // Low furniture (chest, workbench, campfire) does not count. Nothing bites or gores through a structure.
+  _sightBlocked(c, t) { return this.structureBetween(c, t); }
+
+  // Public (melee in both directions): is a solid structure between two bodies? a, b: 'player' | Creature.
+  structureBetween(a, b) {
+    const bl = G.building;
+    if (!bl || typeof bl.raycast !== 'function' || !bl.pieces || !bl.pieces.length || !a || !b) return false;
+    const A = a === 'player' ? this._pMount : a, B = b === 'player' ? this._pMount : b;     // a rider counts as his mount
+    const pa = A ? A.pos : G.player.pos, pb = B ? B.pos : G.player.pos;
+    if (!pa || !pb) return false;
+    const oy = pa.y + (A ? Math.min(A.def.height * 0.55, 1.2) : 1.0);
+    const dx = pb.x - pa.x, dy = pb.y + (B ? Math.min(B.def.height * 0.55, 1.2) : 1.0) - oy, dz = pb.z - pa.z;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 0.3 || len > 20) return false;
+    return bl.raycast(pa.x, oy, pa.z, dx / len, dy / len, dz / len, len, 0, 2.2) < len;
+  }
+
+  // Ways to a target behind timber: rays from its chest in 64 directions; where one runs free for 12 m there is a gap
+  // (an open door, a missing wall, the end of a palisade) — and every point on such a ray sees the target.
+  // Fills _gapDir with the free unit directions (x, z interleaved); cached for ~0.3 s (it is nearly always the player).
+  _gaps(t) {
+    if (this._gapFor === t && this._clock - this._gapAt < 0.3) return this._gapN;
+    const bl = G.building, B = t === 'player' ? this._pMount : t, p = B ? B.pos : G.player.pos, g = this._gapDir;
+    const y = p.y + (B ? Math.min(B.def.height * 0.55, 1.2) : 1.0);
+    let n = 0;
+    for (let i = 0; i < 64; i++) {
+      const a = i * (Math.PI / 32), ux = Math.sin(a), uz = Math.cos(a);
+      if (bl.raycast(p.x, y, p.z, ux, 0, uz, 12, 0.25, 2.2) === Infinity) { g[n++] = ux; g[n++] = uz; }
+    }
+    this._gapFor = t; this._gapAt = this._clock; this._gapN = n;
+    this._gapX = p.x; this._gapY = y; this._gapZ = p.z;
+    return n;
+  }
+
+  // The nearest spot from which c would see its target t and which c can see itself (→ c.gapX / c.gapZ).
+  _findGap(c, t) {
+    const n = this._gaps(t);
+    if (!n) return false;
+    const bl = G.building, g = this._gapDir, tx = this._gapX, ty = this._gapY, tz = this._gapZ, p = c.pos;
+    const oy = p.y + Math.min(c.def.height * 0.55, 1.2), dy = ty - oy;
+    let best = Infinity, found = false;
+    for (let i = 0; i < n; i += 2) {
+      const ux = g[i], uz = g[i + 1];
+      const s = clamp((p.x - tx) * ux + (p.z - tz) * uz, 1.5, 12);
+      const qx = tx + ux * s, qz = tz + uz * s, dx = qx - p.x, dz = qz - p.z, d2 = dx * dx + dz * dz;
+      if (d2 >= best) continue;
+      const len = Math.sqrt(d2 + dy * dy);
+      if (len > 0.3 && bl.raycast(p.x, oy, p.z, dx / len, dy / len, dz / len, len, 0.1, 2.2) < len) continue;
+      best = d2; c.gapX = qx; c.gapZ = qz; found = true;
+    }
+    return found;
+  }
+
+  // Firelight: the target stands in the glow of a lit fire, or it is the player with a burning torch in his fist.
+  _lit(t) {
+    if (t === 'player') return this._pLit;
+    const b = G.building;
+    return !!b && typeof b.isWarmAt === 'function' && b.isWarmAt(t.pos);
+  }
+
+  // Refreshes (at think rate) what the fight code needs to know about the way to the target.
+  _thinkFight(c, tdt) {
+    const t = c.target;
+    // going round an obstacle: is it pushing against the timber instead of getting anywhere?
+    const mx = c.pos.x - c.lx, mz = c.pos.z - c.lz, want = c.speed * tdt;
+    c.lx = c.pos.x; c.lz = c.pos.z;
+    if (c.pressT > 0) c.pressT -= tdt;
+    if (c.sightBlk && c.speed > 1) {
+      const m2 = mx * mx + mz * mz;
+      if (m2 < want * want * 0.25) c.pressT = 1.2;
+      if (m2 < want * want * 0.01) { if (++c.pressN >= 3) { c.pressN = 0; c.circleDir = -c.circleDir; } } else c.pressN = 0;
+    }
+    if (!t || (c.state !== 'chase' && c.state !== 'attack') || !this._valid(t)) { c.sightBlk = false; c.hasGap = false; c.shy = false; c.holdBack = false; return; }
+    c.sightBlk = this._sightBlocked(c, t);
+    c.hasGap = c.sightBlk && this._findGap(c, t);
+    if (c.tamed || c.species !== 'wolf') { c.shy = false; c.holdBack = false; return; }
+    // wolves fear fire — unless they have just been hurt
+    const was = c.shy;
+    c.shy = c.combatT <= 0 && this._lit(t);
+    if (c.shy && !was && t === 'player' && c.pd < 30 && this._fireHintT <= 0) {
+      this._fireHintT = 90;
+      CRT_notify('Die Wölfe scheuen das Feuer – bleib im Licht.', 'info');
+    }
+    // at most two of a pack are at the same throat at once; the others wait for an opening
+    const pack = c.pack;
+    let ahead = 0;
+    if (pack && pack.members.length > 2) {
+      const tp = this._tpos(t), ex = tp.x - c.pos.x, ez = tp.z - c.pos.z, d2 = ex * ex + ez * ez;
+      for (let i = 0; i < pack.members.length; i++) {
+        const m = pack.members[i];
+        if (m === c || !m.alive || m.target !== t || (m.state !== 'chase' && m.state !== 'attack')) continue;
+        const mx = tp.x - m.pos.x, mz = tp.z - m.pos.z, md2 = mx * mx + mz * mz;
+        if (md2 < d2 || (md2 === d2 && m.id < c.id)) ahead++;
+      }
+    }
+    c.holdBack = ahead >= 2;
+  }
+
+  // A wild animal gives its target up. flee = true: if it was hurt moments ago by something it could not get at,
+  // it runs out of range instead of standing there as a pincushion.
+  _breakOff(c, t, flee) {
+    const pack = c.pack;
+    if (pack && pack.target === t) pack.target = null;
+    const run = flee && c.combatT > 0 && !!t && this._valid(t);
+    let fx = 0, fz = 0;
+    if (run) { const tp = this._tpos(t); fx = tp.x; fz = tp.z; }
+    this._dropTarget(c);
+    c.calmT = rand(6, 10);
+    if (run) { this._startFlee(c, fx, fz, rand(8, 10)); c.calmT = rand(12, 16); }
+  }
+
+  _dropTarget(c) {
+    c.target = null;
+    c.sub = '';
+    c.chaseT = 0;
+    if (!c.alive || c.state === 'unconscious') return;
+    if (c.tamed) c.state = c.mode === 'stay' ? 'stay' : 'follow';
+    else this._toIdle(c, rand(1, 3), false);
+  }
+
+  _toIdle(c, pause, graze) {
+    c.state = 'idle';
+    c.sub = '';
+    c.stateT = pause;
+    if (graze && c.def.diet === 'herb' && pause > 3.2 && Math.random() < 0.6) c.model.play('eat', Math.min(pause - 0.4, 2.4 + Math.random()));
+  }
+
+  _homeX(c) { return c.pack ? c.pack.hx + c.ox : c.ax; }
+  _homeZ(c) { return c.pack ? c.pack.hz + c.oz : c.az; }
+
+  _pickWander(c) {
+    const def = c.def, w = G.world, hx = this._homeX(c), hz = this._homeZ(c);
+    const far = Math.hypot(c.pos.x - hx, c.pos.z - hz) > 30 || !!(c.pack && c.pack.stalk);   // on the trail: stay together
+    for (let t = 0; t < 5; t++) {
+      const a = Math.random() * Math.PI * 2, r = far ? Math.random() * 6 : 5 + Math.random() * 16;
+      const x = hx + Math.cos(a) * r, z = hz + Math.sin(a) * r;
+      if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) continue;
+      if (w.getHeight(x, z) < WATER_LEVEL + 0.1) continue;
+      if (!far && def.biomes.indexOf(w.getBiome(x, z)) < 0) continue;
+      if (w.getSlope(x, z) > 0.8) continue;
+      c.tx = x; c.tz = z;
+      c.state = 'wander';
+      c.sub = '';
+      c.gait = far ? 1.15 : rand(0.6, 0.9);
+      c.stateT = Math.hypot(x - c.pos.x, z - c.pos.z) / Math.max(0.5, def.walkSpeed * c.gait) * 1.5 + 4;
+      return;
+    }
+    this._toIdle(c, rand(1.5, 4), true);
+  }
+
+  _startFlee(c, fromX, fromZ, time) {
+    if (!c.alive || c.state === 'unconscious' || c.tamed) return;
+    const fresh = c.state !== 'flee';
+    c.state = 'flee';
+    c.sub = '';
+    c.target = null;
+    c.fx = fromX; c.fz = fromZ;
+    if (time > c.stateT || fresh) c.stateT = time;
+    if (fresh && c.voiceCd <= 0 && c.pd < 50) {
+      c.voiceCd = 5;
+      const A = CRT_AI[c.species];
+      if (c.def.temperament === 'skittish' || c.species === 'boar') CRT_sound(A.voice, c.pos, 0.6, A.voicePitch * rand(0.95, 1.1));
+    }
+  }
+
+  // Nearest danger for a skittish animal within `range`; stores its position in _thrX/_thrZ.
+  _threat(c, range) {
+    let best = Infinity;
+    if (this._pOk && c.pd < range * (this._pMount ? 1.15 : 1)) { best = c.pd; this._thrX = this._px; this._thrZ = this._pz; }
+    const list = this.list, pr = range * 0.75;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      if (o === c || !o.alive || o.state === 'unconscious') continue;
+      const hunting = o.target === c;
+      if (!hunting && (o.def.diet !== 'meat' || (o.tamed && o.mode !== 'aggressive'))) continue;
+      const dx = o.pos.x - c.pos.x, dz = o.pos.z - c.pos.z;
+      if (dx > range || dx < -range || dz > range || dz < -range) continue;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d < (hunting ? range : pr) && d < best) { best = d; this._thrX = o.pos.x; this._thrZ = o.pos.z; }
+    }
+    return best;
+  }
+
+  // Herd members close by bolt as well.
+  _alertHerd(c, fromX, fromZ) {
+    const pack = c.pack;
+    if (!pack) return;
+    for (let i = 0; i < pack.members.length; i++) {
+      const m = pack.members[i];
+      if (m === c || !m.alive || m.state === 'unconscious' || m.state === 'flee') continue;
+      if (Math.hypot(m.pos.x - c.pos.x, m.pos.z - c.pos.z) < 32) this._startFlee(m, fromX, fromZ, rand(3.5, 6));
+    }
+  }
+
+  // What an aggressive wild creature would go for right now (or null).
+  _acquire(c) {
+    const def = c.def;
+    let range = def.aggroRange;
+    if (c.species === 'wolf') range *= 1 + 0.4 * CRT_num(G.world.nightFactor(), 0);
+    let best = null, bd = Infinity;
+    if (this._pOk && !this._pBoat && c.pd < range) { best = 'player'; bd = c.pd; }
+    const tl = this._tamed, tr = range * 0.75;
+    for (let i = 0; i < tl.length; i++) {
+      const o = tl[i];
+      if (!o.alive || o.rider) continue;
+      const d = Math.hypot(o.pos.x - c.pos.x, o.pos.z - c.pos.z);
+      if (d < tr && d < bd) { best = o; bd = d; }
+    }
+    if (!best && c.species === 'wolf' && c.pack && c.pack.hungerT <= 0) {
+      const list = this.list;
+      for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        if (o.species !== 'deer' || !o.alive || o.tamed) continue;
+        const d = Math.hypot(o.pos.x - c.pos.x, o.pos.z - c.pos.z);
+        if (d < range && d < bd) { best = o; bd = d; }
+      }
+      if (best) c.pack.hungerT = rand(70, 150);
+    }
+    return best;
+  }
+
+  // The pack goes on the hunt: with howl = true everybody first stops, faces the prey and howls.
+  _packHunt(c, target, howl) {
+    const pack = c.pack;
+    if (!pack) { c.target = target; c.state = 'chase'; c.sub = ''; c.chaseT = 0; return; }
+    pack.target = target;
+    if (howl && pack.howlCd > 0) howl = false;
+    if (howl) pack.howlCd = 30;
+    let n = 0;
+    for (let i = 0; i < pack.members.length; i++) {
+      const m = pack.members[i];
+      if (!m.alive || m.state === 'unconscious' || m.state === 'attack') continue;
+      if (m !== c && (m.target || Math.hypot(m.pos.x - c.pos.x, m.pos.z - c.pos.z) > 60)) continue;
+      m.calmT = 0;
+      if (howl) {
+        m.state = 'idle'; m.sub = 'howl'; m.stateT = 1.35 + n * 0.25 + Math.random() * 0.3; m.target = null;
+        if (n < 2) CRT_sound('howl', m.pos, n === 0 ? 1 : 0.6, n === 0 ? 1 : 1.18);
+      } else {
+        m.target = target; m.state = 'chase'; m.sub = ''; m.chaseT = 0;
+        if (n === 0 && m.voiceCd <= 0) { m.voiceCd = 4; CRT_sound('growl', m.pos, 0.8); }
+      }
+      n++;
+    }
+  }
+
+  _endAlert(c) {
+    const sub = c.sub;
+    c.sub = '';
+    if (sub === 'howl') {
+      const t = c.pack ? c.pack.target : null;
+      if (t && this._valid(t)) { c.target = t; c.state = 'chase'; c.chaseT = 0; }
+      else this._toIdle(c, rand(1, 2.5), false);
+      return;
+    }
+    const t = c.warnTarget;
+    c.warnTarget = null;
+    if (c.species === 'bear' && t && this._valid(t)) {
+      const tp = this._tpos(t);
+      if (Math.hypot(tp.x - c.pos.x, tp.z - c.pos.z) < c.def.aggroRange * 0.95) { c.target = t; c.state = 'chase'; c.chaseT = 0; return; }
+      c.calmT = 4;
+    }
+    this._toIdle(c, rand(1, 2.5), false);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // wild AI
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _thinkWild(c, tdt) {
+    const def = c.def, A = CRT_AI[c.species], pack = c.pack, tmp = def.temperament;
+    let t = c.target;
+    if (t) {
+      let ok = this._valid(t) && !(t === 'player' && this._pBoat), flee = false;
+      if (ok) {
+        const tp = this._tpos(t), d = Math.hypot(tp.x - c.pos.x, tp.z - c.pos.z);
+        const home = Math.hypot(c.pos.x - this._homeX(c), c.pos.z - this._homeZ(c));
+        const prey = t !== 'player' && !t.tamed;
+        const hurt = c.combatT > 0;       // struck moments ago: it comes for the archer from as far as a bow carries (60 m)
+        if (d > (hurt ? 75 : def.aggroRange * 2.2 + 14)) ok = false;
+        else if (home > A.leash + (hurt ? 30 : 0) || c.chaseT > (prey ? 9 : 16)) { ok = false; flee = true; }
+      }
+      if (!ok) { this._breakOff(c, t, flee); t = null; }
+    }
+    if (c.state === 'attack' || c.sub === 'howl' || c.sub === 'warn') return;
+
+    if (c.state === 'flee') {
+      const thr = this._threat(c, def.aggroRange * 2.2);
+      if (thr < Infinity) {
+        c.fx = this._thrX; c.fz = this._thrZ;
+        if (thr < def.aggroRange * 1.5 && c.stateT < 2.5) c.stateT = 2.5;
+      }
+      if (c.stateT <= 0) {
+        // settle where it ended up if that is still its kind of land, otherwise it will wander back
+        if (def.biomes.indexOf(G.world.getBiome(c.pos.x, c.pos.z)) >= 0) {
+          if (pack) { pack.hx = c.pos.x - c.ox; pack.hz = c.pos.z - c.oz; } else { c.ax = c.pos.x; c.az = c.pos.z; }
+        }
+        this._toIdle(c, rand(1.5, 4), false);
+      }
+      return;
+    }
+
+    if (tmp === 'skittish' || def.dmg <= 0) {
+      const thr = this._threat(c, c.calmT > 0 ? def.aggroRange * 0.45 : def.aggroRange);
+      if (thr < Infinity) {
+        const fx = this._thrX, fz = this._thrZ;
+        this._startFlee(c, fx, fz, rand(4, 6.5));
+        this._alertHerd(c, fx, fz);
+      }
+      return;
+    }
+
+    if (tmp === 'neutral') {
+      if (!t && c.species === 'boar' && this._pOk && c.calmT <= 0) {
+        // a boar tolerates you … for a moment
+        if (c.pd < 3.3 + this._pRad) {
+          c.irrit += tdt;
+          if (c.irrit > 1.2 && !c.warned) {
+            c.warned = true;
+            c.state = 'idle'; c.sub = 'warn'; c.stateT = 1.1; c.warnTarget = 'player';
+            CRT_sound('boar', c.pos, 0.8, 0.9);
+            return;
+          }
+          if (c.irrit > 3.6) { c.irrit = 0; c.warned = false; c.target = 'player'; c.state = 'chase'; c.sub = ''; c.chaseT = 0; }
+        } else {
+          c.irrit = Math.max(0, c.irrit - tdt * 0.5);
+          if (c.irrit === 0) c.warned = false;
+        }
+      }
+      return;
+    }
+
+    // aggressive
+    if (!t && c.calmT <= 0) {
+      const nt = this._acquire(c);
+      if (nt) {
+        if (c.species === 'wolf') this._packHunt(c, nt, true);
+        else if (c.species === 'bear') {
+          const tp = this._tpos(nt), d = Math.hypot(tp.x - c.pos.x, tp.z - c.pos.z);
+          if (c.warnCd <= 0 && d > def.aggroRange * 0.45) {
+            // stands its ground: rears up and roars before it comes for you
+            c.warnCd = 14;
+            c.state = 'idle'; c.sub = 'warn'; c.stateT = 1.9; c.warnTarget = nt;
+            c.model.play('stomp', 1.7);
+            CRT_sound('bearRoar', c.pos, 1);
+            if (c.pd < 18) CRT_shake(0.1);
+          } else if (d < def.aggroRange * 0.8) { c.target = nt; c.state = 'chase'; c.sub = ''; c.chaseT = 0; }
+        } else { c.target = nt; c.state = 'chase'; c.sub = ''; c.chaseT = 0; }
+      } else if (c.species === 'wolf' && pack && pack.target && this._valid(pack.target)) {
+        const tp = this._tpos(pack.target);
+        if (Math.hypot(tp.x - c.pos.x, tp.z - c.pos.z) < 60) { c.target = pack.target; c.state = 'chase'; c.sub = ''; c.chaseT = 0; }
+      } else if (pack && pack.stalk && c.sub === '' && (c.state === 'idle' || c.state === 'wander')) {
+        // night hunt: the pack's ground has moved towards the player (see _nightHunt) → trot there with purpose
+        const hx = this._homeX(c), hz = this._homeZ(c);
+        if (Math.hypot(c.pos.x - hx, c.pos.z - hz) > 9) { c.tx = hx; c.tz = hz; c.state = 'wander'; c.gait = 1.3; c.stateT = 4; }
+      }
+    } else if (t && c.species === 'wolf' && c.hp < c.maxHp * 0.28) {
+      // a lone, badly hurt wolf loses its nerve
+      let mates = 0;
+      if (pack) for (let i = 0; i < pack.members.length; i++) { const m = pack.members[i]; if (m !== c && m.alive && m.state !== 'unconscious') mates++; }
+      if (mates === 0) {
+        const tp = this._tpos(t);
+        this._startFlee(c, tp.x, tp.z, 8);
+        c.calmT = 25;
+      }
+    }
+  }
+
+  _actWild(c, dt, full) {
+    const def = c.def, wade = 0.3;
+    switch (c.state) {
+      case 'idle': {
+        c.stateT -= dt;
+        if (c.sub === 'howl' || c.sub === 'warn') {
+          const t = c.sub === 'howl' ? (c.pack ? c.pack.target : null) : c.warnTarget;
+          if (t && this._valid(t)) { const tp = this._tpos(t); c._face(tp.x - c.pos.x, tp.z - c.pos.z, dt, 1.2); }
+          c._go(dt, 0, 0, 0, full, wade);
+          if (c.stateT <= 0) this._endAlert(c);
+        } else {
+          c._go(dt, 0, 0, 0, full, wade);
+          if (c.stateT <= 0) this._pickWander(c);
+        }
+        break;
+      }
+      case 'wander': {
+        const dx = c.tx - c.pos.x, dz = c.tz - c.pos.z, arrive = def.radius + 1.2;
+        c.stateT -= dt;
+        if (dx * dx + dz * dz < arrive * arrive || c.stateT <= 0) { this._toIdle(c, rand(2, 7.5), true); c._go(dt, 0, 0, 0, full, wade); }
+        else c._go(dt, dx, dz, def.walkSpeed * c.gait, full, wade);
+        break;
+      }
+      case 'flee': {
+        let dx = c.pos.x - c.fx, dz = c.pos.z - c.fz;
+        if (dx * dx + dz * dz < 1e-4) { dx = Math.sin(c.yaw); dz = Math.cos(c.yaw); }
+        c.stateT -= dt;
+        c._go(dt, dx, dz, def.runSpeed * (c.stamina <= 1 ? 0.62 : 1), full, wade);
+        break;
+      }
+      case 'chase': this._actChase(c, dt, full, wade); break;
+      case 'attack': this._actAttack(c, dt, full, wade); break;
+      default: this._toIdle(c, 1, false);
+    }
+  }
+
+  // ── fighting (wild and tamed) ──────────────────────────────────────────────────────────────
+  _actChase(c, dt, full, wade) {
+    const t = c.target;
+    if (!t || !this._valid(t)) { this._dropTarget(c); c._go(dt, 0, 0, 0, full, wade); return; }
+    const def = c.def, tp = this._tpos(t);
+    const dx = tp.x - c.pos.x, dz = tp.z - c.pos.z, d = Math.sqrt(dx * dx + dz * dz);
+    const reach = def.attackRange + this._trad(t) * 0.8;
+    c.chaseT += dt;
+
+    if (c.species === 'boar' && (c.sub !== '' || !c.sightBlk) && this._boarCharge(c, dt, full, wade, dx, dz, d, reach)) return;
+
+    // A wall, a palisade or a closed door in the way: go round — along the obstacle in one direction, closing in —
+    // and lose interest when no gap turns up.
+    if (c.sightBlk && d > 0.01) {
+      if (c.hasGap) {
+        // it knows a way: the end of the palisade, an open door …
+        const gx = c.gapX - c.pos.x, gz = c.gapZ - c.pos.z;
+        c.sightT += dt * 0.25;
+        if (c.sightT <= 8 && gx * gx + gz * gz > 0.1) { c._go(dt, gx, gz, def.runSpeed * 0.8, full, wade); return; }
+      }
+      c.sightT += dt;
+      if (c.sightT > 8) {
+        c.sightT = 0;
+        if (c.tamed) { c.lost = t; c.lostT = 12; this._dropTarget(c); }
+        else { this._breakOff(c, t, true); if (c.state !== 'flee') c.calmT = rand(10, 16); }
+        c._go(dt, 0, 0, 0, full, wade);
+        return;
+      }
+      // (pushing against the timber: no pull towards the target, slide along it instead)
+      const k = c.pressT > 0 ? -0.2 : clamp((d - reach) * 0.4, 0, 1.2), s = c.circleDir;
+      c._go(dt, -dz / d * s + dx / d * k, dx / d * s + dz / d * k, d > 8 ? def.runSpeed * 0.8 : def.walkSpeed * 1.5, full, wade);
+      return;
+    }
+    if (c.sightT > 0) c.sightT = Math.max(0, c.sightT - dt * 0.5);
+
+    if (c.species === 'wolf' && d > 0.01) {
+      const s = c.circleDir;
+      // firelight keeps wolves at bay: they pace around it and wait for the prey to step into the dark
+      if (c.shy) {
+        const k = clamp((d - 12) * 0.5, -1.5, 1.5);
+        c._go(dt, -dz / d * s + dx / d * k, dx / d * s + dz / d * k, d > 17 ? def.runSpeed * 0.8 : def.walkSpeed * 1.2, full, wade);
+        return;
+      }
+      // wolves circle their prey while they wait for the next opening (the third of a pack further out)
+      if ((c.holdBack && d < 9) || (c.attackCd > 0.35 && d < 7.5)) {
+        const k = (d - (c.holdBack ? 5.4 : 3.8)) * 0.7;
+        c._go(dt, -dz / d * s + dx / d * k, dx / d * s + dz / d * k, def.walkSpeed * 1.7, full, wade);
+        return;
+      }
+    }
+
+    if (d <= reach) {
+      const diff = c._face(dx, dz, dt, 1.5);
+      c._go(dt, 0, 0, 0, full, wade);
+      if (c.attackCd <= 0 && diff < 0.6 && diff > -0.6) {
+        // a wolf pack takes turns: one bite at a time, a breath between them (a lone wolf is not slowed down)
+        const pk = c.species === 'wolf' && !c.tamed ? c.pack : null;
+        if (pk && pk.members.length > 1 && this._clock < pk.biteAt) c.attackCd = 0.45;
+        else { if (pk) pk.biteAt = this._clock + 1.25; this._startAttack(c); }
+      }
+      return;
+    }
+    let speed = def.runSpeed * (c.stamina <= 1 ? 0.7 : 1);
+    if (d < reach + 2.5) speed = Math.min(speed, Math.max(def.walkSpeed, (d - reach * 0.6) * 3.2));
+    if (c.flank !== 0 && d > 3) {
+      // pack members fan out and close in from the sides
+      const a = Math.atan2(dx, dz) + c.flank * 0.55 * clamp((d - 3) / 10, 0, 1);
+      c._go(dt, Math.sin(a), Math.cos(a), speed, full, wade);
+    } else c._go(dt, dx, dz, speed, full, wade);
+  }
+
+  // Boar: paw the ground, then a straight, hard charge. Returns true while the charge logic owns the frame.
+  _boarCharge(c, dt, full, wade, dx, dz, d, reach) {
+    const def = c.def;
+    if (c.sub === 'windup') {
+      c.subT -= dt;
+      c._face(dx, dz, dt, 1.6);
+      c._go(dt, 0, 0, 0, full, wade);
+      if (c.subT <= 0) { c.sub = 'charge'; c.subT = 2.3; c.cyaw = Math.atan2(dx, dz); CRT_sound('boar', c.pos, 0.9, 0.82); }
+      return true;
+    }
+    if (c.sub === 'charge') {
+      c.subT -= dt;
+      const m = 0.9 * dt, ad = angleDiff(c.cyaw, Math.atan2(dx, dz));
+      c.cyaw += ad > m ? m : (ad < -m ? -m : ad);
+      c._go(dt, Math.sin(c.cyaw), Math.cos(c.cyaw), def.runSpeed * 1.4, full, wade);
+      if (d < reach * 0.85) {
+        c.model.play('attack', 0.45);
+        this._strike(c, 1.6, 1.7);
+        c.sub = 'recover'; c.subT = 1.1; c.chargeCd = rand(4, 6.5); c.attackCd = def.attackCooldown;
+      } else if (c.subT <= 0 || c.blocked || (d > 3 && dx * Math.sin(c.yaw) + dz * Math.cos(c.yaw) < 0)) {
+        c.sub = 'recover'; c.subT = 0.9; c.chargeCd = rand(3, 5);
+      }
+      return true;
+    }
+    if (c.sub === 'recover') {
+      c.subT -= dt;
+      c._go(dt, 0, 0, 0, full, wade);
+      if (c.subT <= 0) c.sub = '';
+      return true;
+    }
+    if (c.chargeCd <= 0 && d > 5 && d < 17) {
+      c.sub = 'windup'; c.subT = 0.75;
+      c.model.play('hurt', 0.5);
+      if (c.voiceCd <= 0) { c.voiceCd = 2; CRT_sound('boar', c.pos, 0.7, 1.1); }
+      return true;
+    }
+    return false;
+  }
+
+  _startAttack(c) {
+    const A = CRT_AI[c.species];
+    c.state = 'attack';
+    c.sub = '';
+    c.stateT = A.atkDur;
+    c.windup = A.atkDur * A.impact;
+    c.hitDone = false;
+    c.model.play('attack', A.atkDur);
+    if (c.voiceCd <= 0 && c.pd < 40) {
+      c.voiceCd = 3 + Math.random() * 3;
+      if (c.species === 'wolf') CRT_sound('growl', c.pos, 0.8, rand(0.95, 1.15));
+      else if (c.species === 'bear') CRT_sound('bearRoar', c.pos, 0.8, 1.1);
+      else if (c.species === 'boar') CRT_sound('boar', c.pos, 0.7);
+      else if (c.species === 'mammoth') CRT_sound('trumpet', c.pos, 0.7, 1.05);
+    }
+  }
+
+  _actAttack(c, dt, full, wade) {
+    const t = c.target, ok = !!t && this._valid(t);
+    c.stateT -= dt;
+    c.windup -= dt;
+    if (ok) {
+      const tp = this._tpos(t);
+      c._face(tp.x - c.pos.x, tp.z - c.pos.z, dt, 0.7);
+      if (!c.hitDone && c.windup <= 0) { c.hitDone = true; this._strike(c, 1, 1); }
+    }
+    c._go(dt, 0, 0, 0, full, wade);
+    if (c.stateT <= 0) {
+      c.attackCd = c.def.attackCooldown * rand(0.85, 1.2);
+      if (c.species === 'wolf' && Math.random() < 0.4) c.circleDir = -c.circleDir;
+      if (ok && this._valid(t)) { c.state = 'chase'; c.sub = ''; }
+      else this._dropTarget(c);
+    }
+  }
+
+  // The blow lands (if the target is still in front and in reach). Returns true on a hit.
+  _strike(c, dmgMul, kbMul) {
+    const t = c.target;
+    if (!t || !this._valid(t)) return false;
+    const def = c.def, tp = this._tpos(t);
+    const dx = tp.x - c.pos.x, dz = tp.z - c.pos.z, d = Math.sqrt(dx * dx + dz * dz);
+    if (d > def.attackRange + this._trad(t) + 0.9) return false;
+    const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
+    if (d > 0.4 && (dx * fx + dz * fz) / d < 0.3) return false;
+    if (this._sightBlocked(c, t)) { c.sightBlk = true; return false; }   // the blow lands on timber, not on flesh
+    const nx = d > 1e-3 ? dx / d : fx, nz = d > 1e-3 ? dz / d : fz;
+    const dmg = c.dmgValue() * dmgMul;
+    c.chaseT = 0;
+    if (t === 'player') {
+      const cb = G.combat;
+      if (cb && typeof cb.damagePlayer === 'function') cb.damagePlayer(dmg, c);
+    } else {
+      const o = this._dmgOpts;
+      o.torpor = 0; o.source = c; o.knockback = def.knockback * kbMul; o.dirX = nx; o.dirZ = nz;
+      this.damage(t, dmg, o);
+    }
+    return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // tamed companions
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _thinkTamed(c, tdt) {
+    const def = c.def;
+    let t = c.target;
+    if (t) {
+      // never finish off what the player is putting to sleep; never stray too far
+      let ok = t !== 'player' && t.alive && !t.tamed && t.state !== 'unconscious' && t.torporHitT >= 6;
+      if (ok) {
+        if (Math.hypot(t.pos.x - c.pos.x, t.pos.z - c.pos.z) > 45) ok = false;
+        else if (c.mode === 'stay') { if (Math.hypot(t.pos.x - c.ax, t.pos.z - c.az) > 14) ok = false; }
+        else if (c.pd > 60) ok = false;
+      }
+      if (!ok) { this._dropTarget(c); t = null; }
+    }
+    if (c.state === 'attack') return;
+    if (!t && def.dmg > 0 && c.sub !== 'munch') {
+      const nt = this._companionTarget(c);
+      if (nt) { c.target = nt; c.state = 'chase'; c.sub = ''; c.forage = null; c.chaseT = 0; return; }
+    }
+    // boars root out berry bushes while they follow
+    if (c.species === 'boar' && c.mode === 'follow' && c.state === 'follow' && c.sub === '' && !c.moving && !t) {
+      c.forageT -= tdt;
+      if (c.forageT <= 0 && c.pd < 16) {
+        c.forageT = rand(5, 10);
+        if (c.inv.spaceFor('berries') > 0) {
+          const nodes = G.world.nodesNear(c.pos.x, c.pos.z, 14, this._nodeBuf);
+          let best = null, bd = Infinity;
+          for (let i = 0; nodes && i < nodes.length; i++) {
+            const n = nodes[i];
+            if (!n || !n.alive || !n.pos || CRT_FORAGE_TYPES.indexOf(n.type) < 0) continue;
+            if (Math.hypot(n.pos.x - this._px, n.pos.z - this._pz) > 22) continue;
+            const d = Math.hypot(n.pos.x - c.pos.x, n.pos.z - c.pos.z);
+            if (d < bd) { bd = d; best = n; }
+          }
+          if (best) { c.forage = best; c.sub = 'forage'; c.subT = 14; }
+        }
+      }
+    }
+  }
+
+  // Who should this companion fight? Attackers of the player / of companions, the player's own quarry, and — in
+  // aggressive mode — every predator around plus neutral animals that fight back (boars), as long as they are not
+  // hopelessly out of its league (no wolf picks a fight with a peaceful mammoth). Harmless game is left alone.
+  _companionTarget(c) {
+    const list = this.list, stay = c.mode === 'stay', aggr = c.mode === 'aggressive', fairHp = c.def.hp * 2.5;
+    let best = null, bd = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      // hands off what the player is putting to sleep right now, and what could not be reached a moment ago
+      if (o.tamed || !o.alive || o.state === 'unconscious' || o.torporHitT < 6 || o === c.lost) continue;
+      const dx = o.pos.x - c.pos.x, dz = o.pos.z - c.pos.z;
+      if (dx > 28 || dx < -28 || dz > 28 || dz < -28) continue;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d >= bd) continue;
+      const ot = o.target;
+      const threat = (ot === 'player' || ot === c || (ot && ot !== 'player' && ot.tamed)) && (o.state === 'chase' || o.state === 'attack');
+      let want = false;
+      if (threat) want = d < (stay ? 11 : 26);
+      else if (!stay && o === this._pTarget && o.def.dmg > 0) want = d < 24;
+      else if (aggr && o.def.dmg > 0 && (o.def.temperament === 'aggressive' || (o.def.temperament === 'neutral' && o.def.hp <= fairHp))) want = d < 25;
+      if (stay && want && Math.hypot(o.pos.x - c.ax, o.pos.z - c.az) > 13) want = false;
+      if (want) { best = o; bd = d; }
+    }
+    return best;
+  }
+
+  // Regeneration by eating from its own pack when hurt.
+  _tamedUpkeep(c, dt) {
+    if (c.hp >= c.maxHp * 0.75) return;
+    c.healT -= dt;
+    if (c.healT > 0) return;
+    c.healT = 5;
+    const i = c.bestFoodSlot();
+    if (i < 0) return;
+    const s = c.inv.slots[i], pts = TAME_FOOD[c.def.diet][s.id];
+    c.inv.removeAt(i, 1);
+    const heal = c.maxHp * 0.05 + pts * 2;
+    c.hp = Math.min(c.maxHp, c.hp + heal);
+    if (!c.rider && c.state !== 'chase' && c.state !== 'attack') c.model.play('eat', 1.6);
+    CRT_sound('eat', c.pos, 0.5, 0.8);
+    CRT_float(c, '+' + Math.round(heal), '#8fdc7a');
+  }
+
+  _actTamed(c, dt, full) {
+    const wade = CRT_AI[c.species].wade * 0.9;
+    if (c.state === 'chase') { this._actChase(c, dt, full, wade); return; }
+    if (c.state === 'attack') { this._actAttack(c, dt, full, wade); return; }
+    const def = c.def;
+    if (c.groundY < WATER_LEVEL - wade - 0.3) {
+      // out of its depth (shoved or restored there, rider thrown off): wade back towards the shallows first
+      const w = G.world, p = c.pos;
+      let bx = 0, bz = 0, bh = c.groundY + 0.02;
+      for (let i = 0; i < 8; i++) {
+        const a = i * 0.7854, x = p.x + Math.sin(a) * 5, z = p.z + Math.cos(a) * 5, h = w.getHeight(x, z);
+        if (h > bh) { bh = h; bx = x - p.x; bz = z - p.z; }
+      }
+      if (bx !== 0 || bz !== 0) { c._go(dt, bx, bz, def.walkSpeed * 1.4, full, wade); return; }
+    }
+    if (c.mode === 'stay') {
+      c.state = 'stay';
+      const dx = c.ax - c.pos.x, dz = c.az - c.pos.z, d2 = dx * dx + dz * dz;
+      if (c.moving) { if (d2 < 1) c.moving = false; } else if (d2 > 9) c.moving = true;
+      if (c.moving) c._go(dt, dx, dz, def.walkSpeed, full, wade);
+      else { c._go(dt, 0, 0, 0, full, wade); this._idleGraze(c, dt); }
+      return;
+    }
+    c.state = 'follow';
+    if (c.pd > 120 && this._pOk && !this._pBoat) { if (this._teleportToPlayer(c)) return; }
+    if ((c.sub === 'forage' || c.sub === 'munch') && this._actForage(c, dt, full, wade)) return;
+    // Own slot at heel: behind-left / behind-right of the player first, then level with him on either side —
+    // never straight behind, that is where the third-person camera sits.
+    const idx = c.slot, j = idx & 3;
+    const ang = this._pYaw + Math.PI + ((j & 1) ? -1 : 1) * (1.0 + (j >> 1) * 0.5);
+    const dist = 2.4 + def.radius * 1.5 + this._pRad + (idx >> 2) * 2.5;
+    let sx = this._px + Math.sin(ang) * dist, sz = this._pz + Math.cos(ang) * dist;
+    // … and wherever the camera is swung to, the slot and the animal keep clear of it
+    const cam = G.camera, cx = cam ? cam.position.x : sx + 99, cz = cam ? cam.position.z : sz;
+    const clear = cam && cam.position.y < c.pos.y + def.height + 1.2 ? def.radius + 1.6 : 0;
+    let ex = sx - cx, ez = sz - cz, e = Math.sqrt(ex * ex + ez * ez);
+    if (e < clear) {
+      if (e < 1e-3) { ex = Math.sin(ang); ez = Math.cos(ang); e = 1; }
+      sx += ex / e * (clear - e); sz += ez / e * (clear - e);
+    }
+    const dx = sx - c.pos.x, dz = sz - c.pos.z, d = Math.sqrt(dx * dx + dz * dz);
+    ex = c.pos.x - cx; ez = c.pos.z - cz;
+    const crowd = clear > 0 && ex * ex + ez * ez < (def.radius + 0.8) * (def.radius + 0.8);     // standing in the lens
+    if (c.moving) { if (d < (crowd ? 0.3 : 0.9 + def.radius * 0.4)) c.moving = false; }
+    else if (d > 3.4 + def.radius || (crowd && d > 0.3)) c.moving = true;
+    // do not wade after a swimming / rowing master
+    if (c.moving && G.world.getHeight(sx, sz) < WATER_LEVEL - wade) c.moving = false;
+    if (c.moving) c._go(dt, dx, dz, clamp(d * 1.5, def.walkSpeed * 0.8, def.runSpeed), full, wade);
+    else { c._go(dt, 0, 0, 0, full, wade); this._idleGraze(c, dt); }
+  }
+
+  _idleGraze(c, dt) {
+    c.stateT -= dt;
+    if (c.stateT > 0) return;
+    c.stateT = rand(7, 16);
+    if (c.def.diet === 'herb' && c.speed < 0.2) c.model.play('eat', 2.2);
+  }
+
+  _teleportToPlayer(c) {
+    const w = G.world, back = this._pYaw + Math.PI;
+    for (let t = 0; t < 10; t++) {
+      const a = back + (t === 0 ? 0 : rand(-1.7, 1.7)), r = 5 + c.def.radius + t * 0.8;
+      const x = this._px + Math.sin(a) * r, z = this._pz + Math.cos(a) * r;
+      if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) continue;
+      const h = w.getHeight(x, z);
+      if (!(h >= WATER_LEVEL - 0.2)) continue;
+      c.pos.set(x, h, z);
+      c.groundY = h;
+      c.speed = 0; c.kx = 0; c.kz = 0; c.air = 0; c.airV = 0;
+      c.yaw = this._pYaw;
+      c.moving = false; c.target = null; c.sub = ''; c.forage = null;
+      c.pd = r;
+      return true;
+    }
+    return false;
+  }
+
+  // Tamed boar: walk to the chosen bush, munch, carry the berries. Returns true while foraging owns the frame.
+  _actForage(c, dt, full, wade) {
+    const n = c.forage;
+    if (c.sub === 'munch') {
+      c.subT -= dt;
+      c._go(dt, 0, 0, 0, full, wade);
+      if (c.subT <= 0) {
+        c.sub = ''; c.forage = null;
+        if (n && n.alive && n.pos) {
+          const drops = G.world.harvestArea(n.pos, 0.7, CRT_FORAGE_TYPES, 1);
+          let text = '';
+          for (let i = 0; drops && i < drops.length; i++) {
+            const d = drops[i];
+            if (!d || !(d.count > 0) || !ITEMS[d.id]) continue;
+            const got = d.count - c.inv.add(d.id, d.count);
+            if (got > 0) text = CRT_lootText(text, d.id, got);
+          }
+          if (text) { CRT_float(c, text, '#e8d9a8'); CRT_sound('pickup', c.pos, 0.5); }
+        }
+      }
+      return true;
+    }
+    if (!n || !n.alive || !n.pos || c.pd > 28 || c.target) { c.sub = ''; c.forage = null; return false; }
+    const dx = n.pos.x - c.pos.x, dz = n.pos.z - c.pos.z, d = Math.sqrt(dx * dx + dz * dz);
+    c.subT -= dt;
+    if (d < c.def.radius + CRT_num(n.radius, 0.5) + 0.55) {
+      c.sub = 'munch'; c.subT = 1.5;
+      c.model.play('eat', 1.6);
+      CRT_sound('eat', c.pos, 0.5, 1.1);
+      c._go(dt, 0, 0, 0, full, wade);
+    } else if (c.subT <= 0) { c.sub = ''; c.forage = null; return false; }
+    else c._go(dt, dx, dz, c.def.walkSpeed * 1.25, full, wade);
+    return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // torpor taming
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _knockOut(c) {
+    const def = c.def;
+    c.state = 'unconscious';
+    c.sub = '';
+    c.torpor = def.torporMax;
+    c.tameProgress = 0;
+    c.tameEff = 1;
+    c.eatT = 3.5;
+    c.narcoT = 0;
+    c.target = null;
+    c.speed = 0; c.running = false; c.kx = 0; c.kz = 0;
+    if (c.pack && c.pack.target && !this._valid(c.pack.target)) c.pack.target = null;
+    if (c.species === 'wolf' && c.pack) {
+      // a pack mate goes down: the others shrink back for a moment before they close in again
+      for (let i = 0; i < c.pack.members.length; i++) {
+        const m = c.pack.members[i];
+        if (m !== c && m.alive && m.state !== 'unconscious' && m.attackCd < 2.5) m.attackCd = rand(2.5, 3.5);
+      }
+    }
+    CRT_sound('torporDown', c.pos, 1);
+    this._burst(c.pos.x, c.groundY, c.pos.z, def.radius * 0.8, 6, 2.2 + def.radius, 0.5 + def.radius * 0.35);
+    if (def.radius > 1 && c.pd < 30) CRT_shake(0.25 * (1 - c.pd / 30));
+    CRT_notify(def.name + ' ist bewusstlos! Lege Futter in sein Inventar ([E]).', 'tame');
+  }
+
+  _updateTaming(c, dt) {
+    const def = c.def;
+    c.torpor -= def.torporDecay * dt;
+    if (c.narcoT > 0) c.narcoT -= dt;
+    else if (c.torpor < def.torporMax * 0.5 && c.inv.count('narco_berries') > 0) {
+      c.inv.remove('narco_berries', 1);
+      c.torpor = Math.min(def.torporMax, c.torpor + CRT_NARCO_TORPOR);
+      c.narcoT = 1.5;
+      CRT_float(c, '+' + CRT_NARCO_TORPOR, '#c58cff', 0.3);
+    }
+    if (c.torpor <= 0) { this._wake(c); return; }
+    c.eatT -= dt;
+    if (c.eatT > 0) return;
+    c.eatT = rand(3, 4);
+    const i = c.bestFoodSlot();
+    if (i < 0) return;
+    const s = c.inv.slots[i], pts = TAME_FOOD[def.diet][s.id];
+    c.inv.removeAt(i, 1);
+    const gain = pts / Math.max(1, def.tameNeed) * CRT_beastBonus() * c.tameEff;
+    c.tameProgress = Math.min(1, c.tameProgress + gain);
+    c.model.play('eat', 1.6);
+    CRT_sound('eat', c.pos, 0.6, 0.85);
+    CRT_float(c, '+' + Math.max(1, Math.round(gain * 100)) + ' %', '#f1c45a');
+    const cr = G.craft;
+    if (cr && typeof cr.addSkillXP === 'function') cr.addSkillXP('beastmaster', 2);
+    if (c.tameProgress >= 1) this._completeTame(c);
+  }
+
+  _wake(c) {
+    const def = c.def;
+    c.torpor = 0;
+    c.tameProgress = 0;
+    c.tameEff = 1;
+    c.state = 'idle';
+    c.sub = '';
+    c.stateT = 0.5;
+    c.calmT = 0;
+    CRT_notify(def.name + ' ist wieder aufgewacht!', 'warn');
+    CRT_sound(CRT_AI[c.species].voice, c.pos, 0.8);
+    if (def.temperament === 'skittish' || def.dmg <= 0) this._startFlee(c, this._px, this._pz, rand(6, 9));
+    else if (this._pOk && !this._pBoat && c.pd < 30) { c.target = 'player'; c.state = 'chase'; c.chaseT = 0; }
+  }
+
+  _completeTame(c) {
+    const def = c.def;
+    this._leavePack(c);
+    c.tamed = true;
+    c.tameProgress = 1;
+    c.torpor = 0;
+    c.hp = c.maxHp;
+    c.stamina = c.maxStamina;
+    c.mode = 'follow';
+    c.state = 'follow';
+    c.sub = '';
+    c.target = null;
+    c.moving = false;
+    c.calmT = 0;
+    c.xp = 0;
+    c.ax = c.pos.x; c.az = c.pos.z;
+    c.stateT = rand(4, 8);
+    c.name = this._pickName(c);
+    this._tamed.push(c);
+    this._reslot();
+    CRT_sound('horn', null, 1);
+    CRT_notify(def.name + ' wurde gezähmt!', 'tame');
+    const cr = G.craft;
+    if (cr) {
+      if (typeof cr.addXP === 'function') cr.addXP(Math.round(def.xp * 2 * (1 + 0.05 * (c.level - 1))));
+      if (typeof cr.addSkillXP === 'function') cr.addSkillXP('beastmaster', 20 + def.xp * 0.5);
+    }
+    G.events.emit('tamed', c);
+    G.events.emit('creaturesChanged');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // damage, death, loot
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Applies damage + torpor. source: 'player' | Creature | null. Returns { killed, knockedOut }.
+  damage(creature, amount, opts) {
+    const res = { killed: false, knockedOut: false };
+    const c = creature;
+    if (!(c instanceof Creature) || !c.alive) return res;
+    const o = opts || CRT_NOOPTS;
+    amount = Math.max(0, CRT_num(amount, 0));
+    const torpor = Math.max(0, CRT_num(o.torpor, 0));
+    let src = o.source === 'player' || o.source instanceof Creature ? o.source : null;
+    if (src === c) src = null;
+    const playerSide = src === 'player' || (src !== null && src.tamed);
+    if (c.tamed && playerSide) return res;                       // no friendly fire
+    const kb = Math.max(0, CRT_num(o.knockback, 0));
+    let dirX = CRT_num(o.dirX, 0), dirZ = CRT_num(o.dirZ, 0);
+    const ko = c.state === 'unconscious';
+    const def = c.def;
+
+    // Numbers: combat shows them for the hits it lands itself; here only for hits this system originates
+    // (creature attacks, stomp, roar → opts.float) and for everything that hurts a companion / the mount.
+    const show = o.float === true || c.tamed;
+    if (amount > 0) {
+      c.hp -= amount;
+      c.combatT = 6;
+      if (show) CRT_float(c, String(Math.max(1, Math.round(amount))), c.tamed ? '#ff7a6a' : '#ffe2b0');
+      if (ko) c.tameEff = Math.max(0.3, c.tameEff - 0.08);        // beating a sleeping animal spoils the taming
+    }
+    if (src === 'player' || (src && src.rider)) { this._pTarget = c; this._pTargetT = 8; }
+    if (c.hp <= 0) {
+      c.hp = 0;
+      this._kill(c, src);
+      res.killed = true;
+      return res;
+    }
+    if (torpor > 0 && def.tameable && !c.tamed) {
+      c.torpor = Math.min(def.torporMax, c.torpor + torpor);
+      if (playerSide) c.torporHitT = 0;
+      if (show) CRT_float(c, '+' + Math.round(torpor), '#c58cff', 0.35);
+      if (!ko && c.torpor >= def.torporMax) {
+        this._knockOut(c);
+        res.knockedOut = true;
+        return res;
+      }
+    }
+    if (ko) return res;
+
+    if (kb > 0) {
+      const len = Math.sqrt(dirX * dirX + dirZ * dirZ);
+      if (len > 1e-4) {
+        const v = kb * 1.6 / Math.sqrt(CRT_AI[c.species].mass) * (c.rider ? 0.3 : 1), k = v / len;
+        c.kx += dirX * k; c.kz += dirZ * k;
+        if (v > 5 && !c.rider) c.stunT = Math.max(c.stunT, Math.min(1.1, v * 0.05));     // hurled off its feet
+      }
+    }
+    if (amount > 0) {
+      if (c.state !== 'attack' && c.stompT <= 0) c.model.play('hurt', 0.4);
+      if (c.voiceCd <= 0 && c.pd < 45) {
+        c.voiceCd = 2.5 + Math.random() * 2;
+        const A = CRT_AI[c.species];
+        CRT_sound(A.voice, c.pos, 0.7, A.voicePitch * rand(1.05, 1.25));
+      }
+    }
+    if (!c.tamed) this._provoke(c, src);
+    else if (src && src !== 'player' && src.alive && !c.rider && !c.target && def.dmg > 0) {
+      c.target = src; c.state = 'chase'; c.sub = ''; c.forage = null; c.chaseT = 0;
+    }
+    return res;
+  }
+
+  // A wild creature was hit: skittish ones bolt, everything else fights back (and calls its pack / herd).
+  _provoke(c, src) {
+    if (!src) return;
+    const def = c.def;
+    const sp = src === 'player' ? null : src;
+    const sx = sp ? sp.pos.x : this._px, sz = sp ? sp.pos.z : this._pz;
+    c.calmT = 0;
+    if (def.temperament === 'skittish' || def.dmg <= 0) {
+      this._startFlee(c, sx, sz, rand(5, 8));
+      this._alertHerd(c, sx, sz);
+      return;
+    }
+    const t = sp && !sp.rider ? sp : 'player';
+    if (!this._valid(t)) return;
+    const had = c.target;
+    if (had !== t) {
+      let sw = !had || !this._valid(had);
+      if (!sw) {
+        const hp = this._tpos(had);
+        sw = Math.hypot(sx - c.pos.x, sz - c.pos.z) < Math.hypot(hp.x - c.pos.x, hp.z - c.pos.z);
+      }
+      if (sw) c.target = t;
+    }
+    // (the chase clock keeps running while it is already after this target: an archer it cannot reach must not be
+    // able to hold it in place by shooting again and again — see _thinkWild / _breakOff)
+    // Blows at close quarters renew its fury; arrows from afar do not.
+    const dsx = sx - c.pos.x, dsz = sz - c.pos.z;
+    if (c.state !== 'attack' && c.state !== 'chase') { c.state = 'chase'; c.sub = ''; c.chaseT = 0; }
+    else if (had !== c.target || dsx * dsx + dsz * dsz < 25) c.chaseT = 0;
+    const pack = c.pack;
+    if (c.species === 'wolf') {
+      if (pack && (!pack.target || !this._valid(pack.target))) this._packHunt(c, c.target, false);
+    } else if (c.species === 'mammoth') {
+      if (c.voiceCd <= 1.5) { c.voiceCd = 6; CRT_sound('trumpet', c.pos, 1, 0.95); }
+    }
+    if (pack && (c.species === 'wolf' || c.species === 'mammoth')) {
+      // the pack / the herd stands together: mates close by are as roused as the one that was hit
+      // (combatT: they come from as far as it does, and no fire holds them back)
+      for (let i = 0; i < pack.members.length; i++) {
+        const m = pack.members[i];
+        if (m === c || !m.alive || m.state === 'unconscious') continue;
+        if (Math.hypot(m.pos.x - c.pos.x, m.pos.z - c.pos.z) > 45) continue;
+        if (m.combatT < 6) m.combatT = 6;
+        m.calmT = 0;
+        if (!m.target && m.state !== 'attack') { m.target = c.target; m.state = 'chase'; m.sub = ''; m.chaseT = 0; }
+      }
+    }
+  }
+
+  _kill(c, src) {
+    const def = c.def, wasTamed = c.tamed;
+    c.alive = false;
+    c.state = 'dead';
+    c.sub = '';
+    c.hp = 0;
+    c.torpor = 0;
+    c.target = null;
+    c.forage = null;
+    c.speed = 0; c.running = false;
+    c.air = 0; c.airV = 0;
+    c.deadT = 0;
+    c.stompT = 0;
+    if (c.rider || this.mounted === c) this.dismount();
+    this._leavePack(c);
+    if (c.bar) c.bar.detach();
+    CRT_sound('death', c.pos, 0.9, clamp(1.25 - def.radius * 0.3, 0.6, 1.2));
+    if (def.radius > 1) { this._burst(c.pos.x, c.groundY, c.pos.z, def.radius * 0.8, 6, 2 + def.radius, 0.5 + def.radius * 0.3); if (c.pd < 25) CRT_shake(0.2 * (1 - c.pd / 25)); }
+
+    const killer = src instanceof Creature ? src : null;
+    const playerSide = src === 'player' || (killer !== null && killer.tamed);
+    const drops = this._dropBuf;
+    drops.length = 0;
+    if (playerSide && !wasTamed) {
+      for (let i = 0; i < def.drops.length; i++) {
+        const d = def.drops[i];
+        drops.push({ id: d.id, count: randInt(d.min, d.max) });
+      }
+    }
+    if ((playerSide && !wasTamed) || (wasTamed && c.pd < 45)) {
+      // whatever it carried (taming food, loot, its saddle) is not lost
+      const slots = c.inv.slots;
+      for (let i = 0; i < slots.length; i++) if (slots[i]) drops.push({ id: slots[i].id, count: slots[i].count });
+      if (c.saddled && def.saddle) drops.push({ id: def.saddle, count: 1 });
+    }
+    c.inv.clear();
+    if (c.saddled) { c.saddled = false; c.model.setSaddle(false); }
+    if (drops.length) {
+      let primary = G.inv, secondary = null;
+      if (killer && killer.alive) {
+        if (killer.rider || killer.pd < 40) secondary = killer.inv;
+        else { primary = killer.inv; secondary = null; }
+      } else if (this.mounted && this.mounted.alive) secondary = this.mounted.inv;
+      this._giveLoot(drops, primary, secondary, primary === G.inv);
+      drops.length = 0;
+    }
+    if (playerSide && !wasTamed) {
+      const xp = def.xp * (1 + 0.05 * (c.level - 1));
+      const cr = G.craft;
+      if (cr && typeof cr.addXP === 'function') cr.addXP(Math.round(killer ? xp * 0.6 : xp));
+      if (killer) {
+        if (cr && typeof cr.addSkillXP === 'function') cr.addSkillXP('beastmaster', xp * 0.25);
+        this._gainXP(killer, xp);
+      }
+    }
+    if (wasTamed) {
+      const i = this._tamed.indexOf(c);
+      if (i >= 0) this._tamed.splice(i, 1);
+      this._reslot();
+      CRT_notify(c.displayName() + ' ist gefallen.', 'warn');
+      G.events.emit('creaturesChanged');
+    }
+    if (this._pTarget === c) { this._pTarget = null; this._pTargetT = 0; }
+  }
+
+  // Adds drops to `primary` (overflow → `secondary`), with one aggregated notification.
+  _giveLoot(drops, primary, secondary, tell = true) {
+    let text = '', lost = false;
+    for (let i = 0; i < drops.length; i++) {
+      const d = drops[i];
+      if (!d || !(d.count > 0) || !ITEMS[d.id]) continue;
+      let left = primary ? primary.add(d.id, d.count) : d.count;
+      if (left > 0 && secondary) left = secondary.add(d.id, left);
+      const got = d.count - left;
+      if (got > 0) text = CRT_lootText(text, d.id, got);
+      if (left > 0) lost = true;
+    }
+    if (!tell) return;
+    if (text) { CRT_notify(text, 'item'); CRT_sound('pickup', null, 0.6); }
+    if (lost) CRT_notify('Inventar voll', 'warn');
+  }
+
+  // Companion XP: kills make tamed creatures grow (hp, stamina, damage).
+  _gainXP(c, n) {
+    if (!c.tamed || !c.alive || !(n > 0) || c.level >= CRT_MAX_LEVEL) return;
+    c.xp += n;
+    let ups = 0;
+    while (c.xp >= c.xpToNext() && c.level < CRT_MAX_LEVEL) {
+      c.xp -= c.xpToNext();
+      c.setLevel(c.level + 1, false);
+      ups++;
+    }
+    if (ups) {
+      CRT_notify(c.displayName() + ' erreicht Stufe ' + c.level + '!', 'tame');
+      CRT_sound('skillup', null, 0.7);
+      G.events.emit('creaturesChanged');
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // queries
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Living creatures whose body overlaps the circle (pos, r). Optional `out` array is reused (cleared).
+  creaturesInRadius(pos, r, filterFn = null, out = null) {
+    const res = out || [];
+    res.length = 0;
+    if (!pos) return res;
+    const list = this.list;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c.alive) continue;
+      const rr = r + c.def.radius, dx = c.pos.x - pos.x, dz = c.pos.z - pos.z;
+      if (dx > rr || dx < -rr || dz > rr || dz < -rr || dx * dx + dz * dz > rr * rr) continue;
+      if (filterFn && !filterFn(c)) continue;
+      res.push(c);
+    }
+    return res;
+  }
+
+  // Nearest wild, conscious creature that can hurt you (predators, or anything currently on the attack).
+  nearestHostileTo(pos, r) {
+    if (!pos) return null;
+    const list = this.list;
+    let best = null, bd = r;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c.alive || c.tamed || c.state === 'unconscious' || c.def.dmg <= 0) continue;
+      if (c.def.temperament !== 'aggressive' && !c.target) continue;
+      const dx = c.pos.x - pos.x, dz = c.pos.z - pos.z;
+      if (dx > bd || dx < -bd || dz > bd || dz < -bd) continue;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+  }
+
+  find(id) {
+    for (let i = 0; i < this.list.length; i++) if (this.list[i].id === id) return this.list[i];
+    return null;
+  }
+
+  tamedList() { return this._tamed; }
+
+  // Nearest thing to talk to: a sleeping tameable animal or a companion. Returns one reused object.
+  getInteractable(pos) {
+    if (!this._ready || !pos) return null;
+    const list = this.list;
+    let best = null, bd = 3.0;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c.alive || c.rider) continue;
+      if (!c.tamed && !(c.state === 'unconscious' && c.def.tameable)) continue;
+      const dx = c.pos.x - pos.x, dz = c.pos.z - pos.z, lim = bd + c.def.radius;
+      if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
+      const dy = pos.y - c.pos.y;
+      if (dy > c.def.height + 2.5 || dy < -3) continue;
+      const d = Math.max(0, Math.sqrt(dx * dx + dz * dz) - c.def.radius);
+      if (d < bd) { bd = d; best = c; }
+    }
+    if (!best) return null;
+    const out = this._inter;
+    out.dist = bd;
+    out.creature = best;
+    this._interC = best;
+    const kind = !best.tamed ? 0 : (best.def.rideable && best.saddled ? 1 : 2);
+    if (this._lblC !== best || this._lblKind !== kind || this._lblName !== best.name) {
+      this._lblC = best; this._lblKind = kind; this._lblName = best.name;
+      this._lbl = kind === 0 ? '[E] ' + best.def.name + ' zähmen' : (kind === 1 ? '[E] Aufsitzen · [Shift+E] Menü' : '[E] ' + best.name + ' (Menü)');
+    }
+    out.label = this._lbl;
+    out.action = kind === 1 ? this._actMount : this._actMenu;
+    return out;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // riding
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  mount(c) {
+    if (this._mounting) return true;
+    if (!(c instanceof Creature) || !c.alive || !c.tamed || c.state === 'unconscious') return false;
+    if (!c.def.rideable) { CRT_notify(c.displayName() + ' lässt sich nicht reiten.', 'warn'); return false; }
+    if (!c.saddled) { CRT_notify('Zum Reiten fehlt der Sattel: ' + itemName(c.def.saddle), 'warn'); CRT_sound('error'); return false; }
+    const P = G.player;
+    if (!P || P.dead) return false;
+    if (this.mounted === c && c.rider) return true;
+    if (this.mounted) this.dismount();
+    this._mounting = true;
+    try {
+      c.rider = true;
+      c.target = null; c.sub = ''; c.forage = null;
+      c.state = 'follow';
+      c.yawVel = 0; c.moving = false; c.exhausted = false;
+      c._driven = true;
+      this.mounted = c;
+      if (c.bar) c.bar.detach();
+      if (typeof P.setMount === 'function') P.setMount(c);
+    } finally { this._mounting = false; }
+    this._pMount = c;
+    const A = CRT_AI[c.species];
+    CRT_sound(c.species === 'bear' ? 'growl' : A.voice, c.pos, 0.55, A.voicePitch);
+    G.events.emit('mountChanged', c);
+    return true;
+  }
+
+  dismount() {
+    const c = this.mounted;
+    if (!c || this._dismounting) return false;
+    this._dismounting = true;
+    try {
+      c.rider = false;
+      this.mounted = null;
+      this._afterDismount(c);
+      const P = G.player;
+      if (P && P.mount === c && typeof P.setMount === 'function') P.setMount(null);
+    } finally { this._dismounting = false; }
+    this._pMount = null;
+    G.events.emit('mountChanged', null);
+    return true;
+  }
+
+  _afterDismount(c) {
+    c.yawVel = 0;
+    c.moving = false;
+    c.running = false;
+    c.wantMove = false;
+    c._driven = false;
+    c.stateT = rand(3, 8);
+    if (!c.alive) return;
+    c.ax = c.pos.x; c.az = c.pos.z;
+    c.state = c.mode === 'stay' ? 'stay' : 'follow';
+  }
+
+  // Space while riding. horse: jump · bear: roar · mammoth: stomp. Returns true if the ability fired.
+  mountAbility(c) {
+    c = c || this.mounted;
+    if (!(c instanceof Creature) || !c.alive || !c.rider) return false;
+    if (c.abilityCd > 0 || c.air > 0 || c.stompT > 0) return false;
+    const kind = c.def.ability || null;
+    if (!kind) return false;
+    const R = CRT_RIDE[c.species] || CRT_RIDE.generic;
+    const cost = R.cost / CRT_beastBonus();                     // Bestienmeister: abilities tire the mount less
+    if (c.stamina < cost) {
+      if (c.tiredMsgT <= 0) { c.tiredMsgT = 4; CRT_notify(c.displayName() + ' ist erschöpft.', 'warn'); CRT_sound('error'); }
+      return false;
+    }
+    c.stamina -= cost;
+    c.staminaDelay = 1.2;
+    c.abilityCd = R.cd; c.abilityMax = R.cd; c.abilityCooldown = 1;
+    if (kind === 'jump') {
+      c.airV = 8.4 + Math.min(1.6, c.speed * 0.1);
+      c.air = 0.001;
+      CRT_sound('jump', c.pos, 0.9, 0.8);
+      if (Math.random() < 0.3) CRT_sound('neigh', c.pos, 0.5, 1.1);
+    } else if (kind === 'roar') this._bearRoar(c);
+    else if (kind === 'stomp') {
+      c.model.play('stomp', 1.3);
+      c.stompT = 0.78;                                         // the forefeet come down at ~60 % of the animation
+      CRT_sound('trumpet', c.pos, 1, 0.95);
+    } else return false;
+    return true;
+  }
+
+  _bearRoar(c) {
+    const p = c.pos;
+    c.model.play('stomp', 1.15);
+    CRT_sound('bearRoar', p, 1, 0.85);
+    CRT_shake(0.35);
+    this._shock(p.x, c.groundY, p.z, 7, 0.55);
+    const list = this.list, dmg = c.dmgValue() * 0.4, o = this._dmgOpts;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t === c || t.tamed || !t.alive || t.state === 'unconscious') continue;
+      const dx = t.pos.x - p.x, dz = t.pos.z - p.z, d = Math.sqrt(dx * dx + dz * dz);
+      if (d > 14 + t.def.radius) continue;
+      if (d < 5.5 + t.def.radius) {
+        o.torpor = 0; o.source = c; o.knockback = 4; o.dirX = dx; o.dirZ = dz;
+        this.damage(t, dmg, o);
+      }
+      if (t.alive && t.state !== 'unconscious' && t.species !== 'bear' && t.species !== 'mammoth') {
+        if (t.pack && t.pack.target) t.pack.target = null;
+        this._startFlee(t, p.x, p.z, 6);
+        t.calmT = 9;
+      }
+    }
+  }
+
+  // Mammoth stomp lands: shockwave, flattened vegetation (→ inventories), wild creatures hurled away.
+  _stompImpact(c) {
+    if (!c.alive) return;
+    const p = c.pos, R = 9, gy = c.groundY;
+    CRT_sound('stomp', p, 1);
+    CRT_shake(c.rider ? 1 : clamp(1 - c.pd / 45, 0, 1));
+    this._shock(p.x, gy, p.z, R, 0.8);
+    this._burst(p.x, gy, p.z, 3.4, 24, 9, 1.25);
+    const w = G.world;
+    const drops = typeof w.harvestArea === 'function' ? w.harvestArea(p, R, CRT_STOMP_TYPES, 1) : null;
+    if (drops && drops.length) {
+      let total = 0, wood = 0;
+      for (let i = 0; i < drops.length; i++) { const d = drops[i]; if (d && d.count > 0) { total += d.count; if (d.id === 'wood') wood += d.count; } }
+      this._giveLoot(drops, G.inv, c.inv, true);
+      const cr = G.craft;
+      if (cr && total > 0) {
+        if (typeof cr.addXP === 'function') cr.addXP(Math.min(60, Math.round(total * 0.25)));
+        if (wood > 0 && typeof cr.addSkillXP === 'function') cr.addSkillXP('woodcutting', Math.min(30, wood * 0.2));
+      }
+    }
+    const list = this.list, base = c.dmgValue() * 1.3, o = this._dmgOpts;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t === c || t.tamed || !t.alive || t.state === 'unconscious') continue;
+      const dx = t.pos.x - p.x, dz = t.pos.z - p.z, d = Math.sqrt(dx * dx + dz * dz);
+      if (d > R + t.def.radius) continue;
+      const fall = 1 - 0.55 * clamp(d / R, 0, 1);
+      o.torpor = 0; o.source = c; o.knockback = 16 * fall;
+      if (d > 1e-3) { o.dirX = dx; o.dirZ = dz; } else { o.dirX = Math.sin(c.yaw); o.dirZ = Math.cos(c.yaw); }
+      this.damage(t, base * fall, o);
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // companion management
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  equipSaddle(c) {
+    if (!(c instanceof Creature) || !c.alive || !c.tamed || c.saddled) return false;
+    const id = c.def.saddle;
+    if (!id) return false;
+    if (!G.inv.remove(id, 1)) { CRT_notify('Kein passender Sattel im Inventar: ' + itemName(id), 'warn'); CRT_sound('error'); return false; }
+    c.saddled = true;
+    c.model.setSaddle(true);
+    CRT_sound('craft', c.pos, 0.7);
+    CRT_notify(itemName(id) + ' angelegt – ' + c.displayName() + ' ist bereit zum Ritt.', 'tame');
+    G.events.emit('creaturesChanged');
+    return true;
+  }
+
+  unequipSaddle(c) {
+    if (!(c instanceof Creature) || !c.saddled) return false;
+    const id = c.def.saddle;
+    const give = !!(id && ITEMS[id]);
+    if (give && G.inv.spaceFor(id) < 1) { CRT_notify('Inventar voll', 'warn'); CRT_sound('error'); return false; }
+    if (c.rider) this.dismount();
+    if (give) G.inv.add(id, 1);
+    c.saddled = false;
+    c.model.setSaddle(false);
+    CRT_sound('pickup', c.pos, 0.6);
+    G.events.emit('creaturesChanged');
+    return true;
+  }
+
+  _applyMode(c, mode) {
+    c.mode = mode;
+    c.moving = false;
+    if (mode === 'stay') { c.ax = c.pos.x; c.az = c.pos.z; }
+    if (c.sub === 'forage') { c.sub = ''; c.forage = null; }
+    if (!c.rider && c.alive && c.state !== 'chase' && c.state !== 'attack') c.state = mode === 'stay' ? 'stay' : 'follow';
+  }
+
+  setMode(c, mode) {
+    if (!(c instanceof Creature) || !c.tamed || !c.alive || CRT_MODES.indexOf(mode) < 0) return false;
+    if (c.mode !== mode) {
+      this._applyMode(c, mode);
+      G.events.emit('creaturesChanged');
+    }
+    return true;
+  }
+
+  // F: next mode (Folgen → Bleiben → Aggressiv) for every companion within 40 m. Returns the new mode or null.
+  cycleMode() {
+    const tl = this._tamed, px = this._px, pz = this._pz;
+    let first = null, fd = Infinity;
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      if (!c.alive || c.rider) continue;
+      const d = Math.hypot(c.pos.x - px, c.pos.z - pz);
+      if (d < 40 && d < fd) { fd = d; first = c; }
+    }
+    if (!first) {
+      if (tl.length > (this.mounted ? 1 : 0)) CRT_notify('Keine Gefährten in der Nähe', 'info');
+      return null;
+    }
+    const mode = CRT_MODES[(CRT_MODES.indexOf(first.mode) + 1) % CRT_MODES.length];
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      if (!c.alive || c.rider) continue;
+      if (Math.hypot(c.pos.x - px, c.pos.z - pz) < 40) this._applyMode(c, mode);
+    }
+    CRT_notify('Gefährten: ' + CRT_MODE_LABEL[mode], 'info');
+    CRT_sound('ui');
+    G.events.emit('creaturesChanged');
+    return mode;
+  }
+
+  rename(c, name) {
+    if (!(c instanceof Creature) || !c.tamed) return false;
+    c.name = this._cleanName(name) || this._pickName(c);
+    G.events.emit('creaturesChanged');
+    return true;
+  }
+
+  // Back into the wild: saddle and pack contents return to the player (as far as they fit).
+  release(c) {
+    if (!(c instanceof Creature) || !c.tamed || !c.alive) return false;
+    if (c.rider) this.dismount();
+    const name = c.displayName(), def = c.def;
+    const drops = this._dropBuf;
+    drops.length = 0;
+    const slots = c.inv.slots;
+    for (let i = 0; i < slots.length; i++) if (slots[i]) drops.push({ id: slots[i].id, count: slots[i].count });
+    if (c.saddled && def.saddle) drops.push({ id: def.saddle, count: 1 });
+    c.inv.clear();
+    if (drops.length) { this._giveLoot(drops, G.inv, null, true); drops.length = 0; }
+    if (c.saddled) { c.saddled = false; c.model.setSaddle(false); }
+    const i = this._tamed.indexOf(c);
+    if (i >= 0) this._tamed.splice(i, 1);
+    this._reslot();
+    c.tamed = false;
+    c.name = '';
+    c.tameProgress = 0;
+    c.torpor = 0;
+    c.mode = 'follow';
+    c.target = null; c.sub = ''; c.forage = null;
+    c.xp = 0;
+    c.pack = this._newPack(c.species, c.pos.x, c.pos.z);
+    c.pack.members.push(c);
+    c.ox = 0; c.oz = 0; c.flank = 0;
+    c.calmT = 90;                                              // remembers you kindly for a while
+    this._toIdle(c, rand(1, 3), false);
+    if (c.bar) c.bar.hp = -1;
+    CRT_notify(name + ' wurde freigelassen.', 'info');
+    G.events.emit('creaturesChanged');
+    return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // overhead bars
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _needsBar(c, range) {
+    if (!c.alive || c.rider || c.pd > range) return false;
+    return c.tamed || c.state === 'unconscious' || c.torpor > 0 || c.hp < c.maxHp - 0.5 || c.target === 'player' ||
+      (c.target !== null && c.target.tamed === true);
+  }
+
+  _assignBars() {
+    const bars = this._bars, near = this._near;
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      if (b.owner && !this._needsBar(b.owner, CRT_BAR_RANGE + 2)) b.detach();
+    }
+    for (let i = 0; i < near.length; i++) {
+      const c = near[i];
+      if (c.bar || !this._needsBar(c, CRT_BAR_RANGE)) continue;
+      let free = null, far = null;
+      for (let k = 0; k < bars.length; k++) {
+        const b = bars[k];
+        if (!b.owner) { free = b; break; }
+        if (!far || b.owner.pd > far.owner.pd) far = b;
+      }
+      if (!free && far && far.owner.pd > c.pd + 2) { far.detach(); free = far; }
+      if (free) free.attach(c);
+    }
+  }
+
+  _updateBars(dt) {
+    this._barT -= dt;
+    if (this._barT <= 0) { this._barT = 0.2; this._assignBars(); }
+    const bars = this._bars, cam = G.camera;
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i], c = b.owner;
+      if (!c) continue;
+      if (!c.alive) { b.detach(); continue; }
+      const lying = c.state === 'unconscious';
+      const want = lying ? c.def.radius * 1.9 + 0.5 : c.def.height + 0.35 + (c.saddled && c.species === 'mammoth' ? 1.5 : 0);
+      c.barH = damp(c.barH, want, 5, dt);
+      b.sprite.position.set(c.pos.x, c.pos.y + c.barH, c.pos.z);
+      // world-sized plate, but never screen-filling: within ~11 m of the camera it keeps its apparent size
+      let k = 1;
+      if (cam) {
+        const cx = cam.position.x - c.pos.x, cy = cam.position.y - (c.pos.y + c.barH), cz = cam.position.z - c.pos.z;
+        k = clamp(Math.sqrt(cx * cx + cy * cy + cz * cz) / 11, 0.4, 1);
+      }
+      if (k - b.k > 0.01 || b.k - k > 0.01) { b.k = k; b.sprite.scale.set(b.base * k, b.base * 0.5 * k, 1); }
+      const op = clamp((CRT_BAR_RANGE + 1.5 - c.pd) / 5, 0, 1);
+      if (b.mat.opacity !== op) b.mat.opacity = op;
+      b.refresh();
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // save / load
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _saveCreature(c) {
+    const r2 = (v) => Math.round(v * 100) / 100;
+    return {
+      id: c.id, species: c.species, x: r2(c.pos.x), z: r2(c.pos.z), yaw: r2(c.yaw),
+      hp: r2(c.hp), stamina: r2(c.stamina), level: c.level, xp: r2(c.xp),
+      name: c.name, mode: c.mode, saddled: c.saddled, ax: r2(c.ax), az: r2(c.az),
+      torpor: r2(c.torpor), tameProgress: r2(c.tameProgress), tameEff: r2(c.tameEff),
+      inv: c.inv.serialize()
+    };
+  }
+
+  // Tamed creatures are saved completely; of the wild ones only animals that are currently being tamed (unconscious).
+  serialize() {
+    const tamed = [], ko = [];
+    for (let i = 0; i < this.list.length; i++) {
+      const c = this.list[i];
+      if (!c.alive) continue;
+      if (c.tamed) tamed.push(this._saveCreature(c));
+      else if (c.state === 'unconscious') ko.push(this._saveCreature(c));
+    }
+    return { v: 1, nextId: this._nextId, tamed, ko };
+  }
+
+  _clear() {
+    const m = this.mounted;
+    if (m) {
+      m.rider = false;
+      this.mounted = null;
+      const P = G.player;
+      if (P && P.mount === m && typeof P.setMount === 'function') { try { P.setMount(null); } catch (err) { console.error('[Creatures] dismount on load failed:', err); } }
+    }
+    for (let i = 0; i < this._bars.length; i++) this._bars[i].detach();
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const c = this.list[i];
+      this.group.remove(c.model.group);
+      c.inv.owner = null; c.target = null; c.pack = null; c.forage = null; c.bar = null;
+    }
+    this.list.length = 0;
+    this._tamed.length = 0;
+    this._packs.length = 0;
+    this._near.length = 0;
+    this._pTarget = null; this._pTargetT = 0; this._pMount = null;
+    this._interC = null; this._lblC = null; this._gapFor = null;
+    this._nextId = 1;
+    this._ringT = 0;
+    if (this._ring) this._ring.visible = false;
+    for (let i = 0; i < this._puffs.length; i++) { this._puffs[i].on = false; this._puffs[i].mesh.visible = false; }
+  }
+
+  _restore(e, tamed) {
+    if (!e || typeof e !== 'object' || !CREATURE_DEFS[e.species]) return null;
+    let id = CRT_num(e.id, 0);
+    if (!(id > 0) || this.find(id)) id = 0;
+    const c = this.spawn(e.species, CRT_num(e.x, this._px), CRT_num(e.z, this._pz), {
+      id, tamed, level: CRT_num(e.level, 1), yaw: CRT_num(e.yaw, 0), name: e.name, mode: e.mode, saddled: !!e.saddled
+    });
+    if (!c) return null;
+    c.hp = clamp(CRT_num(e.hp, c.maxHp), 1, c.maxHp);
+    c.stamina = clamp(CRT_num(e.stamina, c.maxStamina), 0, c.maxStamina);
+    c.xp = Math.max(0, CRT_num(e.xp, 0));
+    c.ax = CRT_num(e.ax, c.pos.x); c.az = CRT_num(e.az, c.pos.z);
+    if (Array.isArray(e.inv)) c.inv.deserialize(e.inv);
+    if (!tamed) {
+      c.state = 'unconscious';
+      c.torpor = clamp(CRT_num(e.torpor, c.def.torporMax * 0.5), 1, c.def.torporMax);
+      c.tameProgress = clamp(CRT_num(e.tameProgress, 0), 0, 0.99);
+      c.tameEff = clamp(CRT_num(e.tameEff, 1), 0.3, 1);
+      for (let k = 0; k < 40; k++) c.model.update(0.1, this._animState(c));      // already lying when the game resumes
+    }
+    return c;
+  }
+
+  deserialize(d) {
+    if (!this._ready) return;
+    this._clear();
+    this._cachePlayer();
+    if (d && typeof d === 'object') {
+      const nid = CRT_num(d.nextId, 1);
+      if (nid > this._nextId) this._nextId = Math.floor(nid);
+      if (Array.isArray(d.tamed)) for (let i = 0; i < d.tamed.length; i++) this._restore(d.tamed[i], true);
+      if (Array.isArray(d.ko)) for (let i = 0; i < d.ko.length; i++) this._restore(d.ko[i], false);
+    }
+    this._populate();
+    G.events.emit('creaturesChanged');
+    G.events.emit('mountChanged', null);
+  }
+}

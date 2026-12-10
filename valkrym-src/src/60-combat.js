@@ -1,0 +1,1472 @@
+// VALKRYM — 60-combat.js
+// Melee with swing timing, harvesting through the world's node rules, bow + pooled arrow projectiles, mount attacks,
+// damage intake of the player (i-frames, shield, armor, knockback), pooled hit particles and floating numbers.
+// TAG for private top-level helpers: CMB_
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Tuning
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Bare hands are not an item (see core notes): weak punch, can pick bushes / ground pickups.
+const CMB_FIST = Object.freeze({
+  id: null, name: 'Fäuste', type: 'fist', tool: 'fist', dmg: 5, torpor: 0, range: 1.9, cooldown: 0.5,
+  woodMult: 0, stoneMult: 0, stamina: 2, knockback: 1, anim: 'swing'
+});
+
+const CMB_ARC_HALF = 0.873;             // melee arc ≈ 100° → ±50°
+const CMB_NODE_ARC_HALF = 0.96;         // nodes are a bit more forgiving (±55°)
+// A request this short before the cooldown ends is accepted. The player's auto-repeat asks again 0.03 s early and has
+// already counted the current frame (≤ 0.05 s) which this system has not → 0.085 guarantees a held button never stutters.
+const CMB_BUFFER = 0.085;
+const CMB_QUEUE = 0.3;                  // a click in the last 0.3 s of the cooldown is remembered and fires when it is over
+const CMB_MOUNT_QUEUE_AFTER = 0.5;      // mount attacks: a request after the first 0.5 s of the cooldown is remembered
+const CMB_CRIT_CHANCE = 0.07;
+const CMB_CRIT_MULT = 1.5;
+const CMB_BOW_DRAW = 0.75;              // duration of the 'shoot' overlay; the arrow leaves at Models.actionImpact.shoot
+const CMB_ARROW_GRAVITY = 9.0;          // m/s²
+const CMB_ARROW_LIFE = 6.0;             // max flight time (s)
+const CMB_ARROW_ZERO = 70;              // the aim ray is searched this far for the point the arrow is zeroed on (m)
+const CMB_ARROWS_NORMAL = 24;
+const CMB_ARROWS_TRANQ = 10;
+const CMB_RECOVER_MISS = 0.75;          // chance that a normal arrow that missed stays intact (walk over it to pick it up)
+const CMB_RECOVER_HIT = 0.4;            // chance that a normal arrow can be pulled out of a carcass
+const CMB_DROP_WINDOW = 0.95;           // item notifications: merge everything that arrives within this window (s)
+const CMB_DROP_MAX_HOLD = 2.4;          // … but never hold a line back longer than this
+const CMB_ARMOR_CAP = 0.75;
+const CMB_BLOCK_HALF = 1.3;             // shield covers ±75° in front
+
+// Per-species mount attacks. `reach` is measured beyond the mount's own radius, `arc` = half angle (rad),
+// `impact` = fraction of the attack animation at which the blow lands.
+const CMB_MOUNT = {
+  horse: { dmgMult: 0.6, reach: 1.5, arc: 0.7, maxHits: 1, knock: 4, stamina: 12, cooldown: 1.15, dur: 0.9, impact: 0.64,
+    nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.12, voice: 'neigh', voiceP: 0.2, pitch: 1.15 },
+  bear: { dmgMult: 1.2, reach: 2.2, arc: 1.15, maxHits: 3, knock: 6, stamina: 18, cooldown: 1.35, dur: 0.9, impact: 0.5,
+    nodeDmg: 42, yieldMult: 1.25, maxNodes: 3, branches: false, shake: 0.28, voice: 'growl', voiceP: 0.4, pitch: 0.8 },
+  mammoth: { dmgMult: 1.1, reach: 3.6, arc: 1.45, maxHits: 8, knock: 11, stamina: 26, cooldown: 2.0, dur: 1.1, impact: 0.52,
+    nodeDmg: 500, yieldMult: 2.6, maxNodes: 10, branches: true, shake: 0.5, voice: 'trumpet', voiceP: 0.22, pitch: 0.55 }
+};
+const CMB_MOUNT_DEFAULT = { dmgMult: 1, reach: 1.4, arc: 0.8, maxHits: 1, knock: 3, stamina: 10, cooldown: 1.2, dur: 0, impact: 0.5,
+  nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.12, voice: null, voiceP: 0, pitch: 1 };
+
+// particle palettes
+const CMB_PAL_WOOD = [0xb98a54, 0x8a6238, 0xd2a86e, 0x5d4024, 0xa07444];
+const CMB_PAL_STONE = [0x8b8d90, 0x6e7074, 0xa8aaad, 0x565a60];
+const CMB_PAL_IRON = [0x8a5a3c, 0x6e7074, 0xa0603a, 0x565a60];
+const CMB_PAL_LEAF = [0x4d7a34, 0x6a9a44, 0x35602a, 0x7fa650];
+const CMB_PAL_NARCO = [0x5a2a7a, 0x7a3fa0, 0x35602a, 0x432060];
+const CMB_PAL_FIBER = [0x7f9a4a, 0xa0b860, 0x5f7a38];
+const CMB_PAL_DIRT = [0x5a4632, 0x6e5a40, 0x47382a];
+const CMB_PAL_SPARK = [0xffc45a, 0xff9a2e, 0xffe6a0];
+const CMB_PAL_TORPOR = [0xb070ff, 0x8a4fd0, 0xd0a0ff];
+const CMB_PAL_DUST = [0xcfc4ae, 0xb8ad98, 0xe0d8c8];
+const CMB_PAL_SPRAY = [0xcfe4f0, 0xa8c8dc, 0xeaf4fa];
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Scratch objects + tiny helpers (module private)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const CMB_v1 = new THREE.Vector3();
+const CMB_v2 = new THREE.Vector3();
+const CMB_v3 = new THREE.Vector3();
+const CMB_v4 = new THREE.Vector3();
+const CMB_scl = new THREE.Vector3();
+const CMB_q1 = new THREE.Quaternion();
+const CMB_q2 = new THREE.Quaternion();
+const CMB_eul = new THREE.Euler();
+const CMB_m4 = new THREE.Matrix4();
+const CMB_col = new THREE.Color();
+const CMB_Z = new THREE.Vector3(0, 0, 1);
+const CMB_Y = new THREE.Vector3(0, 1, 0);
+const CMB_sfxOpt = { volume: 1, pitch: 1, pos: null };
+const CMB_sfxPos = new THREE.Vector3();
+// floating texts get their own small ring of vectors (the UI may keep the reference for a moment)
+const CMB_floatRing = [];
+let CMB_floatNext = 0;
+
+function CMB_num(v, def) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : def; }
+
+// One-shot sound; (x, y, z) optional world position.
+function CMB_sfx(name, volume, pitch, x, y, z) {
+  const a = G.audio;
+  if (!a || typeof a.play !== 'function') return;
+  CMB_sfxOpt.volume = volume === undefined ? 1 : volume;
+  CMB_sfxOpt.pitch = pitch === undefined ? 1 : pitch;
+  CMB_sfxOpt.pos = x === undefined ? null : CMB_sfxPos.set(x, y, z);
+  a.play(name, CMB_sfxOpt);
+}
+
+function CMB_notify(text, kind) {
+  const ui = G.ui;
+  if (ui && typeof ui.notify === 'function') ui.notify(text, kind);
+}
+
+function CMB_float(x, y, z, text, color) {
+  const ui = G.ui;
+  if (!ui || typeof ui.floatText !== 'function') return;
+  if (CMB_floatRing.length < 12) CMB_floatRing.push(new THREE.Vector3());
+  CMB_floatNext = (CMB_floatNext + 1) % CMB_floatRing.length;
+  ui.floatText(CMB_floatRing[CMB_floatNext].set(x, y, z), text, color);
+}
+
+function CMB_shake(amount) {
+  const p = G.player;
+  if (p && typeof p.shake === 'function' && amount > 0) p.shake(amount);
+}
+
+// First intersection of the segment o + d·t (t in 0..1) with a sphere; −1 if none.
+function CMB_segSphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, r) {
+  const mx = ox - cx, my = oy - cy, mz = oz - cz;
+  const c = mx * mx + my * my + mz * mz - r * r;
+  if (c <= 0) return 0;
+  const a = dx * dx + dy * dy + dz * dz;
+  if (a < 1e-10) return -1;
+  const b = mx * dx + my * dy + mz * dz;
+  if (b >= 0) return -1;
+  const disc = b * b - a * c;
+  if (disc < 0) return -1;
+  const t = (-b - Math.sqrt(disc)) / a;
+  return t <= 1 ? t : -1;
+}
+
+// Same in the xz plane against a circle (vertical cylinder of infinite height).
+function CMB_segCircle(ox, oz, dx, dz, cx, cz, r) {
+  const mx = ox - cx, mz = oz - cz;
+  const c = mx * mx + mz * mz - r * r;
+  if (c <= 0) return 0;
+  const a = dx * dx + dz * dz;
+  if (a < 1e-10) return -1;
+  const b = mx * dx + mz * dz;
+  if (b >= 0) return -1;
+  const disc = b * b - a * c;
+  if (disc < 0) return -1;
+  const t = (-b - Math.sqrt(disc)) / a;
+  return t <= 1 ? t : -1;
+}
+
+// Angle (rad, ≥ 0) between the flat direction (fx, fz) and the offset (dx, dz) of length d, reduced by the angle the
+// target's radius subtends → 0 means "the forward ray touches the target".
+function CMB_offAngle(dx, dz, d, fx, fz, r) {
+  if (d <= r || d < 1e-4) return 0;
+  let dot = (dx * fx + dz * fz) / d;
+  dot = dot > 1 ? 1 : (dot < -1 ? -1 : dot);
+  const a = Math.acos(dot) - Math.asin(r / d);
+  return a > 0 ? a : 0;
+}
+
+function CMB_isWoodNode(type) { return type === 'tree' || type === 'apple_tree'; }
+function CMB_isStoneNode(type) { return type === 'rock' || type === 'iron'; }
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Pooled particles: one InstancedMesh per look (chips, glowing sparks, soft puffs). No allocation after creation.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const CMB_P_STRIDE = 16;   // px py pz | vx vy vz | life max size | rx ry rz | wx wy wz | ground
+
+class CMB_ParticlePool {
+  // mode: 0 = tumbling chip (shrinks at the end), 1 = spark (aligned to its velocity), 2 = puff (swells, then fades by shrinking)
+  constructor(max, geometry, material, mode, gravity, drag, bounce) {
+    this.max = max;
+    this.mode = mode;
+    this.gravity = gravity;
+    this.drag = drag;
+    this.bounce = bounce;
+    this.data = new Float32Array(max * CMB_P_STRIDE);
+    this.alive = 0;
+    this.cursor = 0;
+    this.mesh = new THREE.InstancedMesh(geometry, material, max);
+    this.mesh.name = 'combatParticles' + mode;
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = false;
+    this.mesh.receiveShadow = false;
+    this.mesh.visible = false;
+    CMB_m4.makeScale(0, 0, 0);
+    CMB_col.setHex(0xffffff);
+    for (let i = 0; i < max; i++) { this.mesh.setMatrixAt(i, CMB_m4); this.mesh.setColorAt(i, CMB_col); }
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+
+  spawn(x, y, z, vx, vy, vz, size, life, color, ground) {
+    const d = this.data, max = this.max;
+    let i = this.cursor, found = -1;
+    for (let k = 0; k < max; k++) {
+      if (d[i * CMB_P_STRIDE + 6] <= 0) { found = i; break; }
+      i = (i + 1) % max;
+    }
+    if (found < 0) found = this.cursor; else this.alive++;      // pool full → overwrite the slot at the cursor
+    this.cursor = (found + 1) % max;
+    const o = found * CMB_P_STRIDE;
+    d[o] = x; d[o + 1] = y; d[o + 2] = z;
+    d[o + 3] = vx; d[o + 4] = vy; d[o + 5] = vz;
+    d[o + 6] = life; d[o + 7] = life; d[o + 8] = size;
+    d[o + 9] = Math.random() * 6.283; d[o + 10] = Math.random() * 6.283; d[o + 11] = Math.random() * 6.283;
+    d[o + 12] = (Math.random() - 0.5) * 22; d[o + 13] = (Math.random() - 0.5) * 22; d[o + 14] = (Math.random() - 0.5) * 22;
+    d[o + 15] = ground;
+    this.mesh.setColorAt(found, CMB_col.set(color));
+    this.mesh.instanceColor.needsUpdate = true;
+    this.mesh.visible = true;
+  }
+
+  update(dt) {
+    if (this.alive <= 0) return;
+    const d = this.data, max = this.max, mesh = this.mesh, mode = this.mode;
+    const g = this.gravity * dt, keep = Math.exp(-this.drag * dt);
+    let alive = 0;
+    for (let i = 0; i < max; i++) {
+      const o = i * CMB_P_STRIDE;
+      let life = d[o + 6];
+      if (life <= 0) continue;
+      life -= dt;
+      if (life <= 0) {
+        d[o + 6] = 0;
+        mesh.setMatrixAt(i, CMB_m4.makeScale(0, 0, 0));
+        continue;
+      }
+      d[o + 6] = life;
+      alive++;
+      let vx = d[o + 3] * keep, vy = d[o + 4] * keep - g, vz = d[o + 5] * keep;
+      let x = d[o] + vx * dt, y = d[o + 1] + vy * dt, z = d[o + 2] + vz * dt;
+      const ground = d[o + 15];
+      if (this.bounce && y < ground + 0.02) {
+        y = ground + 0.02;
+        if (vy < -1.2) { vy = -vy * 0.32; vx *= 0.55; vz *= 0.55; }
+        else { vy = 0; vx *= 0.7; vz *= 0.7; d[o + 12] *= 0.6; d[o + 13] *= 0.6; d[o + 14] *= 0.6; }
+      }
+      d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = vx; d[o + 4] = vy; d[o + 5] = vz;
+      const u = 1 - life / d[o + 7];                         // 0 → 1 over the lifetime
+      const size = d[o + 8];
+      let s;
+      if (mode === 2) {                                       // puff: swell quickly, then shrink away
+        s = u < 0.35 ? size * (0.35 + 0.65 * (u / 0.35)) * 1.0 : size * (1 + (u - 0.35) * 0.5) * (1 - (u - 0.35) / 0.65);
+        if (s < 0.001) s = 0.001;
+        CMB_q1.identity();
+        CMB_scl.set(s, s * 0.85, s);
+      } else if (mode === 1) {                                // spark: streak along its velocity
+        s = size * (1 - u);
+        const sp = Math.sqrt(vx * vx + vy * vy + vz * vz);
+        if (sp > 1e-3) CMB_q1.setFromUnitVectors(CMB_Z, CMB_v4.set(vx / sp, vy / sp, vz / sp)); else CMB_q1.identity();
+        CMB_scl.set(s, s, s * (1 + sp * 0.22));
+      } else {                                                // chip: tumble
+        s = u > 0.7 ? size * (1 - (u - 0.7) / 0.3) : size;
+        if (s < 0.001) s = 0.001;
+        d[o + 9] += d[o + 12] * dt; d[o + 10] += d[o + 13] * dt; d[o + 11] += d[o + 14] * dt;
+        CMB_q1.setFromEuler(CMB_eul.set(d[o + 9], d[o + 10], d[o + 11]));
+        CMB_scl.set(s, s, s);
+      }
+      mesh.setMatrixAt(i, CMB_m4.compose(CMB_v4.set(x, y, z), CMB_q1, CMB_scl));
+    }
+    this.alive = alive;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (alive === 0) mesh.visible = false;
+  }
+
+  clear() {
+    const d = this.data;
+    CMB_m4.makeScale(0, 0, 0);
+    for (let i = 0; i < this.max; i++) { d[i * CMB_P_STRIDE + 6] = 0; this.mesh.setMatrixAt(i, CMB_m4); }
+    this.alive = 0;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    this.mesh.visible = false;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// CombatSystem
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+class CombatSystem {
+  constructor() {
+    // read-only state other modules (HUD) may look at
+    this.cooldown = 0;                 // seconds until the next player attack is accepted
+    this.cooldownMax = 0.5;            // length of the running cooldown
+    this.drawing = false;              // the bow is being drawn
+    this.mountCooldown = 0;
+    this.arrows = [];                  // pooled projectiles (see spawnArrow)
+    this.lastHit = null;               // last creature the player damaged (for a HUD target frame, optional)
+    this._meleeOpts = { aim: null };   // reused options for the melee target search
+    this._queuedQuiet = false;         // the buffered request came from a held button (no "exhausted" hint)
+    this.refusal = '';                 // why the last playerAttack() / mountAttack() returned false: 'busy' | 'stamina' | 'ammo'
+    this.lastHitTime = -100;
+    this.time = 0;                     // own running clock (s)
+
+    // pending player action (melee impact / bow release)
+    this._pend = 0;                    // 0 none | 1 melee | 2 bow
+    this._pendT = 0;
+    this._pendItem = null;
+    this._pendAmmo = 'arrow';
+    this._queued = false;              // buffered attack request (fires when the cooldown ends)
+    // pending mount attack
+    this._mPend = false;
+    this._mPendT = 0;
+    this._mMount = null;
+    this._mCfg = null;
+    this._mQueue = null;               // buffered mount attack request (the mount it was asked for)
+    this._mCdMax = 1;
+    this._voiceT = -100;
+
+    // aggregated item notifications
+    this._drops = [];                  // [{id, count}] (objects are reused)
+    this._dropN = 0;
+    this._dropTimer = 0;
+    this._dropAge = 0;
+
+    // throttled hints: key → time of the last notification
+    this._hints = { axe: -100, pick: -100, full: -100, tired: -100, noammo: -100, swap: -100, mtired: -100, dodge: -100 };
+
+    // scratch buffers
+    this._nodeBuf = [];
+    this._hitBuf = [];
+    this._scoreBuf = new Float32Array(48);
+
+    // created in init()
+    this._root = null;
+    this._chips = null;
+    this._sparks = null;
+    this._puffs = null;
+    this._ready = false;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // init
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  init() {
+    if (this._ready) return;
+    const root = new THREE.Group();
+    root.name = 'combat';
+    this._root = root;
+
+    // arrows
+    for (let i = 0; i < CMB_ARROWS_NORMAL + CMB_ARROWS_TRANQ; i++) {
+      const tranq = i >= CMB_ARROWS_NORMAL;
+      const mesh = Models.createArrow(tranq);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      root.add(mesh);
+      this.arrows.push({
+        active: false, stuck: false, tranq, mesh, pos: mesh.position, vel: new THREE.Vector3(),
+        dmg: 0, torpor: 0, life: 0, age: 0, stuckT: 0, stuckAge: 0, source: 'player', recover: false, canRecover: false,
+        creature: null, node: null, offX: 0, offY: 0, offZ: 0, yaw0: 0, q0: new THREE.Quaternion()
+      });
+    }
+
+    // particles (own materials: instance colours, never touch the shared Mats)
+    const chipGeo = new THREE.TetrahedronGeometry(1, 0);
+    chipGeo.scale(1, 0.4, 0.7);
+    const chipMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+    this._chips = new CMB_ParticlePool(96, chipGeo, chipMat, 0, 13, 0.6, true);
+
+    const sparkGeo = new THREE.OctahedronGeometry(1, 0);
+    sparkGeo.scale(0.24, 0.24, 1);
+    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this._sparks = new CMB_ParticlePool(64, sparkGeo, sparkMat, 1, 9, 1.6, false);
+
+    const puffGeo = new THREE.IcosahedronGeometry(1, 1);
+    const puffMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.42, depthWrite: false });
+    this._puffs = new CMB_ParticlePool(40, puffGeo, puffMat, 2, -0.6, 2.6, false);
+
+    root.add(this._chips.mesh, this._sparks.mesh, this._puffs.mesh);
+    G.scene.add(root);
+
+    G.events.on('loaded', () => this.reset());
+    G.events.on('playerDied', () => this._cancelPending());
+    G.events.on('playerRespawned', () => { this._cancelPending(); this.cooldown = 0.3; });
+    this._ready = true;
+  }
+
+  // Clears every dynamic thing (arrows, particles, timers). Called after a save was loaded.
+  reset() {
+    this._cancelPending();
+    this.cooldown = 0; this.mountCooldown = 0;
+    this._mPend = false; this._mMount = null; this._mCfg = null; this._mQueue = null;
+    for (let i = 0; i < this.arrows.length; i++) this._freeArrow(this.arrows[i]);
+    if (this._chips) { this._chips.clear(); this._sparks.clear(); this._puffs.clear(); }
+    this._dropN = 0; this._dropTimer = 0; this._dropAge = 0;
+    this.lastHit = null;
+  }
+
+  _cancelPending() {
+    this._pend = 0; this._pendItem = null; this.drawing = false; this._queued = false; this._mQueue = null;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // frame
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  update(dt) {
+    if (!(dt > 0)) return;
+    if (dt > 0.1) dt = 0.1;
+    this.time += dt;
+    if (this.cooldown > 0) { this.cooldown -= dt; if (this.cooldown < 0) this.cooldown = 0; }
+    if (this.mountCooldown > 0) { this.mountCooldown -= dt; if (this.mountCooldown < 0) this.mountCooldown = 0; }
+
+    if (this._pend) {
+      this._pendT -= dt;
+      if (this._pendT <= 0) {
+        const kind = this._pend;
+        this._pend = 0;
+        this.drawing = false;
+        if (kind === 1) this._resolveMelee(); else this._releaseBow();
+        this._pendItem = null;
+      }
+    }
+    if (this._mPend) {
+      this._mPendT -= dt;
+      if (this._mPendT <= 0) { this._mPend = false; this._resolveMount(); this._mMount = null; }
+    }
+    // buffered requests fire the moment their cooldown is over
+    if (this._queued && this.cooldown <= 0 && !this._pend) { this._queued = false; this.playerAttack(this._queuedQuiet); }
+    if (this._mQueue && this.mountCooldown <= 0 && !this._mPend) {
+      const m = this._mQueue, p = G.player;
+      this._mQueue = null;
+      if (p && p.mount === m) this.mountAttack(m, this._queuedQuiet);
+    }
+
+    if (this._ready) {
+      this._updateArrows(dt);
+      this._chips.update(dt);
+      this._sparks.update(dt);
+      this._puffs.update(dt);
+    }
+
+    if (this._dropN > 0) {
+      this._dropTimer -= dt;
+      this._dropAge += dt;
+      if (this._dropTimer <= 0 || this._dropAge >= CMB_DROP_MAX_HOLD) this._flushDrops();
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // small shared helpers
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Notification that repeats at most every `gap` seconds.
+  _hint(key, text, kind, gap) {
+    if (this.time - this._hints[key] < gap) return false;
+    this._hints[key] = this.time;
+    CMB_notify(text, kind);
+    return true;
+  }
+
+  // What the player strikes with: the held tool / weapon, otherwise bare fists.
+  _weapon(p) {
+    const it = p.heldItem();
+    return it && (it.type === 'tool' || it.type === 'weapon') && it.cooldown > 0 ? it : CMB_FIST;
+  }
+
+  // Camera-flat attack direction into CMB_v1 (falls back to the model's facing).
+  _forward(p) {
+    const f = p.getForward(CMB_v1);
+    let l = Math.sqrt(f.x * f.x + f.z * f.z);
+    if (!(l > 1e-4)) { f.set(Math.sin(p.yaw || 0), 0, Math.cos(p.yaw || 0)); l = 1; }
+    f.x /= l; f.z /= l; f.y = 0;
+    return f;
+  }
+
+  _ground(x, z, y) {
+    let h = G.world.getHeight(x, z);
+    const b = G.building;
+    if (b && b.pieces && b.pieces.length && typeof b.getFloorHeight === 'function') {
+      const f = b.getFloorHeight(x, z, y);
+      if (f > h && f === f) h = f;
+    }
+    return h;
+  }
+
+  // ── items + aggregated notifications ──────────────────────────────────────────────────────
+  // Puts items into the player's inventory (overflow into `spill`, e.g. the mount's saddle bags). Returns the count taken.
+  _give(id, count, spill) {
+    count = Math.floor(count);
+    if (!(count > 0)) return 0;
+    let left = G.inv.add(id, count);
+    if (left > 0 && spill && typeof spill.add === 'function') left = spill.add(id, left);
+    const took = count - left;
+    if (took > 0) this._queueDrop(id, took);
+    if (left > 0 && this._hint('full', 'Inventar voll', 'warn', 3)) CMB_sfx('error', 0.5);
+    return took;
+  }
+
+  _giveAll(drops, spill, now) {
+    if (!drops) return;
+    for (let i = 0; i < drops.length; i++) { const d = drops[i]; if (d) this._give(d.id, d.count, spill); }
+    if (now && this._dropN > 0 && this._dropTimer > 0.12) this._dropTimer = 0.12;
+  }
+
+  _queueDrop(id, n) {
+    const list = this._drops;
+    for (let i = 0; i < this._dropN; i++) {
+      if (list[i].id === id) { list[i].count += n; this._dropTimer = CMB_DROP_WINDOW; return; }
+    }
+    if (this._dropN >= list.length) list.push({ id: null, count: 0 });
+    const e = list[this._dropN++];
+    e.id = id; e.count = n;
+    if (this._dropN === 1) this._dropAge = 0;
+    this._dropTimer = CMB_DROP_WINDOW;
+  }
+
+  _flushDrops() {
+    let text = '';
+    for (let i = 0; i < this._dropN; i++) {
+      const e = this._drops[i];
+      if (e.count > 0) text += (text ? ', ' : '') + '+' + e.count + ' ' + itemName(e.id);
+      e.count = 0;
+    }
+    this._dropN = 0; this._dropTimer = 0; this._dropAge = 0;
+    if (text) CMB_notify(text, 'item');
+  }
+
+  // ── particle bursts ───────────────────────────────────────────────────────────────────────
+  // Chips flying off a struck surface: (dx, dz) = unit direction back towards the attacker.
+  _burstChips(x, y, z, dx, dz, n, pal, speed, size) {
+    const pool = this._chips;
+    if (!pool) return;
+    const ground = G.world.getHeight(x, z);
+    for (let i = 0; i < n; i++) {
+      const k = 0.25 + Math.random() * 0.75, side = (Math.random() - 0.5) * 1.5;
+      const vx = (dx * k - dz * side) * speed + (Math.random() - 0.5) * 0.8;
+      const vz = (dz * k + dx * side) * speed + (Math.random() - 0.5) * 0.8;
+      const vy = 1.0 + Math.random() * 2.6;
+      pool.spawn(x + (Math.random() - 0.5) * 0.16, y + (Math.random() - 0.5) * 0.2, z + (Math.random() - 0.5) * 0.16,
+        vx, vy, vz, size * (0.6 + Math.random() * 0.8), 0.7 + Math.random() * 0.6, pal[(Math.random() * pal.length) | 0], ground);
+    }
+  }
+
+  _burstSparks(x, y, z, dx, dz, n, pal, speed) {
+    const pool = this._sparks;
+    if (!pool) return;
+    for (let i = 0; i < n; i++) {
+      const k = 0.2 + Math.random() * 0.8, side = (Math.random() - 0.5) * 1.8;
+      pool.spawn(x, y, z, (dx * k - dz * side) * speed, (Math.random() * 1.1 - 0.15) * speed, (dz * k + dx * side) * speed,
+        0.06 + Math.random() * 0.05, 0.22 + Math.random() * 0.3, pal[(Math.random() * pal.length) | 0], 0);
+    }
+  }
+
+  _burstPuffs(x, y, z, n, pal, size, spread) {
+    const pool = this._puffs;
+    if (!pool) return;
+    for (let i = 0; i < n; i++) {
+      pool.spawn(x + (Math.random() - 0.5) * spread, y + (Math.random() - 0.5) * spread * 0.6, z + (Math.random() - 0.5) * spread,
+        (Math.random() - 0.5) * 1.6, 0.3 + Math.random() * 0.9, (Math.random() - 0.5) * 1.6,
+        size * (0.7 + Math.random() * 0.6), 0.4 + Math.random() * 0.3, pal[(Math.random() * pal.length) | 0], 0);
+    }
+  }
+
+  // Blood-less hit feedback on a creature: dust puffs + a few tufts in its coat colour (purple shimmer for torpor).
+  _burstHit(x, y, z, dx, dz, def, torpor, strength) {
+    this._burstPuffs(x, y, z, 2 + (strength > 1 ? 1 : 0), torpor ? CMB_PAL_TORPOR : CMB_PAL_DUST, 0.2 + 0.08 * strength, 0.3);
+    const pool = this._chips;
+    if (pool) {
+      const ground = G.world.getHeight(x, z);
+      const col = def && def.color ? def.color : 0x6b4a2e;
+      const n = 3 + Math.round(strength * 2);
+      for (let i = 0; i < n; i++) {
+        const side = (Math.random() - 0.5) * 2;
+        pool.spawn(x, y, z, (-dx * 0.5 - dz * side) * 2.2, 1 + Math.random() * 2.4, (-dz * 0.5 + dx * side) * 2.2,
+          0.035 + Math.random() * 0.04, 0.5 + Math.random() * 0.4, col, ground);
+      }
+    }
+    if (torpor) this._burstSparks(x, y, z, -dx, -dz, 5, CMB_PAL_TORPOR, 2.2);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // target selection
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Best creature in an arc in front of (x, z): direction (fx, fz) must be unit length. Options:
+  // { exclude: Creature, tamed: false (include tamed), unconscious: true (allow knocked-out ones; they need a tighter aim),
+  //   aim: Vector3 (crosshair origin: a knocked-out animal is only struck when the flat crosshair ray passes through it,
+  //   so chopping the tree next to a sleeping tame-to-be never hurts it) }
+  nearestTarget(pos, fx, fz, range, halfArc = CMB_ARC_HALF, opts = null) {
+    const cs = G.creatures;
+    const list = cs && cs.list;
+    if (!list || !pos) return null;
+    const exclude = opts && opts.exclude ? opts.exclude : null;
+    const withTamed = !!(opts && opts.tamed);
+    const withKO = !opts || opts.unconscious !== false;
+    const aim = opts && opts.aim ? opts.aim : null;
+    const px = pos.x, py = pos.y, pz = pos.z;
+    let best = null, bestScore = 1e9;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c || c === exclude || c.alive === false || c.state === 'dead' || !c.pos || !c.def) continue;
+      if (c.tamed && !withTamed) continue;
+      const ko = c.state === 'unconscious';
+      if (ko && !withKO) continue;
+      const r = c.def.radius > 0 ? c.def.radius : 0.6;
+      const dx = c.pos.x - px, dz = c.pos.z - pz;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      const edge = d > r ? d - r : 0;
+      if (edge > range) continue;
+      const dy = c.pos.y - py;
+      if (dy > 2.4 || dy < -((c.def.height || 1.5) + 1.6)) continue;
+      const ang = CMB_offAngle(dx, dz, d, fx, fz, r);
+      if (edge > 0.3 && ang > (ko ? Math.min(halfArc, 0.45) : halfArc)) continue;
+      if (ko && aim) {
+        const ax = c.pos.x - aim.x, az = c.pos.z - aim.z;
+        let perp = ax * fz - az * fx; if (perp < 0) perp = -perp;
+        if (ax * fx + az * fz <= 0 || perp > r + 0.25) continue;
+      }
+      const score = edge + ang * 1.5 + (ko ? 0.6 : 0);
+      if (score >= bestScore) continue;
+      // no blade bites through a wall, a palisade or a closed door (same rule as for the animals' attacks)
+      if (pos === G.player.pos && typeof cs.structureBetween === 'function' && cs.structureBetween('player', c)) continue;
+      bestScore = score; best = c;
+    }
+    return best;
+  }
+
+  // Best resource node in reach for this hand item; prefers what the crosshair points at and what the tool is made for.
+  _pickNode(item, p, fx, fz) {
+    const px = p.pos.x, py = p.pos.y, pz = p.pos.z, reach = item.range;
+    const list = G.world.nodesNear(px, pz, reach + 2.4, this._nodeBuf);
+    if (!list || !list.length) return null;
+    const o = p.getAimOrigin(CMB_v2);
+    const cox = o.x, coz = o.z;
+    const tool = item.tool;
+    let best = null, bestScore = 1e9;
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      if (!n || !n.alive || !n.pos) continue;
+      const type = n.type;
+      const r = n.radius > 0 ? n.radius : 0.3;
+      const dx = n.pos.x - px, dz = n.pos.z - pz;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      const edge = d > r ? d - r : 0;
+      if (edge > reach) continue;
+      const dy = n.pos.y - py;
+      if (dy > 2.2 || dy < -2.6) continue;
+      const ang = CMB_offAngle(dx, dz, d, fx, fz, r);
+      if (edge > 0.35 && ang > CMB_NODE_ARC_HALF) continue;
+      // does the crosshair ray (flat) pass through it?
+      const ax = n.pos.x - cox, az = n.pos.z - coz;
+      const along = ax * fx + az * fz;
+      let perp = ax * fz - az * fx; if (perp < 0) perp = -perp;
+      const aimed = along > 0 && perp < r + 0.3;
+      let suited;
+      if (CMB_isWoodNode(type)) suited = tool === 'axe' || (type === 'apple_tree' && n.fruit !== false);
+      else if (CMB_isStoneNode(type)) suited = tool === 'pick';
+      else suited = true;
+      const score = edge + ang * 1.6 - (aimed ? 2.5 : 0) - (suited ? 0.9 : 0);
+      if (score < bestScore) { bestScore = score; best = n; }
+    }
+    return best;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // player attack
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // `quiet`: no "too exhausted" hint (a held button that keeps asking). After a `false`, `refusal` says why:
+  // 'busy' (cooldown / swing in progress / cannot attack now), 'stamina' (comes back by itself) or 'ammo'.
+  playerAttack(quiet = false) {
+    const p = G.player;
+    this.refusal = 'busy';
+    if (!p || p.dead || p.mount || p.boat || p.swimming || p.rolling) return false;
+    if (this.cooldown > CMB_BUFFER) {
+      if (this.cooldown <= CMB_QUEUE) { this._queued = true; this._queuedQuiet = quiet; this.refusal = ''; return true; }   // buffered click: fires when the cooldown ends
+      return false;
+    }
+    if (this._pend) return false;
+    this._queued = false;
+    const item = this._weapon(p);
+    if (item.tool === 'bow') {
+      const ok = this._startBow(item, p, quiet);
+      if (ok) this.refusal = '';
+      return ok;
+    }
+
+    const cost = CMB_num(item.stamina, 0) * G.craft.staminaCostMult();
+    if (!p.useStamina(cost)) {
+      this.refusal = 'stamina';
+      if (!quiet && this._hint('tired', 'Du bist zu erschöpft zum Zuschlagen', 'warn', 3)) CMB_sfx('error', 0.35);
+      return false;
+    }
+    const anim = item.anim || (item.tool === 'axe' || item.tool === 'pick' ? 'chop' : (item.tool === 'spear' ? 'stab' : 'swing'));
+    const dur = clamp(item.cooldown * 0.85, 0.32, 0.62);
+    const frac = Models.actionImpact && Models.actionImpact[anim] > 0 ? Models.actionImpact[anim] : 0.42;
+    if (p.model) p.model.play(anim, dur);
+    CMB_sfx('swing', item === CMB_FIST ? 0.45 : 0.75, clamp(1.35 - CMB_num(item.weight, 1) * 0.13, 0.8, 1.3) * (0.95 + Math.random() * 0.1));
+    this._pend = 1;
+    this._pendT = dur * frac;
+    this._pendItem = item;
+    this.cooldownMax = Math.max(0.12, item.cooldown);
+    this.cooldown = this.cooldownMax;
+    this.refusal = '';
+    return true;
+  }
+
+  // The blow lands: creature in the arc first (a knocked-out one only under the crosshair), otherwise the best node in reach.
+  _resolveMelee() {
+    const p = G.player, item = this._pendItem;
+    if (!p || !item || p.dead || p.mount || p.boat) return;
+    if (this._weapon(p) !== item) return;                       // switched the hotbar mid-swing → the blow is void
+    const f = this._forward(p);
+    const fx = f.x, fz = f.z;
+    const opts = this._meleeOpts;
+    opts.aim = p.getAimOrigin(CMB_v2);
+    const c = this.nearestTarget(p.pos, fx, fz, item.range, CMB_ARC_HALF, opts);
+    if (c) { this._strikeCreature(c, item, p, fx, fz); return; }
+    const n = this._pickNode(item, p, fx, fz);
+    if (n) this._strikeNode(n, item, p, fx, fz);
+  }
+
+  _strikeCreature(c, item, p, fx, fz) {
+    const def = c.def, r = def.radius > 0 ? def.radius : 0.6;
+    let dx = c.pos.x - p.pos.x, dz = c.pos.z - p.pos.z;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d > 1e-4) { dx /= d; dz /= d; } else { dx = fx; dz = fz; }
+    const bonus = CMB_num(G.craft.skillBonus('weapons'), 1);
+    let dmg = CMB_num(item.dmg, 0) * CMB_num(p.attr && p.attr.melee, 1) * bonus * (0.94 + Math.random() * 0.12);
+    const crit = item !== CMB_FIST && Math.random() < CMB_CRIT_CHANCE;
+    if (crit) dmg *= CMB_CRIT_MULT;
+    const torpor = item.torpor > 0 ? item.torpor * bonus : 0;
+    const ko = c.state === 'unconscious';
+    const res = G.creatures.damage(c, dmg, { torpor, source: 'player', knockback: CMB_num(item.knockback, 0), dirX: dx, dirZ: dz });
+
+    const hx = c.pos.x - dx * r * 0.7, hz = c.pos.z - dz * r * 0.7;
+    const hy = c.pos.y + (ko ? r * 0.7 : (def.height || 1.4) * 0.6);
+    const strength = clamp(dmg / 25, 0.3, 2);
+    CMB_sfx('hit', 0.9, clamp(1.2 - r * 0.22, 0.6, 1.15) * (0.94 + Math.random() * 0.12), hx, hy, hz);
+    this._burstHit(hx, hy, hz, dx, dz, def, torpor > 0, strength);
+    if (item.tool === 'torch') this._burstSparks(hx, hy, hz, -dx, -dz, 6, CMB_PAL_SPARK, 2.6);   // embers fly off the torch
+    this._floatDamage(c, dmg, torpor, crit, res);
+    CMB_shake(0.1 + Math.min(0.22, dmg / 170) + (crit ? 0.1 : 0));
+    const killed = !!(res && res.killed);
+    G.craft.addSkillXP('weapons', 3 + dmg * 0.06 + (killed ? (def.xp || 0) * 0.2 : 0));
+    this.lastHit = killed ? null : c;
+    this.lastHitTime = this.time;
+  }
+
+  // Floating numbers above a creature: damage in warm white (crit: gold), torpor in purple.
+  _floatDamage(c, dmg, torpor, crit, res) {
+    const def = c.def;
+    const x = c.pos.x + (Math.random() - 0.5) * 0.4, z = c.pos.z + (Math.random() - 0.5) * 0.4;
+    const y = c.pos.y + (c.state === 'unconscious' ? (def.radius || 0.6) * 1.4 : (def.height || 1.4)) + 0.25;
+    const shown = Math.round(dmg);
+    if (shown >= 1) CMB_float(x, y, z, crit ? shown + '!' : String(shown), crit ? '#ffb648' : '#ffe6c4');
+    if (torpor > 0) {
+      // animals that cannot be tamed shrug the poison off
+      if (def.tameable === false) CMB_float(x, y + 0.42, z, 'Immun', '#a99bb8');
+      else CMB_float(x, y + 0.42, z, '+' + Math.max(1, Math.round(torpor)) + ' Betäubung', '#c792ff');
+    }
+    if (res && res.knockedOut) CMB_float(x, y + 0.84, z, 'Bewusstlos!', '#c792ff');
+  }
+
+  _strikeNode(n, item, p, fx, fz) {
+    const type = n.type;
+    const wood = CMB_isWoodNode(type), stone = CMB_isStoneNode(type);
+    let mult = 1;
+    if (wood) mult = CMB_num(item.woodMult, 0) * CMB_num(G.craft.skillBonus('woodcutting'), 1);
+    else if (stone) mult = CMB_num(item.stoneMult, 0) * CMB_num(G.craft.skillBonus('mining'), 1);
+    const r = n.radius > 0 ? n.radius : 0.3;
+    // direction from the node back to the player (chips fly this way)
+    let ux = p.pos.x - n.pos.x, uz = p.pos.z - n.pos.z;
+    const d = Math.sqrt(ux * ux + uz * uz);
+    if (d > 1e-4) { ux /= d; uz /= d; } else { ux = -fx; uz = -fz; }
+    const solid = wood || stone;
+    // where the tool head lands: ~0.85 m in front of the player, but never deep inside / far off the node
+    const hd = Math.min(d, clamp(d - 0.85, r * 0.95, r + 0.45));
+    const hx = n.pos.x + ux * hd, hz = n.pos.z + uz * hd;
+    const hy = solid ? n.pos.y + clamp(p.pos.y + 1.15 - n.pos.y, 0.3, stone ? Math.max(0.4, r * 1.1) : 2.0) : n.pos.y + (type.indexOf('pickup') === 0 ? 0.12 : 0.5);
+
+    // Holzfällen also bites deeper: half of the yield bonus (+3 % per skill level) goes into the axe damage, so trees
+    // fall faster. The world pays wood per hit point removed, so this changes the time per tree, not its yield.
+    let dmg = CMB_num(item.dmg, 0);
+    if (wood && item.tool === 'axe') dmg *= 1 + 0.5 * (CMB_num(G.craft.skillBonus('woodcutting'), 1) - 1);
+    const res = G.world.damageNode(n, dmg, item.tool, mult > 0 ? mult : 1);
+    if (!res || !res.effective) {
+      // wrong tool: dull thud, a little dust, and a hint once in a while
+      CMB_sfx('hit', 0.3, 0.65, hx, hy, hz);
+      this._burstPuffs(hx, hy, hz, 1, CMB_PAL_DUST, 0.14, 0.1);
+      CMB_shake(0.05);
+      if (wood) this._hint('axe', 'Dafür brauchst du eine Axt', 'warn', 4);
+      else if (stone) this._hint('pick', 'Dafür brauchst du eine Spitzhacke', 'warn', 4);
+      return;
+    }
+    const destroyed = !!res.destroyed;
+    const gathered = !solid || (type === 'apple_tree' && item.tool !== 'axe');   // picked by hand / shaken loose
+    if (gathered) {
+      CMB_sfx('pickup', 0.8, 0.95 + Math.random() * 0.12, hx, hy, hz);
+      const pal = type === 'narco_bush' ? CMB_PAL_NARCO : (type === 'fiber_plant' ? CMB_PAL_FIBER :
+        (type === 'pickup_stone' || type === 'pickup_flint' ? CMB_PAL_STONE : (type === 'pickup_branch' ? CMB_PAL_WOOD : CMB_PAL_LEAF)));
+      this._burstChips(hx, type === 'apple_tree' ? n.pos.y + 2.2 : hy, hz, ux, uz, type.indexOf('pickup') === 0 ? 3 : 7, pal, 1.3, 0.07);
+      G.craft.addXP(type.indexOf('pickup') === 0 ? 1 : 2);
+    } else if (wood) {
+      CMB_sfx(res.sound || 'chop', 1, 0.92 + Math.random() * 0.16, hx, hy, hz);
+      this._burstChips(hx, hy, hz, ux, uz, destroyed ? 14 : 7, CMB_PAL_WOOD, 2.6, 0.065);
+      if (destroyed) this._burstPuffs(hx, n.pos.y + 0.4, hz, 3, CMB_PAL_DUST, 0.35, 0.8);
+      G.craft.addXP(destroyed ? 6 : 1);
+      G.craft.addSkillXP('woodcutting', destroyed ? 8 : 2);
+      CMB_shake(destroyed ? 0.2 : 0.09);
+    } else {
+      const iron = type === 'iron';
+      CMB_sfx(res.sound || 'mine', 1, (iron ? 0.86 : 0.96) + Math.random() * 0.14, hx, hy, hz);
+      this._burstChips(hx, hy, hz, ux, uz, destroyed ? 14 : 6, iron ? CMB_PAL_IRON : CMB_PAL_STONE, 2.8, 0.065);
+      this._burstSparks(hx, hy, hz, ux, uz, iron ? 10 : 6, CMB_PAL_SPARK, 4.2);
+      if (destroyed) {
+        CMB_sfx('mine', 0.9, 0.58, hx, hy, hz);                 // the boulder crumbles
+        this._burstPuffs(hx, n.pos.y + 0.4, hz, 4, CMB_PAL_DUST, 0.4, 1.0);
+      }
+      G.craft.addXP(destroyed ? (iron ? 9 : 6) : (iron ? 2 : 1));
+      G.craft.addSkillXP('mining', (destroyed ? 8 : 2) + (iron ? 1 : 0));
+      CMB_shake(destroyed ? 0.22 : 0.1);
+    }
+    this._giveAll(res.drops, null, destroyed);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // bow
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _startBow(item, p, quiet) {
+    const inv = G.inv;
+    let ammo = p.ammoType === 'tranq_arrow' ? 'tranq_arrow' : 'arrow';
+    if (inv.count(ammo) <= 0) {
+      const other = ammo === 'arrow' ? 'tranq_arrow' : 'arrow';
+      if (inv.count(other) <= 0) {
+        this.refusal = 'ammo';
+        if (this._hint('noammo', 'Keine Pfeile im Köcher', 'warn', 2.5)) CMB_sfx('error', 0.5);
+        return false;
+      }
+      this._hint('swap', ammo === 'arrow' ? 'Keine Pfeile mehr – Betäubungspfeile eingelegt' : 'Keine Betäubungspfeile mehr – Pfeile eingelegt', 'warn', 1);
+      ammo = other;
+      p.ammoType = other;
+      G.events.emit('hotbarChanged', p.hotbarIndex);
+    }
+    const cost = CMB_num(item.stamina, 0) * G.craft.staminaCostMult();
+    if (!p.useStamina(cost)) {
+      this.refusal = 'stamina';
+      if (!quiet && this._hint('tired', 'Du bist zu erschöpft, um den Bogen zu spannen', 'warn', 3)) CMB_sfx('error', 0.35);
+      return false;
+    }
+    const frac = Models.actionImpact && Models.actionImpact.shoot > 0 ? Models.actionImpact.shoot : 0.58;
+    if (p.model) p.model.play('shoot', CMB_BOW_DRAW);
+    this._pend = 2;
+    this._pendT = CMB_BOW_DRAW * frac;
+    this._pendItem = item;
+    this._pendAmmo = ammo;
+    this.drawing = true;
+    this.cooldownMax = Math.max(CMB_BOW_DRAW * frac + 0.1, CMB_num(item.cooldown, 0.9));
+    this.cooldown = this.cooldownMax;
+    return true;
+  }
+
+  // The string is loosed: take the arrow out of the quiver and send it to where the crosshair points.
+  _releaseBow() {
+    const p = G.player, item = this._pendItem;
+    if (!p || !item || p.dead || p.mount || p.boat || p.swimming) return;
+    if (this._weapon(p) !== item) return;
+    let ammo = this._pendAmmo;
+    if (!G.inv.remove(ammo, 1)) {
+      ammo = ammo === 'arrow' ? 'tranq_arrow' : 'arrow';
+      if (!G.inv.remove(ammo, 1)) return;
+    }
+    const def = ITEMS[ammo];
+    const bonus = CMB_num(G.craft.skillBonus('weapons'), 1);
+    const speed = CMB_num(item.projectileSpeed, 45);
+
+    // arrow leaves at chest height, slightly to the right (bow hand side) and in front of the archer
+    const f = this._forward(p);
+    const fx = f.x, fz = f.z;
+    const origin = CMB_v2.set(p.pos.x + fx * 0.55 - fz * 0.18, p.pos.y + 1.42, p.pos.z + fz * 0.55 + fx * 0.18);
+    const aim = this._aimPoint(p, CMB_v3);
+    const dir = CMB_v1.copy(aim).sub(origin);
+    const dist = dir.length();
+    const ad = p.getAimDir(CMB_v4);
+    if (dist > 1.5 && dir.dot(ad) > dist * 0.25) {
+      // ballistic compensation: the arrow is zeroed on the aimed point (fixed launch speed → iterate the flight time)
+      const tx = dir.x, ty = dir.y, tz = dir.z;
+      let t = dist / speed;
+      for (let k = 0; k < 3; k++) {
+        const vy = ty / t + 0.5 * CMB_ARROW_GRAVITY * t;
+        const v = Math.sqrt((tx * tx + tz * tz) / (t * t) + vy * vy);
+        t *= v / speed;
+      }
+      dir.set(tx / t, ty / t + 0.5 * CMB_ARROW_GRAVITY * t, tz / t);
+    } else if (ad.lengthSq() > 1e-6) dir.copy(ad);
+    else dir.set(fx, 0, fz);
+
+    this.spawnArrow(origin, dir, {
+      tranq: ammo === 'tranq_arrow', dmg: (CMB_num(def.dmg, 0) + CMB_num(item.dmg, 0)) * bonus,
+      torpor: CMB_num(def.torpor, 0) * bonus, speed, source: 'player', recover: true
+    });
+    CMB_sfx('bow', 0.9, 0.96 + Math.random() * 0.1);
+    CMB_shake(0.04);
+  }
+
+  // Point the crosshair ray hits first (creature, terrain or sea), at most CMB_ARROW_ZERO metres out.
+  _aimPoint(p, out) {
+    const o = p.getAimOrigin(out);
+    const ox = o.x, oy = o.y, oz = o.z;
+    const d = p.getAimDir(CMB_v4);
+    let dx = d.x, dy = d.y, dz = d.z;
+    const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(dl > 1e-5)) { dx = Math.sin(p.yaw || 0); dy = 0; dz = Math.cos(p.yaw || 0); } else { dx /= dl; dy /= dl; dz /= dl; }
+    // start searching just beyond the archer (the camera sits behind him)
+    let s0 = (p.pos.x - ox) * dx + (p.pos.y + 1.4 - oy) * dy + (p.pos.z - oz) * dz;
+    s0 = (s0 > 0 ? s0 : 0) + 0.8;
+    let best = s0 + CMB_ARROW_ZERO;
+    const list = G.creatures && G.creatures.list;
+    if (list) {
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.alive === false || c.state === 'dead' || c.tamed || c === p.mount || !c.pos || !c.def) continue;
+        const r = this._bodyRadius(c);
+        const mx = c.pos.x - ox, my = c.pos.y + this._bodyCenter(c) - oy, mz = c.pos.z - oz;
+        const tc = mx * dx + my * dy + mz * dz;
+        if (tc < s0 || tc - r > best) continue;
+        const perp2 = mx * mx + my * my + mz * mz - tc * tc;
+        if (perp2 > r * r) continue;
+        const s = Math.max(s0, tc - Math.sqrt(r * r - perp2) * 0.5);   // aim a little inside the body
+        if (s < best) best = s;
+      }
+    }
+    const w = G.world;
+    let prev = s0;
+    for (let s = s0; s <= best; s += 1.5) {
+      // trunks and boulders the crosshair rests on (third-person parallax: the arrow must converge on them, not behind them)
+      if (s > s0) {
+        const step = s - prev, qx = ox + dx * prev, qy = oy + dy * prev, qz = oz + dz * prev;
+        const near = w.nodesNear(qx + dx * step * 0.5, qz + dz * step * 0.5, 2.4, this._nodeBuf);
+        for (let i = 0; near && i < near.length; i++) {
+          const n = near[i];
+          if (!n || !n.alive || !n.pos) continue;
+          const type = n.type;
+          let t = -1;
+          if (type === 'rock' || type === 'iron') {
+            t = CMB_segSphere(qx, qy, qz, dx * step, dy * step, dz * step, n.pos.x, n.pos.y + n.radius * 0.35, n.pos.z, n.radius * 0.95);
+          } else if (type === 'tree' || type === 'apple_tree') {
+            t = CMB_segCircle(qx, qz, dx * step, dz * step, n.pos.x, n.pos.z, n.radius * 0.8);
+            if (t >= 0) { const y = qy + dy * step * t - n.pos.y; if (y < -0.5 || y > (type === 'tree' ? 7.5 : 2.6)) t = -1; }
+          }
+          if (t >= 0 && prev + step * t < best) best = prev + step * t;
+        }
+        if (best < s) {
+          const hb = w.getHeight(ox + dx * best, oz + dz * best);
+          if (oy + dy * best >= (hb > WATER_LEVEL ? hb : WATER_LEVEL)) break;   // the node is hit before the ground
+        }
+      }
+      const h = w.getHeight(ox + dx * s, oz + dz * s);
+      if (oy + dy * s < (h > WATER_LEVEL ? h : WATER_LEVEL)) {
+        let a = prev, b = s;
+        for (let k = 0; k < 5; k++) {
+          const m = (a + b) * 0.5, hm = w.getHeight(ox + dx * m, oz + dz * m);
+          if (oy + dy * m < (hm > WATER_LEVEL ? hm : WATER_LEVEL)) b = m; else a = m;
+        }
+        best = b;
+        break;
+      }
+      prev = s;
+    }
+    return out.set(ox + dx * best, oy + dy * best, oz + dz * best);
+  }
+
+  // Bounding sphere used for projectile hits (generous: arrows are hard enough to land).
+  _bodyRadius(c) {
+    const def = c.def, r = def.radius > 0 ? def.radius : 0.6;
+    if (c.state === 'unconscious') return r * 1.05;
+    const h = def.height > 0 ? def.height : 1.4;
+    return Math.max(r * 1.05, h * 0.5);
+  }
+
+  _bodyCenter(c) {
+    const def = c.def;
+    if (c.state === 'unconscious') return (def.radius > 0 ? def.radius : 0.6) * 0.7;
+    return (def.height > 0 ? def.height : 1.4) * 0.55;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // arrows
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Launches a pooled arrow. `dir` need not be normalised. Options: { tranq, dmg, torpor, speed = 45, source = 'player',
+  // recover = true (normal arrows may be picked up again) }. Returns the projectile record (or null before init()).
+  spawnArrow(origin, dir, opts = null) {
+    if (!this._ready || !origin || !dir) return null;
+    const o = opts || {};
+    const tranq = !!o.tranq;
+    let dx = dir.x, dy = dir.y, dz = dir.z;
+    const l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(l > 1e-6) || !(origin.x === origin.x) || !(origin.y === origin.y) || !(origin.z === origin.z)) return null;
+    dx /= l; dy /= l; dz /= l;
+    const base = ITEMS[tranq ? 'tranq_arrow' : 'arrow'];
+    const speed = clamp(CMB_num(o.speed, 45), 5, 120);
+    const a = this._allocArrow(tranq);
+    a.active = true; a.stuck = false;
+    a.pos.set(origin.x, origin.y, origin.z);
+    a.vel.set(dx * speed, dy * speed, dz * speed);
+    a.dmg = Math.max(0, CMB_num(o.dmg, base ? base.dmg : 0));
+    a.torpor = Math.max(0, CMB_num(o.torpor, base ? base.torpor : 0));
+    a.life = CMB_ARROW_LIFE; a.age = 0; a.stuckT = 0; a.stuckAge = 0;
+    a.source = o.source === undefined ? 'player' : o.source;
+    a.canRecover = !tranq && o.recover !== false && a.source === 'player';
+    a.recover = false;
+    a.creature = null; a.node = null;
+    a.mesh.scale.set(1, 1, 1);
+    a.mesh.quaternion.setFromUnitVectors(CMB_Z, CMB_v4.set(dx, dy, dz));
+    a.mesh.visible = true;
+    return a;
+  }
+
+  _allocArrow(tranq) {
+    const arr = this.arrows;
+    let lost = null, lostT = 1e9, stuck = null, stuckT = 1e9, old = null, oldAge = -1;
+    for (let i = 0; i < arr.length; i++) {
+      const a = arr[i];
+      if (a.tranq !== tranq) continue;
+      if (!a.active) return a;
+      if (a.stuck) {
+        if (!a.recover) { if (a.stuckT < lostT) { lostT = a.stuckT; lost = a; } }
+        else if (a.stuckT < stuckT) { stuckT = a.stuckT; stuck = a; }
+      } else if (a.age > oldAge) { oldAge = a.age; old = a; }
+    }
+    // pool exhausted: recycle a broken stuck arrow, then the oldest stuck one, then the oldest in flight
+    const a = lost || stuck || old;
+    this._freeArrow(a);
+    return a;
+  }
+
+  _freeArrow(a) {
+    a.active = false; a.stuck = false; a.creature = null; a.node = null; a.recover = false;
+    a.mesh.visible = false;
+  }
+
+  _recoverArrow(a) {
+    if (this._give('arrow', 1, null) > 0) CMB_sfx('pickup', 0.5, 1.25);
+    this._freeArrow(a);
+  }
+
+  _updateArrows(dt) {
+    const arr = this.arrows;
+    for (let i = 0; i < arr.length; i++) {
+      const a = arr[i];
+      if (!a.active) continue;
+      if (a.stuck) this._updateStuck(a, dt); else this._flyArrow(a, dt);
+    }
+  }
+
+  _updateStuck(a, dt) {
+    a.stuckT -= dt;
+    a.stuckAge += dt;
+    const c = a.creature;
+    if (c) {
+      if (c.alive === false || c.state === 'dead' || c.state === 'unconscious') {
+        // pulled out of the carcass together with the loot / falls out when the animal drops
+        if (a.recover) this._recoverArrow(a); else this._freeArrow(a);
+        return;
+      }
+      const dyaw = (c.yaw || 0) - a.yaw0, cs = Math.cos(dyaw), sn = Math.sin(dyaw);
+      a.pos.set(c.pos.x + a.offX * cs + a.offZ * sn, c.pos.y + a.offY, c.pos.z - a.offX * sn + a.offZ * cs);
+      a.mesh.quaternion.copy(CMB_q2.setFromAxisAngle(CMB_Y, dyaw)).multiply(a.q0);
+    } else {
+      if (a.node && !a.node.alive) {                            // the tree it stuck in was felled
+        if (a.recover) this._recoverArrow(a); else this._freeArrow(a);
+        return;
+      }
+      if (a.recover && a.stuckAge > 0.6) {
+        const p = G.player;
+        if (p && !p.dead && p.pos) {
+          const dx = p.pos.x - a.pos.x, dz = p.pos.z - a.pos.z, dy = a.pos.y - p.pos.y;
+          if (dx * dx + dz * dz < 2.9 && dy > -1.5 && dy < 3.2) { this._recoverArrow(a); return; }
+        }
+      }
+    }
+    if (a.stuckT <= 0) { this._freeArrow(a); return; }
+    if (a.stuckT < 0.35) { const s = Math.max(0.02, a.stuckT / 0.35); a.mesh.scale.set(s, s, s); }
+  }
+
+  _flyArrow(a, dt) {
+    a.life -= dt; a.age += dt;
+    const pos = a.pos, vel = a.vel, w = G.world;
+    const ox = pos.x, oy = pos.y, oz = pos.z;
+    vel.y -= CMB_ARROW_GRAVITY * dt;
+    const sx = vel.x * dt, sy = vel.y * dt, sz = vel.z * dt;
+    const ex = ox + sx, ey = oy + sy, ez = oz + sz;
+    const lim = WORLD_SIZE * 0.5 + 60;
+    if (a.life <= 0 || !(ex === ex) || !(ey === ey) || !(ez === ez) || ey < -40 || ex > lim || ex < -lim || ez > lim || ez < -lim) {
+      this._freeArrow(a);
+      return;
+    }
+    const segXZ = Math.sqrt(sx * sx + sz * sz);
+    let tHit = 2, kind = 0, hitC = null, hitN = null;
+
+    // 1) creatures (the archer's own animals are never hit)
+    const list = G.creatures && G.creatures.list;
+    if (list) {
+      const p = G.player, mine = a.source === 'player';
+      const mount = p ? p.mount : null;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c === a.source || c === mount || c.alive === false || c.state === 'dead' || !c.pos || !c.def) continue;
+        if (mine && c.tamed) continue;
+        const r = this._bodyRadius(c);
+        const qx = c.pos.x - ox, qz = c.pos.z - oz, reach = r + segXZ + 0.5;
+        if (qx * qx + qz * qz > reach * reach) continue;
+        const t = CMB_segSphere(ox, oy, oz, sx, sy, sz, c.pos.x, c.pos.y + this._bodyCenter(c), c.pos.z, r);
+        if (t >= 0 && t < tHit) { tHit = t; kind = 1; hitC = c; }
+      }
+    }
+
+    // 2) solid resource nodes (trunks, boulders)
+    const nodes = w.nodesNear(ox + sx * 0.5, oz + sz * 0.5, segXZ * 0.5 + 2.6, this._nodeBuf);
+    if (nodes) {
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (!n || !n.alive || !n.pos) continue;
+        const type = n.type;
+        let t = -1;
+        if (type === 'rock' || type === 'iron') {
+          t = CMB_segSphere(ox, oy, oz, sx, sy, sz, n.pos.x, n.pos.y + n.radius * 0.35, n.pos.z, n.radius * 0.95);
+        } else if (type === 'tree' || type === 'apple_tree') {
+          t = CMB_segCircle(ox, oz, sx, sz, n.pos.x, n.pos.z, n.radius * 0.8);
+          if (t >= 0) {
+            const y = oy + sy * t - n.pos.y;
+            if (y < -0.5 || y > (type === 'tree' ? 7.5 : 2.6)) t = -1;
+          }
+        }
+        if (t >= 0 && t < tHit) { tHit = t; kind = 2; hitN = n; }
+      }
+    }
+
+    // 3) the sea
+    if (ey < WATER_LEVEL && oy >= WATER_LEVEL && w.getHeight(ex, ez) < WATER_LEVEL - 0.1) {
+      const t = (oy - WATER_LEVEL) / (oy - ey);
+      if (t < tHit) { tHit = t; kind = 4; }
+    }
+
+    // 4) ground / foundation decks
+    if (ey <= this._ground(ex, ez, ey + 0.5)) {
+      let lo = 0, hi = 1;
+      if (oy <= this._ground(ox, oz, oy + 0.5)) hi = 0;
+      else {
+        for (let k = 0; k < 4; k++) {
+          const m = (lo + hi) * 0.5, my = oy + sy * m;
+          if (my <= this._ground(ox + sx * m, oz + sz * m, my + 0.5)) hi = m; else lo = m;
+        }
+      }
+      if (hi < tHit) { tHit = hi; kind = 3; }
+    }
+
+    // 5) walls, palisades, closed doors, roofs, furniture: the whole step is tested as a segment, so a fast arrow
+    //    cannot skip a 0.24 m wall between two frames
+    const b = G.building;
+    if (b && b.pieces && b.pieces.length) {
+      const segLen = Math.sqrt(sx * sx + sy * sy + sz * sz);
+      if (segLen > 1e-6) {
+        const t = b.raycast(ox, oy, oz, sx / segLen, sy / segLen, sz / segLen, segLen, 0.03, 0) / segLen;
+        if (t < tHit) { tHit = t; kind = 5; }
+      }
+    }
+
+    if (kind === 0) {
+      pos.set(ex, ey, ez);
+      const sp = Math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+      if (sp > 1e-4) a.mesh.quaternion.setFromUnitVectors(CMB_Z, CMB_v4.set(vel.x / sp, vel.y / sp, vel.z / sp));
+      return;
+    }
+
+    // ── impact ──────────────────────────────────────────────────────────────────────────────
+    const hx = ox + sx * tHit, hy = oy + sy * tHit, hz = oz + sz * tHit;
+    const sp = Math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z) || 1;
+    const dx = vel.x / sp, dy = vel.y / sp, dz = vel.z / sp;
+    a.mesh.quaternion.setFromUnitVectors(CMB_Z, CMB_v4.set(dx, dy, dz));
+    let fl = Math.sqrt(dx * dx + dz * dz), bx = 0, bz = 0;        // flat direction back along the flight path
+    if (fl > 1e-4) { bx = -dx / fl; bz = -dz / fl; } else { fl = 0; bx = 0; bz = 1; }
+
+    if (kind === 1) { this._arrowHitCreature(a, hitC, hx, hy, hz, dx, dy, dz); return; }
+    if (kind === 4) {
+      CMB_sfx('splash', 0.45, 1.5, hx, WATER_LEVEL, hz);
+      this._burstPuffs(hx, WATER_LEVEL + 0.1, hz, 3, CMB_PAL_SPRAY, 0.16, 0.25);
+      this._freeArrow(a);
+      return;
+    }
+    // sticks: shaft centre a bit behind the point of impact (the tip is 0.41 m ahead of the origin)
+    pos.set(hx - dx * 0.29, hy - dy * 0.29, hz - dz * 0.29);
+    a.stuck = true;
+    a.creature = null;
+    a.node = null;
+    a.recover = a.canRecover && Math.random() < CMB_RECOVER_MISS;
+    if (kind === 2) {
+      const stone = hitN.type === 'rock' || hitN.type === 'iron';
+      CMB_sfx('arrowHit', 0.8, stone ? 1.3 : 0.95 + Math.random() * 0.1, hx, hy, hz);
+      if (stone) {                                              // shatters on rock
+        this._burstSparks(hx, hy, hz, bx, bz, 4, CMB_PAL_SPARK, 3.5);
+        this._burstChips(hx, hy, hz, bx, bz, 4, CMB_PAL_WOOD, 2.2, 0.05);
+        this._freeArrow(a);
+        return;
+      }
+      a.node = hitN;
+      this._burstChips(hx, hy, hz, bx, bz, 4, CMB_PAL_WOOD, 1.8, 0.05);
+    } else if (kind === 5) {
+      CMB_sfx('arrowHit', 0.8, 0.9 + Math.random() * 0.1, hx, hy, hz);
+      this._burstChips(hx, hy, hz, bx, bz, 4, CMB_PAL_WOOD, 1.8, 0.05);
+    } else {
+      CMB_sfx('arrowHit', 0.5, 0.75 + Math.random() * 0.1, hx, hy, hz);
+      this._burstPuffs(hx, hy + 0.08, hz, 2, CMB_PAL_DUST, 0.16, 0.15);
+      this._burstChips(hx, hy + 0.05, hz, bx, bz, 3, CMB_PAL_DIRT, 1.6, 0.05);
+    }
+    a.stuckT = a.recover ? 40 : (a.tranq ? 5 : 3);
+  }
+
+  _arrowHitCreature(a, c, hx, hy, hz, dx, dy, dz) {
+    const def = c.def, mine = a.source === 'player';
+    const dmg = a.dmg * (0.95 + Math.random() * 0.1), torpor = a.torpor;
+    let fl = Math.sqrt(dx * dx + dz * dz), kx = 0, kz = 0;
+    if (fl > 1e-4) { kx = dx / fl; kz = dz / fl; }
+    const yaw0 = c.yaw || 0;
+    const res = G.creatures.damage(c, dmg, { torpor, source: a.source, knockback: a.tranq ? 0.3 : 1.2, dirX: kx, dirZ: kz });
+    const killed = !!(res && res.killed), down = killed || !!(res && res.knockedOut) || c.alive === false || c.state === 'dead' || c.state === 'unconscious';
+
+    CMB_sfx('arrowHit', 0.95, 1.05 + Math.random() * 0.12, hx, hy, hz);
+    this._burstHit(hx, hy, hz, kx, kz, def, torpor > 0, clamp(dmg / 25, 0.3, 1.6));
+    this._floatDamage(c, dmg, torpor, false, res);
+    if (mine) {
+      G.craft.addSkillXP('weapons', 4 + dmg * 0.06 + (killed ? (def.xp || 0) * 0.2 : 0));
+      CMB_shake(0.05);
+      this.lastHit = killed ? null : c;
+      this.lastHitTime = this.time;
+    }
+    const recover = a.canRecover && Math.random() < CMB_RECOVER_HIT;
+    if (down) {
+      a.recover = recover;
+      if (recover) this._recoverArrow(a); else this._freeArrow(a);
+      return;
+    }
+    // stays in the animal and moves with it
+    const depth = Math.min(0.45, this._bodyRadius(c) * 0.4);
+    const ax = hx + dx * depth - dx * 0.29, ay = hy + dy * depth - dy * 0.29, az = hz + dz * depth - dz * 0.29;
+    a.pos.set(ax, ay, az);
+    a.stuck = true;
+    a.creature = c;
+    a.node = null;
+    a.recover = recover;
+    a.offX = ax - c.pos.x; a.offY = ay - c.pos.y; a.offZ = az - c.pos.z;
+    a.yaw0 = yaw0;
+    a.q0.copy(a.mesh.quaternion);
+    a.stuckT = recover ? 14 : 5;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // mount attack
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  mountAttack(mount, quiet = false) {
+    this.refusal = 'busy';
+    if (!mount || mount.alive === false || mount.state === 'dead' || mount.state === 'unconscious' || !mount.pos) return false;
+    if (this.mountCooldown > CMB_BUFFER) {
+      // asked again late in the cooldown (held button / impatient click) → strike as soon as it is over
+      if (this._mCdMax - this.mountCooldown >= CMB_MOUNT_QUEUE_AFTER) { this._mQueue = mount; this._queuedQuiet = quiet; this.refusal = ''; return true; }
+      return false;
+    }
+    if (this._mPend) return false;
+    this._mQueue = null;
+    const def = mount.def || CREATURE_DEFS[mount.species];
+    if (!def) return false;
+    const cfg = CMB_MOUNT[mount.species || def.id] || CMB_MOUNT_DEFAULT;
+    const st = CMB_num(mount.stamina, cfg.stamina);
+    if (st < cfg.stamina) {
+      this.refusal = 'stamina';
+      if (!quiet && this._hint('mtired', (mount.name || def.name) + ' ist zu erschöpft', 'warn', 3)) CMB_sfx('error', 0.35);
+      return false;
+    }
+    if (typeof mount.stamina === 'number') mount.stamina = st - cfg.stamina;
+    const dur = cfg.dur > 0 ? cfg.dur : clamp(CMB_num(def.attackCooldown, 1.2) * 0.5, 0.5, 1.1);
+    if (mount.model && typeof mount.model.play === 'function') mount.model.play('attack', dur);
+    CMB_sfx('swing', 0.7, cfg.pitch * (0.95 + Math.random() * 0.1), mount.pos.x, mount.pos.y + 1, mount.pos.z);
+    if (cfg.voice && this.time - this._voiceT > 4 && Math.random() < cfg.voiceP) {
+      this._voiceT = this.time;
+      const roar = cfg.voice === 'growl' && Math.random() < 0.3;
+      CMB_sfx(roar ? 'bearRoar' : cfg.voice, roar ? 0.7 : 0.6, 0.95 + Math.random() * 0.1, mount.pos.x, mount.pos.y + 1, mount.pos.z);
+    }
+    this._mPend = true;
+    this._mPendT = dur * cfg.impact;
+    this._mMount = mount;
+    this._mCfg = cfg;
+    this.mountCooldown = cfg.cooldown;
+    this._mCdMax = cfg.cooldown;
+    this.refusal = '';
+    return true;
+  }
+
+  _resolveMount() {
+    const m = this._mMount, cfg = this._mCfg;
+    if (!m || !cfg || m.alive === false || m.state === 'dead' || m.state === 'unconscious' || !m.pos) return;
+    const def = m.def || CREATURE_DEFS[m.species];
+    if (!def) return;
+    const yaw = m.yaw || 0, fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const mx = m.pos.x, my = m.pos.y, mz = m.pos.z;
+    const mr = def.radius > 0 ? def.radius : 0.7;
+    const range = mr + cfg.reach;
+    const base = CMB_num(typeof m.dmgValue === 'function' ? m.dmgValue() : def.dmg, def.dmg || 10) * cfg.dmgMult;
+    let hits = 0;
+
+    // ── creatures in the arc (wild, conscious) ───────────────────────────────────────────────
+    const list = G.creatures && G.creatures.list;
+    const buf = this._hitBuf, score = this._scoreBuf;
+    buf.length = 0;
+    if (list) {
+      for (let i = 0; i < list.length && buf.length < score.length; i++) {
+        const c = list[i];
+        if (!c || c === m || c.tamed || c.alive === false || c.state === 'dead' || c.state === 'unconscious' || !c.pos || !c.def) continue;
+        const r = c.def.radius > 0 ? c.def.radius : 0.6;
+        const dx = c.pos.x - mx, dz = c.pos.z - mz;
+        const d = Math.sqrt(dx * dx + dz * dz);
+        const edge = d > r ? d - r : 0;
+        if (edge > range) continue;
+        const dy = c.pos.y - my;
+        if (dy > (def.height || 2) + 1 || dy < -((c.def.height || 1.5) + 2)) continue;
+        const ang = CMB_offAngle(dx, dz, d, fx, fz, r);
+        if (ang > cfg.arc && edge > mr + 0.2) continue;
+        if (typeof G.creatures.structureBetween === 'function' && G.creatures.structureBetween(m, c)) continue;   // not through walls
+        score[buf.length] = edge + ang * 1.5;
+        buf.push(c);
+      }
+    }
+    for (let k = 0; k < cfg.maxHits && buf.length > 0; k++) {
+      let bi = -1, bs = 1e9;
+      for (let i = 0; i < buf.length; i++) if (buf[i] && score[i] < bs) { bs = score[i]; bi = i; }
+      if (bi < 0) break;
+      const c = buf[bi];
+      buf[bi] = null;
+      let dx = c.pos.x - mx, dz = c.pos.z - mz;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d > 1e-4) { dx /= d; dz /= d; } else { dx = fx; dz = fz; }
+      const dmg = base * (0.92 + Math.random() * 0.16);
+      const r = c.def.radius > 0 ? c.def.radius : 0.6;
+      const hx = c.pos.x - dx * r * 0.7, hy = c.pos.y + (c.def.height || 1.4) * 0.55, hz = c.pos.z - dz * r * 0.7;
+      const res = G.creatures.damage(c, dmg, { torpor: 0, source: m, knockback: cfg.knock, dirX: dx, dirZ: dz });
+      CMB_sfx('hit', 1, clamp(1.05 - mr * 0.2, 0.55, 1) * (0.94 + Math.random() * 0.12), hx, hy, hz);
+      this._burstHit(hx, hy, hz, dx, dz, c.def, false, clamp(dmg / 25, 0.5, 2));
+      this._floatDamage(c, dmg, 0, false, res);
+      hits++;
+    }
+    buf.length = 0;
+    if (hits > 0) G.craft.addSkillXP('beastmaster', 2 * hits);
+
+    // ── nodes: paws and tusks tear through wood and brush ────────────────────────────────────
+    let felled = 0, struck = 0;
+    if (cfg.maxNodes > 0) {
+      const ym = cfg.yieldMult * CMB_num(G.craft.skillBonus('beastmaster'), 1);
+      const nodes = G.world.nodesNear(mx, mz, range + 1.5, this._nodeBuf);
+      for (let i = 0; nodes && i < nodes.length && struck < cfg.maxNodes; i++) {
+        const n = nodes[i];
+        if (!n || !n.alive || !n.pos) continue;
+        const type = n.type;
+        const wood = CMB_isWoodNode(type);
+        if (!wood && type !== 'bush' && type !== 'narco_bush' && type !== 'fiber_plant' && !(cfg.branches && type === 'pickup_branch')) continue;
+        const r = n.radius > 0 ? n.radius : 0.3;
+        const dx = n.pos.x - mx, dz = n.pos.z - mz;
+        const d = Math.sqrt(dx * dx + dz * dz);
+        const edge = d > r ? d - r : 0;
+        if (edge > range) continue;
+        const dy = n.pos.y - my;
+        if (dy > 3 || dy < -4) continue;
+        if (CMB_offAngle(dx, dz, d, fx, fz, r) > cfg.arc && edge > mr + 0.2) continue;
+        const res = G.world.damageNode(n, cfg.nodeDmg, 'axe', ym);
+        if (!res || !res.effective) continue;
+        struck++;
+        const ux = d > 1e-4 ? -dx / d : -fx, uz = d > 1e-4 ? -dz / d : -fz;
+        const hx = n.pos.x + ux * r, hz = n.pos.z + uz * r, hy = n.pos.y + (wood ? 1.3 : 0.5);
+        if (wood) {
+          if (res.destroyed) felled++;
+          CMB_sfx(res.sound || 'chop', 0.9, 0.7 + Math.random() * 0.12, hx, hy, hz);
+          this._burstChips(hx, hy, hz, ux, uz, res.destroyed ? 12 : 7, CMB_PAL_WOOD, 3.2, 0.1);
+          G.craft.addXP(res.destroyed ? 3 : 1);
+        } else {
+          this._burstChips(hx, hy, hz, ux, uz, 6, type === 'narco_bush' ? CMB_PAL_NARCO : (type === 'fiber_plant' ? CMB_PAL_FIBER : CMB_PAL_LEAF), 2, 0.075);
+          G.craft.addXP(1);
+        }
+        this._giveAll(res.drops, m.inv || null, true);
+      }
+    }
+
+    // ── feel ─────────────────────────────────────────────────────────────────────────────────
+    const rider = G.player && G.player.mount === m;
+    if (hits > 0 || struck > 0) {
+      if (rider) CMB_shake(cfg.shake);
+      if (struck > 0 && hits === 0) CMB_sfx('pickup', 0.5, 0.8, mx, my, mz);
+      if (cfg === CMB_MOUNT.mammoth) {
+        // the sweep ploughs up dirt in front of the tusks
+        const cx = mx + fx * (mr + 1.6), cz = mz + fz * (mr + 1.6);
+        this._burstPuffs(cx, G.world.getHeight(cx, cz) + 0.4, cz, 4, CMB_PAL_DUST, 0.55, 2.4);
+        if (felled > 0) CMB_sfx('stomp', 0.5, 1.1, cx, my, cz);
+      }
+    } else if (rider) CMB_shake(cfg.shake * 0.25);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // damage intake of the player
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // source: attacking Creature (or anything with .pos / x,z), or null. Returns the hp actually lost by the player.
+  damagePlayer(amount, source = null) {
+    const p = G.player;
+    amount = CMB_num(amount, 0);
+    if (!p || p.dead || !(amount > 0)) return 0;
+
+    // riding: the mount takes the hit
+    if (p.mount) {
+      const m = p.mount;
+      if (G.creatures && typeof G.creatures.damage === 'function') G.creatures.damage(m, amount, { source });
+      CMB_shake(clamp(amount / 90, 0.06, 0.3));
+      return 0;
+    }
+    if (p.invulnerable) {
+      if (p.rolling && this.time - this._hints.dodge > 0.6) {
+        this._hints.dodge = this.time;
+        CMB_float(p.pos.x, p.pos.y + 2.1, p.pos.z, 'Ausgewichen', '#bfe3ff');
+      }
+      return 0;
+    }
+
+    // where does the blow come from?
+    let dirX = 0, dirZ = 0, hasDir = false;
+    const sp = source && typeof source === 'object' ? (source.pos || source) : null;
+    if (sp && typeof sp.x === 'number' && typeof sp.z === 'number') {
+      const dx = sp.x - p.pos.x, dz = sp.z - p.pos.z, d = Math.sqrt(dx * dx + dz * dz);
+      if (d > 1e-3 && d === d) { dirX = dx / d; dirZ = dz / d; hasDir = true; }
+    }
+    const yaw = p.yaw || 0, faceX = Math.sin(yaw), faceZ = Math.cos(yaw);
+
+    // shield
+    let dmg = amount, blocked = false, broken = false;
+    const shield = p.blocking && p.equip && p.equip.shield ? ITEMS[p.equip.shield] : null;
+    if (shield && shield.block > 0) {
+      // an attacker standing inside the player counts as "in front"
+      const front = hasDir ? (dirX * faceX + dirZ * faceZ) >= Math.cos(CMB_BLOCK_HALF) : !!source;
+      if (front) {
+        const cost = CMB_num(shield.stamina, 8) * clamp(amount / 20, 0.6, 2.2) * G.craft.staminaCostMult();
+        if (p.useStamina(cost)) { dmg *= 1 - clamp(shield.block, 0, 1); blocked = true; }
+        else {
+          p.useStamina(cost, true);                             // guard broken: drains what is left
+          dmg *= 1 - clamp(shield.block, 0, 1) * 0.4;
+          blocked = true; broken = true;
+        }
+        const bx = p.pos.x + faceX * 0.55, by = p.pos.y + 1.2, bz = p.pos.z + faceZ * 0.55;
+        CMB_sfx('block', broken ? 1 : 0.9, broken ? 0.7 : 0.95 + Math.random() * 0.12, bx, by, bz);
+        this._burstSparks(bx, by, bz, faceX, faceZ, 5, CMB_PAL_SPARK, 3);
+        this._burstChips(bx, by, bz, faceX, faceZ, 4, CMB_PAL_WOOD, 2, 0.05);
+        CMB_float(p.pos.x, p.pos.y + 2.15, p.pos.z, broken ? 'Deckung gebrochen!' : 'Geblockt', broken ? '#ffb648' : '#cfd8e6');
+      }
+    }
+
+    // armor: body + head, capped
+    let armor = 0;
+    const eq = p.equip;
+    if (eq) {
+      const body = eq.body ? ITEMS[eq.body] : null, head = eq.head ? ITEMS[eq.head] : null;
+      if (body && body.armor > 0) armor += body.armor;
+      if (head && head.armor > 0) armor += head.armor;
+    }
+    if (armor > CMB_ARMOR_CAP) armor = CMB_ARMOR_CAP;
+    dmg *= 1 - armor;
+    if (!(dmg > 0)) dmg = 0;
+
+    // knockback (before the damage: a killing blow still shoves the body)
+    const kb = source && source.def ? CMB_num(source.def.knockback, 2) : 2;
+    if (hasDir && kb > 0 && p.vel) {
+      const k = clamp(kb * 0.9, 0, 9) * (blocked ? 0.35 : 1);
+      p.vel.x -= dirX * k; p.vel.z -= dirZ * k;
+      const l = Math.sqrt(p.vel.x * p.vel.x + p.vel.z * p.vel.z);
+      if (l > 12) { p.vel.x *= 12 / l; p.vel.z *= 12 / l; }
+    }
+
+    if (dmg > 0) {
+      p.applyDamage(dmg);
+      if (!blocked || dmg >= 4) CMB_sfx('hurt', clamp(0.5 + dmg / 40, 0.5, 1), 0.95 + Math.random() * 0.1);
+      const ui = G.ui;
+      if (ui && typeof ui.flashDamage === 'function') ui.flashDamage();
+      if (dmg >= 1) CMB_float(p.pos.x + (Math.random() - 0.5) * 0.3, p.pos.y + 1.95, p.pos.z + (Math.random() - 0.5) * 0.3, '-' + Math.round(dmg), '#ff5a4a');
+      if (hasDir && !blocked) this._burstPuffs(p.pos.x + dirX * 0.3, p.pos.y + 1.2, p.pos.z + dirZ * 0.3, 2, CMB_PAL_DUST, 0.16, 0.2);
+    }
+    return dmg;
+  }
+}

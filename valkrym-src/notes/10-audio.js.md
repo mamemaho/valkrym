@@ -1,0 +1,48 @@
+# 10-audio.js — notes (extensions / assumptions; nothing in the contract was removed or renamed)
+
+Contract §6 is implemented as written (`class AudioEngine`; top-level names: `AudioEngine` + `AUD_*` only).
+
+## Things other modules should know
+
+- **`init()` without a user gesture is a silent no-op that "arms" the engine.** Browsers refuse to start an
+  AudioContext created outside a gesture and log a console warning, so `init()` only creates the context when
+  `navigator.userActivation` reports an activation (or a gesture was seen). Calling it at page load (loop init) is
+  therefore safe; the start click's `init()` creates the context. If `init()` was called too early, the first real
+  gesture (pointerdown / mousedown / keydown / touchend) creates it. `init()` returns `true` once a context exists.
+- For that the engine binds **passive, capturing window listeners** (`pointerdown`, `mousedown`, `keydown`,
+  `touchend`) and `visibilitychange`. They read no gameplay input: they only create / resume the AudioContext, and a
+  hidden tab suspends the audio clock (resumed when the tab is visible again).
+- Consequence: after the first gesture the **ambience (surf / wind / drone) is already audible behind the start
+  screen** (driven from `G.player.pos` at the spawn). Wildlife calls only happen once `G.state.started`.
+- `play()` returns `true` if a voice was actually started (`false`: unknown name, muted, rate-limited, out of range,
+  voice cap, context not running). `opts` may be `undefined`/`null`; `undefined` fields fall back to the defaults.
+- Rate limit per name (30 ms … 2 s, e.g. `step` 90 ms, `horn` 1.2 s): repeated `horn` calls for multi-level-ups /
+  level-up + taming in one frame collapse into one horn. Voice cap 24; signature sounds (`horn`, `levelup`,
+  `skillup`, `rune`, `hurt`, `death`, `stomp`, `treefall`, `bearRoar`, `trumpet`, `torporDown`) may steal a voice from
+  chatter (`step`, `hoof`, `swing`, …).
+- **Range**: positional sounds fade out at 60 m as the contract says, except sounds that are meant to carry:
+  `growl`/`torporDown` 72 m, `mammothStep`/`neigh` 78 m, `treefall` 90 m, `stomp`/`bearRoar` 96 m, `trumpet` 120 m,
+  `howl`/`horn`/`levelup` 132 m. Distant sounds are duller and wetter (reverb), and panned left/right relative to
+  `G.camera` (listener position = `G.player.pos`).
+- `treefall` is timed to the world's falling animation: creak for ~1.4 s, crash when the trunk lands (+1.45 s).
+- Master volume uses a perceptual curve (`gain = volume^1.6`); default `volume = 0.8`. `setVolume`, `setMuted`
+  return the new value; `toggleMute()` returns the new muted state (contract).
+
+## What `update(dt)` reads (all optional / guarded)
+
+`G.player.pos`, `G.player.boat`, `G.player.swimming`, `G.player.torchLight.intensity` (a burning hand torch crackles
+quietly), `G.world.getHeight` (40 samples every 0.2 s on 5 rings around the player; falls back to the distance from
+the island centre vs `WORLD_RADIUS`), `G.world.springs` (ponds are not surf), `G.world.getBiome`,
+`G.world.nightFactor`, `G.building.nearestFireDistance(pos)`, `G.camera.matrixWorld` (the surf is louder on the side
+where the sea lies), `G.state.started`.
+
+## Extensions
+
+- Extra sound names (used by the ambience, also valid for `play()`): `farHowl`, `owl`, `raven`, `gull`.
+  Ambient wildlife: owl / distant howl at night (every ~25–75 s, on land), raven or — near the coast — gulls by day
+  (every ~50–140 s).
+- `running` (getter: context exists and runs), `activeVoices` (getter), `available` (false if Web Audio is unusable),
+  `ctx`, `stopAll()` (fades all one-shots), `renderOffline(name, {pitch, volume, seconds, sampleRate, pan, distance})`
+  → `Promise<AudioBuffer|null>` (renders one sound through the full chain in an `OfflineAudioContext`; used by tests).
+- Reverb is a ConvolverNode with a procedurally generated impulse response (fjord valley, RT60 ≈ 2.4 s) plus one
+  damped feedback echo, instead of a pure feedback-delay network (sounds far less metallic, still asset-free).

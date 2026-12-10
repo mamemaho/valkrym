@@ -1,0 +1,12 @@
+# Abhängigkeiten der Testwerkzeuge (npm install in valkrym-src/tools)
+node_modules/
+
+# Erzeugte Zwischenstände (index.html im Wurzelordner ist das Ergebnis und bleibt versioniert)
+valkrym-src/build/
+
+# Testausgaben und Screenshots
+valkrym-src/tests/out/
+valkrym-src/tests/regress/out/
+valkrym-src/tests/shots/
+valkrym-src/tests/regress/shots/
+*.log

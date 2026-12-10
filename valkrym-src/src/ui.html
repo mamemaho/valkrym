@@ -1,0 +1,230 @@
+<!-- VALKRYM — ui.html (body markup: start screen, HUD, menus). Dynamic content is filled in by 90-ui.js. -->
+<div id="ui-root">
+
+  <!-- ═══════════ HUD ═══════════ -->
+  <div id="hud" class="ui-hidden">
+    <div id="hud-float"></div>
+    <div id="hud-crosshair"></div>
+
+    <div id="hud-feed"></div>
+
+    <div id="hud-left">
+      <div id="hud-status"></div>
+      <div id="hud-mount" class="ui-hidden">
+        <div class="mount-head"><span id="hud-mount-icon"></span><span id="hud-mount-name"></span><span id="hud-mount-lvl"></span></div>
+        <div id="hud-mount-bars"></div>
+        <div id="hud-mount-ability"><kbd>Leertaste</kbd><span id="hud-mount-ability-name"></span><div class="cd"><i></i></div></div>
+      </div>
+      <div id="hud-bars"></div>
+    </div>
+
+    <div id="hud-bottom">
+      <div id="hud-prompt" class="ui-hidden"></div>
+      <div id="hud-build" class="ui-hidden">
+        <div class="bb-head"><span class="bb-tag">BAUMODUS</span><span class="bb-name" id="bb-name"></span><span class="bb-desc" id="bb-desc"></span></div>
+        <div class="bb-list" id="bb-list"></div>
+        <div class="bb-info"><div class="bb-cost" id="bb-cost"></div><div class="bb-reason" id="bb-reason"></div></div>
+        <div class="bb-keys">
+          <span><kbd>Rechtsklick</kbd> platzieren</span><span><kbd>R</kbd> drehen</span><span><kbd>Mausrad</kbd> / <kbd>←</kbd><kbd>→</kbd> wechseln</span>
+          <span><kbd>X</kbd> abreißen</span><span><kbd>B</kbd> beenden</span>
+        </div>
+      </div>
+      <div id="hud-held"></div>
+      <div id="hud-hotrow">
+        <div id="hud-level"><b id="hud-level-n">1</b><span class="pts ui-hidden" id="hud-level-pts"></span></div>
+        <div id="hud-hotbar"></div>
+        <div id="hud-ammo" class="ui-hidden"><span class="ico" id="hud-ammo-ico"></span><div><b id="hud-ammo-n">0</b><small id="hud-ammo-lbl"></small></div></div>
+      </div>
+      <div id="hud-xp"><i id="hud-xp-fill"></i></div>
+    </div>
+
+    <div id="hud-levelup">
+      <div class="lu-top">NEUE STUFE ERREICHT</div>
+      <div class="lu-main" id="hud-levelup-n">STUFE 2</div>
+      <div class="vk-div"></div>
+      <div class="lu-sub" id="hud-levelup-sub"></div>
+    </div>
+    <div id="hud-lockhint">Klicke ins Spiel, um die Maus zu fangen</div>
+  </div>
+
+  <!-- minimap + clock + sound button: a layer of its own ABOVE the menu and pause overlays, so that the buttons can be
+       clicked whenever the cursor is free (during play the pointer is locked) -->
+  <div id="hud-tr" class="ui-hidden">
+    <div id="hud-map"><canvas id="minimap" width="220" height="220"></canvas></div>
+    <div id="hud-clock">
+      <span id="hud-clock-glyph"></span>
+      <span id="hud-clock-text">Tag 1 · 07:10</span>
+      <button id="hud-mute" type="button" tabindex="-1" aria-label="Ton an/aus"></button>
+    </div>
+  </div>
+
+  <div id="ui-lowhp"></div>
+  <div id="ui-vignette"></div>
+
+  <!-- ═══════════ modal panel: character menu / station / chest / companion ═══════════ -->
+  <div id="ui-modal" class="ui-hidden">
+    <div id="ui-panel" class="vk-panel">
+      <div id="ui-head">
+        <div id="ui-title"><span class="ttl-ico" id="ui-title-ico"></span><div><div class="ttl-main" id="ui-title-main"></div><div class="ttl-sub" id="ui-title-sub"></div></div></div>
+        <div id="ui-tabs"></div>
+        <div id="ui-headright"><span><kbd>Esc</kbd> schließen</span><button id="ui-close" class="vk-x" type="button" aria-label="Schließen"></button></div>
+      </div>
+      <div id="ui-body">
+        <div class="view ui-hidden" id="view-inventory">
+          <div class="col-left" id="inv-left">
+            <div class="equip-wrap">
+              <div class="equip-doll">
+                <svg viewBox="0 0 100 120" fill="none" stroke="#7d6a45" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="50" cy="72" r="44" stroke="#4a4233" stroke-dasharray="1.5 4"/>
+                  <g transform="translate(4 7.500) scale(.92)">
+                  <path d="M44 47.500L31 51c-2 .600-3 2-3.400 4L24.500 77.500l6 2 5-18.500L37 80l-3.500 14 2 22.500h11.500L50 98l3 18.500h11.500l2-22.500L63 80l1.500-19 5 18.500 6-2L72.400 55c-.400-2-1.400-3.400-3.400-4L56 47.500z" fill="#141a22"/>
+                  <path d="M42.500 37.500v4.500c0 4.500 3 8 7.500 10.500 4.500-2.500 7.500-6 7.500-10.500v-4.500z" fill="#10151c"/>
+                  <path d="M41.500 37.500c0-6.500 3.500-10 8.500-10s8.500 3.500 8.500 10z" fill="#1a212b"/>
+                  <path d="M50 27.500v15M41 37.500h18M45.500 44.500c1.500 2 3 3 4.500 3s3-1 4.500-3" stroke="#6a5a3c"/>
+                  <path d="M33 51.500c5 4 11 5.500 17 5.500s12-1.500 17-5.500M37 80h26M48 80l2-2 2 2-2 2zM33.500 94h33M35.200 108h11.300M53.500 108h11.300" stroke="#5d5038"/>
+                </g>
+                </svg>
+                <div class="eslot head"><div class="slot" data-inv="e" data-idx="head"><span class="slot-icon"></span></div><b>Kopf</b></div>
+                <div class="eslot shield"><div class="slot" data-inv="e" data-idx="shield"><span class="slot-icon"></span></div><b>Schild</b></div>
+                <div class="eslot body"><div class="slot" data-inv="e" data-idx="body"><span class="slot-icon"></span></div><b>Körper</b></div>
+              </div>
+            </div>
+            <div class="inv-stats" id="inv-stats"></div>
+          </div>
+          <div class="pinv-host"></div>
+        </div>
+        <div class="view ui-hidden" id="view-craft"><div id="craft-list"></div><div id="craft-detail"></div></div>
+        <div class="view ui-hidden" id="view-engrams"></div>
+        <div class="view ui-hidden" id="view-character"></div>
+        <div class="view ui-hidden" id="view-companions"></div>
+        <div class="view ui-hidden" id="view-chest"><div class="col-left opane" id="chest-left"></div><div class="pinv-host"></div></div>
+        <div class="view ui-hidden" id="view-tame"><div class="col-left opane" id="tame-left"></div><div class="pinv-host"></div></div>
+      </div>
+      <div id="ui-foot"></div>
+    </div>
+  </div>
+
+  <!-- ═══════════ pause ═══════════ -->
+  <div id="pause-screen" class="ui-hidden">
+    <div id="pause-panel" class="vk-panel">
+      <h2 class="vk-h" id="pause-title">Rast</h2>
+      <div class="p-sub" id="pause-sub">Das Spiel ist angehalten</div>
+      <div class="vk-div"></div>
+      <div class="p-list" id="pause-main">
+        <button class="vk-btn primary" type="button" id="pause-resume">Weiter</button>
+        <button class="vk-btn" type="button" id="pause-save">Speichern</button>
+        <button class="vk-btn" type="button" id="pause-load">Laden</button>
+        <div class="p-vol">
+          <label for="pause-volume">Lautstärke</label>
+          <input type="range" id="pause-volume" min="0" max="100" step="1" value="80">
+          <output id="pause-volume-n">80 %</output>
+          <button type="button" id="pause-mute" aria-label="Stumm"></button>
+        </div>
+        <button class="vk-btn" type="button" id="pause-controls">Steuerung</button>
+        <button class="vk-btn" type="button" id="pause-fullscreen" title="Im Vollbild gehören auch Strg+W und Esc dem Spiel">Vollbild an / aus</button>
+        <button class="vk-btn danger" type="button" id="pause-new">Neue Saga</button>
+        <div class="p-confirm ui-hidden" id="pause-confirm">
+          <span>Wirklich neu beginnen? Dein Spielstand wird unwiderruflich gelöscht.</span>
+          <div><button class="vk-btn danger sm" type="button" id="pause-new-yes">Ja, löschen</button><button class="vk-btn sm" type="button" id="pause-new-no">Abbrechen</button></div>
+        </div>
+      </div>
+      <div class="ui-hidden" id="pause-keys">
+        <div class="p-keys" id="pause-keys-list"></div>
+        <div class="btn-row"><button class="vk-btn" type="button" id="pause-keys-back">Zurück</button></div>
+      </div>
+      <div id="pause-status"></div>
+    </div>
+  </div>
+
+  <!-- ═══════════ death ═══════════ -->
+  <div id="death-screen" class="ui-hidden">
+    <svg class="d-rune" viewBox="0 0 60 60" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="30" cy="30" r="26" stroke-width="1.4"/>
+      <path d="M30 10v40M30 30 18 14M30 30l12-16" transform="rotate(180 30 30)"/>
+    </svg>
+    <h2>Gefallen</h2>
+    <p class="d-sub">Walhall muss warten</p>
+    <div class="vk-div"></div>
+    <div id="death-info"></div>
+    <button class="vk-btn primary big" type="button" id="death-respawn">Wiederauferstehen</button>
+    <div id="death-hint"></div>
+  </div>
+
+  <!-- ═══════════ start screen ═══════════ -->
+  <div id="start-screen">
+    <div class="st-vignette"></div>
+    <div class="st-fog st-fog-a"></div>
+    <div class="st-fog st-fog-b"></div>
+    <div class="st-embers">
+      <i style="--x:4%;--s:.22em;--d:13s;--o:-2s;--dx:6vw"></i><i style="--x:11%;--s:.16em;--d:17s;--o:-9s;--dx:-3vw"></i>
+      <i style="--x:17%;--s:.28em;--d:11s;--o:-5s;--dx:8vw"></i><i style="--x:24%;--s:.14em;--d:19s;--o:-13s;--dx:4vw"></i>
+      <i style="--x:31%;--s:.2em;--d:14s;--o:-1s;--dx:-5vw"></i><i style="--x:37%;--s:.16em;--d:16s;--o:-7s;--dx:7vw"></i>
+      <i style="--x:44%;--s:.24em;--d:12s;--o:-10s;--dx:3vw"></i><i style="--x:50%;--s:.14em;--d:20s;--o:-4s;--dx:-6vw"></i>
+      <i style="--x:56%;--s:.2em;--d:15s;--o:-12s;--dx:5vw"></i><i style="--x:62%;--s:.3em;--d:11.5s;--o:-6s;--dx:9vw"></i>
+      <i style="--x:68%;--s:.16em;--d:18s;--o:-15s;--dx:-4vw"></i><i style="--x:74%;--s:.22em;--d:13.5s;--o:-3s;--dx:6vw"></i>
+      <i style="--x:80%;--s:.14em;--d:21s;--o:-11s;--dx:2vw"></i><i style="--x:86%;--s:.26em;--d:12.5s;--o:-8s;--dx:-7vw"></i>
+      <i style="--x:92%;--s:.18em;--d:16.5s;--o:-14s;--dx:4vw"></i><i style="--x:97%;--s:.2em;--d:14.5s;--o:-.5s;--dx:-8vw"></i>
+      <i style="--x:28%;--s:.12em;--d:23s;--o:-18s;--dx:10vw"></i><i style="--x:71%;--s:.12em;--d:24s;--o:-20s;--dx:-10vw"></i>
+    </div>
+
+    <div class="st-center">
+      <svg class="st-emblem" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <circle cx="60" cy="60" r="56" stroke-width="1.6"/>
+        <circle cx="60" cy="60" r="46" stroke-width="1" opacity=".55"/>
+        <g class="spin" stroke-width="1.5" opacity=".9">
+          <path d="M60 6.500v6M60 107.500v6M6.500 60h6M107.500 60h6M22.200 22.200l4.200 4.200M93.600 93.600l4.200 4.200M22.200 97.800l4.200-4.200M93.600 26.400l4.200-4.200"/>
+          <path d="M39.500 9.500l1.600 4.600 3-2M80.500 110.500l-1.600-4.600-3 2M9.500 80.500l4.600-1.600-2-3M110.500 39.500l-4.600 1.600 2 3M9.500 39.500l4.600 1.600 0 3.400M110.500 80.500l-4.600-1.600 0-3.400M39.500 110.500l1.600-4.600 3.400 0M80.500 9.500l-1.600 4.600-3.400 0" opacity=".7"/>
+        </g>
+        <path d="M60 19 101 60 60 101 19 60z" stroke-width="2.6"/>
+        <path d="M31 31h58v58H31z" stroke-width="2.6"/>
+        <path d="M60 30 90 60 60 90 30 60z" stroke-width="1" opacity=".5"/>
+        <circle cx="60" cy="60" r="12.500" stroke-width="2.6"/>
+        <path d="M60 52.500v15M60 60l-5-6.500M60 60l5-6.500" stroke-width="2"/>
+      </svg>
+      <h1 class="st-logo">VALKRYM</h1>
+      <div class="st-runes">
+        <svg viewBox="0 0 106 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 15V1l6 4-6 4"/>
+          <path d="M19 15V1l6 4M19 6l6 4"/>
+          <path d="M35 15V1l6 5"/>
+          <path d="M57 2l-6 6 6 6"/>
+          <path d="M67 15V1l6 3.500L67 8l6 7"/>
+          <path d="M86 15V1M86 8l-4.500-6M86 8l4.500-6"/>
+          <path d="M96 15V1l8 6M104 15V1l-8 6"/>
+        </svg>
+      </div>
+      <p class="st-sub">Starte deine Saga</p>
+      <div class="st-buttons">
+        <button id="btn-start" class="vk-btn primary big" type="button" disabled>Neue Saga beginnen</button>
+        <button id="btn-continue" class="vk-btn big ui-hidden" type="button" disabled>Saga fortsetzen<small id="btn-continue-info"></small></button>
+        <div class="p-confirm ui-hidden" id="start-confirm">
+          <span id="start-confirm-text">Deine bestehende Saga wird überschrieben. Wirklich neu beginnen?</span>
+          <div><button class="vk-btn danger sm" type="button" id="start-new-yes">Ja, neu beginnen</button><button class="vk-btn sm" type="button" id="start-new-no">Abbrechen</button></div>
+        </div>
+      </div>
+      <p id="start-status">Die Nornen weben die Welt …</p>
+    </div>
+
+    <div class="st-legend">
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Bewegen</span>
+      <span><kbd>Maus</kbd> Umsehen</span>
+      <span><kbd>Shift</kbd> Sprinten</span>
+      <span><kbd>Leertaste</kbd> Springen</span>
+      <span><kbd>C</kbd>/<kbd>Strg</kbd> Ausweichen</span>
+      <span><kbd>E</kbd> Interagieren</span>
+      <span><kbd>Linksklick</kbd> Angriff · Ernten</span>
+      <span><kbd>Rechtsklick</kbd> Blocken</span>
+      <span><kbd>1</kbd>–<kbd>8</kbd> Schnellleiste</span>
+      <span><kbd>Tab</kbd> Inventar · Handwerk</span>
+      <span><kbd>B</kbd> Bauen</span>
+      <span><kbd>F</kbd> Gefährten-Befehl</span>
+      <span><kbd>M</kbd> Ton</span>
+      <span><kbd>Esc</kbd> Pause</span>
+    </div>
+    <div class="st-foot">Überleben · Zähmen · Bauen — eine Saga aus dem Norden</div>
+    <button id="start-mute" type="button" aria-label="Ton an/aus"><span class="ico" id="start-mute-ico"></span><span id="start-mute-lbl">Ton an</span><kbd>M</kbd></button>
+  </div>
+
+  <div id="ui-tip"></div>
+  <div id="ui-drag"></div>
+</div>

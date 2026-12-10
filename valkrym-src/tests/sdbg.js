@@ -1,0 +1,17 @@
+adv(1);
+const sp = G.world.spawnPoint;
+const spot = flatSpot(['meadow', 'beach'], { x: sp.x, z: sp.z - 40 }, 0, 200, 10, 5);
+G.debug.tp(spot.x, spot.z); step(3); clearWild(150);
+const boar = G.creatures.spawn('boar', P.pos.x + 1, P.pos.z - 4, { level: 2 });
+G.creatures.damage(boar, 1, { torpor: 999, source: 'player' }); boar.inv.add('berries', 20); adv(4);
+P.camYaw = Math.PI; P.camPitch = 0.3; adv(1);
+const rot = (c) => { const g = c.model.group; const ch = g.children[0]; return { gr: [g.rotation.x, g.rotation.y, g.rotation.z].map((v) => +v.toFixed(2)), c0: ch ? [ch.rotation.x, ch.rotation.y, ch.rotation.z].map((v) => +v.toFixed(2)) : null, y: +g.position.y.toFixed(2) }; };
+const out = { before: rot(boar) };
+await shot('dbg-ko-before');
+G.save.save(); G.save.load();
+const b2 = G.creatures.list.find((c) => c.species === 'boar' && c.state === 'unconscious');
+out.afterLoad0 = rot(b2);
+adv(4);
+out.afterLoad4 = rot(b2);
+await shot('dbg-ko-after');
+return out;

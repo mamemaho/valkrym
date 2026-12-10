@@ -1,0 +1,3139 @@
+// VALKRYM — 20-world.js
+// The island: analytic terrain, fjord water, instanced vegetation / resource nodes, landmarks (ruined dock, runestones,
+// standing stones), sky dome with day-night cycle, fog and the three world lights.
+// TAG for private top-level helpers: WLD_
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Layout constants
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const WLD_HALF = WORLD_SIZE * 0.5;
+const WLD_COAST_R = 425;                  // mean coast radius (m)
+const WLD_BEACH_X = 10;                   // centre of the gentle southern beach
+const WLD_BEACH_Z = 420;
+const WLD_CELL = 8;                       // spatial hash cell size (m)
+const WLD_GRID_N = Math.ceil(WORLD_SIZE / WLD_CELL) + 2;
+const WLD_TREE_RESPAWN = 240;             // s (trees, rocks, iron)
+const WLD_BUSH_RESPAWN = 120;             // s (bushes, plants, pickups)
+const WLD_SPRING_BIAS = 1.4;             // m added to a spring's interaction distance (things at hand win E)
+const WLD_SEA_DIST = 3.15;                // interaction "distance" of sea scooping: just inside the player's reach
+const WLD_TAU = Math.PI * 2;
+
+// Fjord axes: flat triples (x, z, half-width) from the open sea towards the head of the fjord.
+const WLD_FJORDS = [
+  [-540, -75, 62, -390, -48, 46, -275, -8, 34, -190, 48, 24, -140, 96, 13],        // west fjord
+  [440, -410, 62, 325, -300, 46, 248, -200, 33, 208, -112, 23, 186, -52, 12],     // north-east fjord
+  [550, 196, 56, 405, 178, 40, 302, 140, 28, 236, 96, 14]                          // east fjord
+];
+const WLD_FJORD_BB = [];
+(function WLD_initFjords() {
+  for (const p of WLD_FJORDS) {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < p.length; i += 3) {
+      x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]);
+      z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]);
+    }
+    WLD_FJORD_BB.push(x0 - 190, x1 + 190, z0 - 190, z1 + 190);
+  }
+})();
+
+// Rocky peaks: flat quadruples (x, z, amplitude, sigma).
+const WLD_PEAKS = [
+  -165, -268, 46, 58,
+  22, -322, 38, 50,
+  118, -222, 44, 48,
+  -48, 28, 30, 52,
+  268, -6, 26, 44
+];
+
+// Spring basins (x, z, water level, basin radius) — filled by the WorldGenerator constructor (pure math).
+const WLD_basins = [];
+// The walkable pier of the ruined dock (axis-aligned, runs south). Filled by the constructor.
+const WLD_pier = { on: false, x0: 0, x1: 0, z0: 0, z1: 0, zb: 0, deck: 1.28, cx: 0, zr: 0 };
+
+// Side outputs of the last WLD_terrain() call (no allocation): coast distance, north factor, peak mask.
+let WLD_oS = 0, WLD_oNf = 0, WLD_oPm = 0;
+
+// Sea swell: dirX, dirZ, k (rad/m), amplitude (m), omega (rad/s), phase. Shared by the water shader and waveHeight().
+const WLD_WAVES = [
+  [0.80, 0.60, WLD_TAU / 23, 0.20, 1.05, 0.0],
+  [-0.35, 0.937, WLD_TAU / 13.5, 0.12, 1.45, 1.7],
+  [0.96, -0.28, WLD_TAU / 7.6, 0.07, 2.0, 4.1],
+  [0.20, 0.98, WLD_TAU / 4.4, 0.035, 2.7, 2.6]
+];
+
+const WLD_LORE = [
+  'Hier strandete Hrafn Einauge, als das Meer sein Langschiff fraß. Was der Fjord nimmt, gibt er nicht zurück.',
+  'Neun Nächte hing der Allvater am Weltenbaum. Wer Wissen sucht, muss frieren lernen.',
+  'Wo das graue Wasser sich teilt, schläft der Wurm unter den Wurzeln der Insel. Weckt ihn nicht mit Eisen.',
+  'Jarl Sigvald zähmte den Bären mit Geduld und rohem Fleisch, nicht mit der Klinge. So sei es jedem geraten.',
+  'Im Norden gehen die alten Riesen durch den Schnee. Ihr Schritt ist Donner, ihr Fell ist Winter.',
+  'Trinke von der Quelle, nicht vom Fjord. Das Meer stillt nur den Durst der Toten.',
+  'Wenn die Schattenwölfe singen, lege Holz ins Feuer. Die Nacht gehört ihnen – die Glut gehört dir.',
+  'Wer ein Schiff baut, trägt die Heimat im Kiel. Achtzig Stämme, zehn Barren und der Mut, wieder hinauszufahren.',
+  'Diese Steine setzten die Ersten, als das Land noch keinen Namen trug. Valkrym nannten sie es: das Reich hinter dem Sturm.',
+  'Rot wie Blut liegt das Erz im Berg, schwarz wie Reue die Schlacke. Der Ofen fragt nicht, wem die Axt einst dient.'
+];
+
+const WLD_LABELS = {
+  bush: '[E] Beeren sammeln',
+  narco_bush: '[E] Narkosebeeren sammeln',
+  apple_tree: '[E] Äpfel pflücken',
+  pickup_stone: '[E] Stein aufheben',
+  pickup_flint: '[E] Feuerstein aufheben',
+  pickup_branch: '[E] Ast aufheben',
+  fiber_plant: '[E] Fasern sammeln'
+};
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Scratch objects (never allocate in hot paths)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const WLD_v1 = new THREE.Vector3();
+const WLD_v2 = new THREE.Vector3();
+const WLD_v3 = new THREE.Vector3();
+const WLD_v4 = new THREE.Vector3();
+const WLD_c1 = new THREE.Color();
+const WLD_c2 = new THREE.Color();
+const WLD_m4 = new THREE.Matrix4();
+const WLD_m4b = new THREE.Matrix4();
+const WLD_m3 = new THREE.Matrix3();
+const WLD_q1 = new THREE.Quaternion();
+const WLD_q2 = new THREE.Quaternion();
+const WLD_e1 = new THREE.Euler();
+const WLD_p1 = new THREE.Vector3();
+const WLD_s1 = new THREE.Vector3();
+const WLD_ZERO_M = new THREE.Matrix4().makeScale(0, 0, 0);
+// onUpload callback of every world instance-matrix attribute (called by three with `this` = the attribute)
+function WLD_onMatrixUpload() { this._wldFull = false; }
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Terrain: one analytic height function (used for the mesh, physics and everything else)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function WLD_ss(t) { return t <= 0 ? 0 : (t >= 1 ? 1 : t * t * (3 - 2 * t)); }
+
+// Forest density field (0..1): > 0.5 = forest, below = meadow.
+function WLD_forest(x, z) { return fbm2(x * 0.0062 + 50.3, z * 0.0062 + 80.1, 3, 71) - 0.03; }
+
+// Pure terrain height (without the pier). Also writes WLD_oS / WLD_oNf / WLD_oPm.
+function WLD_terrain(x, z) {
+  const cn = fbm2(x * 0.0052 + 31.7, z * 0.0052 - 12.3, 3, 11);        // coast shape (λ ≈ 190 m)
+  const cv = valueNoise2(x * 0.015 + 7.1, z * 0.015 + 3.3, 23);        // coves and headlands (λ ≈ 67 m)
+
+  // gentle, regular shoreline at the southern landing beach
+  let bz = 0;
+  const bx = (x - WLD_BEACH_X) * 0.7, bzz = z - WLD_BEACH_Z;
+  const bd = (bx * bx + bzz * bzz) * (1 / 22500);
+  if (bd < 1) { const t = 1 - bd; bz = t * t * (3 - 2 * t); }
+
+  // signed distance to the coast in metres (positive inland)
+  let s = WLD_COAST_R - Math.sqrt(x * x + z * z) - (cn - 0.5) * 200 * (1 - 0.65 * bz) - (cv - 0.5) * 38 * (1 - 0.85 * bz)
+    + 26 * Math.sin(x * 0.0113 + 1.3) * Math.sin(z * 0.0097 - 0.4) * (1 - bz);
+
+  // north factor: 0 = temperate south, 1 = highland / tundra
+  const nz = z + (cn - 0.5) * 140;
+  let nf = 0;
+  if (nz < -105) {
+    if (nz <= -215) nf = 1;
+    else { const t = (-105 - nz) / 110; nf = t * t * (3 - 2 * t); }
+  }
+
+  // cliff factor: steep rocky shores in the north, on headlands and along the fjords
+  let cfs = nf * 0.7;                                                   // sea side (smooth fields only)
+  let cf = cfs + (cv > 0.55 ? Math.min(1, (cv - 0.55) * 5) * 0.6 : 0);
+
+  // fjords cut the coast line inland
+  for (let f = 0; f < WLD_FJORDS.length; f++) {
+    const bb = f * 4;
+    if (x < WLD_FJORD_BB[bb] || x > WLD_FJORD_BB[bb + 1] || z < WLD_FJORD_BB[bb + 2] || z > WLD_FJORD_BB[bb + 3]) continue;
+    const p = WLD_FJORDS[f];
+    let best = 1e9;
+    for (let i = 0; i + 5 < p.length; i += 3) {
+      const ax = p[i], az = p[i + 1], dx = p[i + 3] - ax, dz = p[i + 4] - az;
+      let t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz);
+      t = t < 0 ? 0 : (t > 1 ? 1 : t);
+      const ex = x - ax - dx * t, ez = z - az - dz * t;
+      const d = Math.sqrt(ex * ex + ez * ez) - (p[i + 2] + (p[i + 5] - p[i + 2]) * t);
+      if (d < best) best = d;
+    }
+    if (best < s + 60) {
+      const rag = best + (cv - 0.5) * 12;                       // ragged fjord shores
+      let hh = 0.5 + (rag - s) * (0.5 / 22);
+      hh = hh < 0 ? 0 : (hh > 1 ? 1 : hh);
+      s = rag + (s - rag) * hh - 22 * hh * (1 - hh);            // smooth minimum
+      let near = 1 - rag / 80;
+      if (near > 0) {
+        if (near > 1) near = 1;
+        let gap = (cn - 0.36) * 8;                              // stretches of cliff alternate with landings
+        gap = gap < 0.15 ? 0.15 : (gap > 1 ? 1 : gap);
+        const fc = near * gap;
+        if (fc > cf) cf = fc;
+        if (fc > cfs) cfs = fc;
+      }
+    }
+  }
+  cf *= 1 - bz; cfs *= 1 - bz;
+  if (cf > 1) cf = 1;
+  if (cfs > 1) cfs = 1;
+
+  // shore profile parameters
+  let L = 30 - 21 * cf, A = 5.5 + 5.5 * cf, Ls = 150 - 110 * cfs;
+  if (bz > 0) { L += (85 - L) * bz; A += (5 - A) * bz; Ls += (230 - Ls) * bz; }
+
+  WLD_oS = s; WLD_oNf = nf;
+  if (s <= 0) { WLD_oPm = 0; return -30 * (1 - Math.exp(s / Ls)); }     // sea floor
+
+  let h = A * (1 - Math.exp(-s / L)) + s * 0.016;
+  const im = s >= 120 ? 1 : (s <= 6 ? 0 : WLD_ss((s - 6) / 114));       // inland mask
+  const n1 = fbm2(x * 0.0038 + 5.5, z * 0.0038 + 1.7, 2, 37);           // broad swells
+  const hl = fbm2(x * 0.0085 - 3.1, z * 0.0085 + 8.2, 3, 53);           // rolling hills
+  let v = (n1 - 0.32) * 26 + (hl - 0.5) * 17;
+  if (v < -4) v = -4 + (v + 4) * 0.25;
+  h += v * im * (1 - 0.55 * bz);
+
+  // northern highland plateau
+  if (nf > 0) {
+    const im2 = s >= 150 ? 1 : (s <= 10 ? 0 : WLD_ss((s - 10) / 140));
+    h += nf * im2 * (13 + (hl - 0.5) * 10 + n1 * 9);
+  }
+
+  // peaks
+  let pm = 0;
+  const P = WLD_PEAKS;
+  for (let i = 0; i < P.length; i += 4) {
+    const dx = x - P[i] + (hl - 0.5) * 70, dz = z - P[i + 1] + (n1 - 0.5) * 90, sg = P[i + 3], d2 = dx * dx + dz * dz, s2 = sg * sg;
+    if (d2 < 6.25 * s2) {
+      const g = Math.exp(-d2 / (2 * s2)) - 0.0439;
+      pm += g;
+      h += P[i + 2] * g * (0.72 + 0.56 * hl) * (s < 70 ? s / 70 : 1);
+    }
+  }
+  if (pm > 0) {
+    const rd = 1 - Math.abs(2 * valueNoise2(x * 0.021 + 9.3, z * 0.021 - 4.1, 91) - 1);   // creased rock
+    h += (pm > 1 ? 1 : pm) * rd * 5 * im;
+  }
+  WLD_oPm = pm;
+
+  // spring basins: flatten a shelf and scoop a bowl below the pond level
+  const B = WLD_basins;
+  for (let i = 0; i < B.length; i += 4) {
+    const dx = x - B[i], dz = z - B[i + 1], R = B[i + 3], d2 = dx * dx + dz * dz;
+    if (d2 < R * R) {
+      const d = Math.sqrt(d2) / R;
+      let tgt = B[i + 2] + 0.35;
+      if (d < 0.62) { const q = 1 - d / 0.62; tgt -= 1.75 * q * q * (3 - 2 * q); }
+      const w = d <= 0.62 ? 1 : 1 - WLD_ss((d - 0.62) / 0.38);
+      h += (tgt - h) * w;
+    }
+  }
+  return h;
+}
+
+// Deck height of the pier at z (intact part, then the collapsed ramp sliding into the sea).
+function WLD_pierH(z) {
+  const P = WLD_pier;
+  return z <= P.zb ? P.deck : P.deck - ((z - P.zb) / (P.z1 - P.zb)) * 1.9;
+}
+
+function WLD_slope(x, z) {
+  const h = WLD_terrain(x, z);
+  const dx = (WLD_terrain(x + 1.5, z) - h) / 1.5, dz = (WLD_terrain(x, z + 1.5) - h) / 1.5;
+  return Math.sqrt(dx * dx + dz * dz);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Geometry helpers
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Returns a shared scratch matrix (consume immediately).
+function WLD_mat(x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx) {
+  WLD_e1.set(rx, ry, rz, 'YXZ');
+  WLD_q1.setFromEuler(WLD_e1);
+  return WLD_m4.compose(WLD_p1.set(x, y, z), WLD_q1, WLD_s1.set(sx, sy, sz));
+}
+
+// Moves coincident vertices identically (hash of the position), so closed shapes stay closed.
+function WLD_jitter(geo, amt, seed, ax = 1, ay = 1, az = 1) {
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const kx = Math.round(x * 53), ky = Math.round(y * 53), kz = Math.round(z * 53);
+    const a = hash2(kx + ky * 131, kz - ky * 71, seed) - 0.5;
+    const b = hash2(kx * 3 - kz * 17, ky + 9, seed + 31) - 0.5;
+    const c = hash2(kz + kx * 57, ky * 5 - kx, seed + 67) - 0.5;
+    pos.setXYZ(i, x + a * 2 * amt * ax, y + b * 2 * amt * ay, z + c * 2 * amt * az);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Merges many small transformed geometries into one non-indexed BufferGeometry with vertex colours.
+class WLD_GeoBuilder {
+  constructor() { this.p = []; this.n = []; this.u = []; this.c = []; this.base = null; }
+
+  // geo is consumed (disposed). m: Matrix4|null, color: THREE.Color, shade(x, y, z, col): optional per-vertex tint (local coords).
+  add(geo, m, color, shade) {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    const pos = g.attributes.position, nor = g.attributes.normal, uv = g.attributes.uv;
+    let mm = m || null;
+    if (this.base) mm = mm ? WLD_m4b.multiplyMatrices(this.base, mm) : this.base;
+    if (mm) WLD_m3.getNormalMatrix(mm);
+    const P = this.p, N = this.n, U = this.u, C = this.c;
+    const a = WLD_v1, b = WLD_v2, c = WLD_v3, nv = WLD_v4;
+    for (let i = 0; i + 2 < pos.count; i += 3) {
+      a.fromBufferAttribute(pos, i); b.fromBufferAttribute(pos, i + 1); c.fromBufferAttribute(pos, i + 2);
+      const ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z, vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+      const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+      if (cx * cx + cy * cy + cz * cz < 1e-12) continue;               // degenerate (cone apex etc.)
+      for (let k = 0; k < 3; k++) {
+        const v = k === 0 ? a : (k === 1 ? b : c);
+        const col = WLD_c1.copy(color);
+        if (shade) shade(v.x, v.y, v.z, col);
+        if (nor) nv.fromBufferAttribute(nor, i + k); else nv.set(0, 1, 0);
+        if (mm) { v.applyMatrix4(mm); nv.applyMatrix3(WLD_m3).normalize(); }
+        P.push(v.x, v.y, v.z);
+        N.push(nv.x, nv.y, nv.z);
+        if (uv) U.push(uv.getX(i + k), uv.getY(i + k)); else U.push(0.5, 0.5);
+        C.push(col.r, col.g, col.b);
+      }
+    }
+    if (g !== geo) g.dispose();
+    geo.dispose();
+    return this;
+  }
+
+  // One free triangle with per-vertex colours (no base matrix).
+  tri(ax, ay, az, bx, by, bz, cx, cy, cz, ca, cb, cc) {
+    const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (l < 1e-9) return this;
+    nx /= l; ny /= l; nz /= l;
+    this.p.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    this.n.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    this.u.push(0.2, 0, 0.8, 0, 0.5, 1);
+    this.c.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b, cc.r, cc.g, cc.b);
+    return this;
+  }
+
+  // A bent grass blade / reed rooted at (ox, 0, oz) leaning towards angle `ang`.
+  blade(ox, oz, ang, lean, height, width, baseCol, tipCol) {
+    const dx = Math.cos(ang), dz = Math.sin(ang), px = -dz * width * 0.5, pz = dx * width * 0.5;
+    const mx = ox + dx * lean * 0.3, mz = oz + dz * lean * 0.3, my = height * 0.55;
+    const tx = ox + dx * lean, tz = oz + dz * lean;
+    const mid = WLD_c2.copy(baseCol).lerp(tipCol, 0.55);
+    const mc = new THREE.Color().copy(mid);
+    this.tri(ox - px, 0, oz - pz, ox + px, 0, oz + pz, mx + px * 0.7, my, mz + pz * 0.7, baseCol, baseCol, mc);
+    this.tri(ox - px, 0, oz - pz, mx + px * 0.7, my, mz + pz * 0.7, mx - px * 0.7, my, mz - pz * 0.7, baseCol, mc, mc);
+    this.tri(mx - px * 0.7, my, mz - pz * 0.7, mx + px * 0.7, my, mz + pz * 0.7, tx, height, tz, mc, mc, tipCol);
+    return this;
+  }
+
+  build() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.u, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    g.computeBoundingSphere();
+    this.p = this.n = this.u = this.c = null;
+    return g;
+  }
+}
+
+function WLD_col(hex) { return new THREE.Color(hex); }
+
+// Spruce / fir / old pine / snow-dusted spruce. Reference size ≈ 10–13 m, feet at y = 0.
+function WLD_treeGeo(variant) {
+  const rng = new SeededRNG(900 + variant * 17);
+  const b = new WLD_GeoBuilder();
+  const cfg = [
+    { H: 11.5, tiers: 5, r0: 2.55, y0: 1.9, base: 0x2b4c36, tip: 0x4f7a56, trunk: 0.34, snow: false },
+    { H: 9.6, tiers: 4, r0: 3.05, y0: 1.4, base: 0x30554a, tip: 0x5a866e, trunk: 0.36, snow: false },
+    { H: 13.2, tiers: 3, r0: 2.9, y0: 6.6, base: 0x34542f, tip: 0x61804a, trunk: 0.4, snow: false },
+    { H: 10.6, tiers: 5, r0: 2.3, y0: 1.7, base: 0x2e5046, tip: 0xe6eef4, trunk: 0.32, snow: true }
+  ][variant];
+  const bark = WLD_col(variant === 2 ? 0x7a614a : 0x5e4b3a);
+  const baseCol = WLD_col(cfg.base), tipCol = WLD_col(cfg.tip);
+  const H = cfg.H, trunkH = H * 0.93;
+  b.add(new THREE.CylinderGeometry(0.07, cfg.trunk, trunkH, 5, 1, true), WLD_mat(0, trunkH / 2 - 0.35, 0), bark,
+    (x, y, z, c) => { c.multiplyScalar(0.72 + 0.4 * hash2(Math.round(x * 40), Math.round(y * 10 + z * 40), 5)); });
+  if (variant === 2) {
+    for (let i = 0; i < 4; i++) {                       // dead branch stubs on the bare trunk
+      const a = rng.range(0, WLD_TAU), y = rng.range(2.6, 6.0), len = rng.range(0.7, 1.5);
+      b.add(new THREE.CylinderGeometry(0.02, 0.07, len, 4, 1, true),
+        WLD_mat(Math.sin(a) * len * 0.42, y, Math.cos(a) * len * 0.42, 1.25, a, 0), bark);
+    }
+  }
+  for (let i = 0; i < cfg.tiers; i++) {
+    const t = cfg.tiers > 1 ? i / (cfg.tiers - 1) : 0;
+    const rad = lerp(cfg.r0, cfg.r0 * (variant === 2 ? 0.5 : 0.3), t) * rng.range(0.93, 1.08);
+    const th = variant === 2 ? lerp(H * 0.24, H * 0.2, t) : lerp(H * 0.36, H * 0.25, t);
+    const yb = lerp(cfg.y0, H - th, t);
+    const cone = new THREE.ConeGeometry(rad, th, 7, 1, false);
+    const cp = cone.attributes.position;
+    const ph = rng.range(0, 6);
+    for (let j = 0; j < cp.count; j++) {
+      const y = cp.getY(j);
+      if (y < 0) {
+        const x = cp.getX(j), z = cp.getZ(j);
+        if (x * x + z * z < 1e-6) continue;
+        const a = Math.atan2(z, x);
+        const k = 1 + 0.17 * Math.sin(a * 3 + ph);
+        cp.setXYZ(j, x * k, y - 0.1 * th * Math.cos(a * 2 + ph * 1.7) - 0.05 * th, z * k);
+      }
+    }
+    cone.computeVertexNormals();
+    // Foliage normals: bend everything outward/upward so the skirts and undersides catch sky light
+    // instead of going pitch black (the caps would otherwise only see the hemisphere ground colour).
+    const cn = cone.attributes.normal;
+    for (let j = 0; j < cp.count; j++) {
+      const x = cp.getX(j), z = cp.getZ(j), rl = Math.hypot(x, z);
+      let nx = cn.getX(j), ny = cn.getY(j), nz = cn.getZ(j);
+      if (rl < 1e-4) { if (ny < 0) { nx = 0; ny = -1; nz = 0; } }
+      else if (ny < -0.5) { nx = x / rl; ny = 0.2; nz = z / rl; }
+      else { nx = nx * 0.7 + (x / rl) * 0.3; ny = ny * 0.7 + 0.3; nz = nz * 0.7 + (z / rl) * 0.3; }
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      cn.setXYZ(j, nx / nl, ny / nl, nz / nl);
+    }
+    const shadeDark = 0.72 + 0.28 * t;
+    b.add(cone, WLD_mat(rng.range(-0.12, 0.12), yb + th / 2, rng.range(-0.12, 0.12), rng.range(-0.05, 0.05), rng.range(0, WLD_TAU), rng.range(-0.05, 0.05)), baseCol,
+      (x, y, z, c) => {
+        if (x * x + z * z < 1e-6 && y < 0) { c.lerp(tipCol, cfg.snow ? 0.1 : 0.4).multiplyScalar(0.95); return; }    // underside centre
+        const k = clamp((y + th / 2) / th, 0, 1);
+        if (cfg.snow) c.multiplyScalar(shadeDark).lerp(tipCol, smoothstep(0.18, 0.62, k) * 0.92);
+        else c.lerp(tipCol, Math.pow(k, 1.4)).multiplyScalar(shadeDark);
+      });
+  }
+  return b.build();
+}
+
+function WLD_stumpGeo() {
+  const b = new WLD_GeoBuilder();
+  const bark = WLD_col(0x4d3d30), cut = WLD_col(0xb39a6e);
+  b.add(new THREE.CylinderGeometry(0.3, 0.4, 0.75, 6, 1, false), WLD_mat(0, 0.3, 0), bark,
+    (x, y, z, c) => { if (y > 0.3) c.copy(cut).multiplyScalar(x * x + z * z < 0.01 ? 0.8 : 1); });
+  return b.build();
+}
+
+function WLD_rockGeo(variant) {
+  let g;
+  if (variant === 0) g = new THREE.DodecahedronGeometry(1, 0);
+  else if (variant === 1) g = new THREE.IcosahedronGeometry(1, 0);
+  else g = new THREE.BoxGeometry(1.7, 1.15, 1.25, 2, 2, 2);
+  WLD_jitter(g, variant === 2 ? 0.2 : 0.23, 300 + variant * 7);
+  if (variant === 0) g.scale(1, 0.72, 0.92);
+  else if (variant === 1) g.scale(0.85, 1.05, 0.78);
+  g.translate(0, variant === 1 ? 0.6 : 0.4, 0);
+  g.computeVertexNormals();
+  g.computeBoundingSphere();
+  return g;
+}
+
+// Iron vein: grey ore boulder with thick rusty-orange metallic bands and nuggets.
+function WLD_ironGeo() {
+  const b = new WLD_GeoBuilder();
+  const rng = new SeededRNG(417);
+  const stone = WLD_col(0xffffff);
+  const body = WLD_jitter(new THREE.DodecahedronGeometry(1, 0), 0.2, 331);
+  body.scale(1.05, 0.82, 0.95);
+  b.add(body, WLD_mat(0, 0.5, 0), stone);
+  const rust = new THREE.Color(2.6, 0.95, 0.28), bright = new THREE.Color(3.0, 1.75, 0.8);
+  for (let i = 0; i < 4; i++) {                         // diagonal ore bands wrapped around the boulder
+    const ry = i * 1.6 + 0.4, rz = rng.range(0.5, 1.0) * (i % 2 ? 1 : -1);
+    b.add(new THREE.BoxGeometry(1.95, 0.2, 0.34), WLD_mat(0, 0.52 + (i - 1.5) * 0.12, 0, 0, ry, rz), rust,
+      (x, y, z, c) => { if (hash2(Math.round(x * 9), Math.round(z * 9 + y * 5), 77 + i) > 0.55) c.copy(bright); });
+  }
+  for (let i = 0; i < 9; i++) {                         // nuggets
+    const a = rng.range(0, WLD_TAU), e = rng.range(0.1, 1.25), r = 0.86;
+    const g = new THREE.TetrahedronGeometry(rng.range(0.12, 0.22), 0);
+    b.add(g, WLD_mat(Math.cos(a) * Math.cos(e) * r * 1.02, 0.5 + Math.sin(e) * r * 0.78, Math.sin(a) * Math.cos(e) * r * 0.92,
+      rng.range(0, 3), rng.range(0, 3), rng.range(0, 3)), i % 3 ? rust : bright);
+  }
+  return b.build();
+}
+
+// Berry bush body (leafy lumps) and its berries (separate geometry so they can be hidden when picked).
+function WLD_bushGeo(narco) {
+  const rng = new SeededRNG(narco ? 612 : 511);
+  const body = new WLD_GeoBuilder(), fruit = new WLD_GeoBuilder();
+  const cols = narco ? [0x2c2342, 0x3a2a55, 0x25303a, 0x33244a] : [0x3a5a2c, 0x4a6c32, 0x31502a, 0x567a3a];
+  const fruitCol = narco ? new THREE.Color(0.75, 0.22, 1.9) : new THREE.Color(1.9, 0.1, 0.16);
+  const lumps = [];
+  const n = narco ? 4 : 5;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * WLD_TAU + rng.range(-0.3, 0.3), d = i === 0 ? 0 : rng.range(0.28, 0.5);
+    const r = i === 0 ? 0.62 : rng.range(0.4, 0.55);
+    const x = Math.cos(a) * d, z = Math.sin(a) * d, y = i === 0 ? 0.62 : rng.range(0.36, 0.5);
+    lumps.push(x, y, z, r);
+    const g = WLD_jitter(new THREE.IcosahedronGeometry(r, 0), r * 0.2, 520 + i * 3 + (narco ? 50 : 0));
+    const col = WLD_col(cols[i % cols.length]);
+    body.add(g, WLD_mat(x, y, z, 0, rng.range(0, 6), 0, 1, narco ? 1.05 : 0.86, 1), col,
+      (px, py, pz, c) => { c.multiplyScalar(0.7 + 0.45 * clamp((py + r) / (2 * r), 0, 1)); });
+  }
+  if (narco) {                                          // thorny spikes
+    const spike = WLD_col(0x4a3568);
+    for (let i = 0; i < 7; i++) {
+      const a = rng.range(0, WLD_TAU), e = rng.range(0.3, 1.2);
+      body.add(new THREE.ConeGeometry(0.09, 0.62, 4, 1, true),
+        WLD_mat(Math.cos(a) * Math.cos(e) * 0.55, 0.6 + Math.sin(e) * 0.5, Math.sin(a) * Math.cos(e) * 0.55, Math.PI / 2 - e, -a + Math.PI / 2, 0), spike);
+    }
+  }
+  const berries = narco ? 14 : 20;
+  for (let i = 0; i < berries; i++) {
+    const li = (i % n) * 4;
+    const a = rng.range(0, WLD_TAU), e = rng.range(-0.1, 1.2), r = lumps[li + 3] * 1.0;
+    fruit.add(new THREE.OctahedronGeometry(narco ? 0.075 : 0.07, 0),
+      WLD_mat(lumps[li] + Math.cos(a) * Math.cos(e) * r, lumps[li + 1] + Math.sin(e) * r * (narco ? 1.05 : 0.86), lumps[li + 2] + Math.sin(a) * Math.cos(e) * r,
+        rng.range(0, 3), rng.range(0, 3), 0), fruitCol);
+  }
+  return { body: body.build(), fruit: fruit.build() };
+}
+
+function WLD_appleGeo() {
+  const rng = new SeededRNG(733);
+  const body = new WLD_GeoBuilder(), fruit = new WLD_GeoBuilder();
+  const bark = WLD_col(0x5a4332);
+  body.add(new THREE.CylinderGeometry(0.2, 0.3, 1.7, 6, 1, true), WLD_mat(0.05, 0.75, 0, 0, 0, -0.08), bark);
+  body.add(new THREE.CylinderGeometry(0.14, 0.2, 1.5, 5, 1, true), WLD_mat(0.2, 2.2, 0.05, 0.12, 0, -0.22), bark);
+  body.add(new THREE.CylinderGeometry(0.06, 0.12, 1.5, 4, 1, true), WLD_mat(-0.45, 2.5, 0.2, 0.3, 0, 0.75), bark);
+  body.add(new THREE.CylinderGeometry(0.06, 0.11, 1.4, 4, 1, true), WLD_mat(0.75, 2.75, -0.3, -0.4, 0, -0.8), bark);
+  const cols = [0x4f7034, 0x5e7e3a, 0x466a30, 0x6a8a42];
+  const lumps = [0.2, 3.9, 0, 1.55, -1.1, 3.3, 0.4, 1.15, 1.35, 3.4, -0.5, 1.2, 0.3, 3.2, 1.2, 1.1, -0.2, 3.3, -1.2, 1.1, 0.4, 4.7, -0.1, 0.95];
+  for (let i = 0; i < lumps.length; i += 4) {
+    const r = lumps[i + 3];
+    const g = WLD_jitter(new THREE.IcosahedronGeometry(r, 1), r * 0.13, 740 + i);
+    body.add(g, WLD_mat(lumps[i], lumps[i + 1], lumps[i + 2], 0, rng.range(0, 6), 0, 1, 0.8, 1), WLD_col(cols[(i / 4) % cols.length]),
+      (px, py, pz, c) => { c.multiplyScalar(0.66 + 0.5 * clamp((py + r) / (2 * r), 0, 1)); });
+  }
+  const red = new THREE.Color(1.9, 0.16, 0.1), red2 = new THREE.Color(1.7, 0.5, 0.12);
+  for (let i = 0; i < 20; i++) {
+    const li = (i % 5) * 4;
+    const a = rng.range(0, WLD_TAU), e = rng.range(-0.55, 0.5), r = lumps[li + 3] * 1.01;
+    fruit.add(new THREE.OctahedronGeometry(0.13, 1),
+      WLD_mat(lumps[li] + Math.cos(a) * Math.cos(e) * r, lumps[li + 1] + Math.sin(e) * r * 0.8, lumps[li + 2] + Math.sin(a) * Math.cos(e) * r), i % 4 ? red : red2);
+  }
+  return { body: body.build(), fruit: fruit.build() };
+}
+
+function WLD_pickupGeo(kind) {
+  const b = new WLD_GeoBuilder();
+  const white = WLD_col(0xffffff);
+  if (kind === 'stone') {
+    const spots = [0, 0, 0.2, 0.24, 0.1, 0.15, -0.2, -0.12, 0.13];
+    for (let i = 0; i < spots.length; i += 3) {
+      const g = WLD_jitter(new THREE.DodecahedronGeometry(spots[i + 2], 0), spots[i + 2] * 0.22, 800 + i);
+      b.add(g, WLD_mat(spots[i], spots[i + 2] * 0.5, spots[i + 1], 0, i, 0, 1, 0.68, 1), white);
+    }
+  } else if (kind === 'flint') {
+    const spots = [0, 0, 0.2, 0.4, 0.22, 0.1, 0.15, 2.1, -0.16, -0.14, 0.13, 4.0];
+    for (let i = 0; i < spots.length; i += 4) {
+      b.add(new THREE.TetrahedronGeometry(spots[i + 2], 0), WLD_mat(spots[i], spots[i + 2] * 0.34, spots[i + 1], 0.5, spots[i + 3], 0.3, 0.75, 0.5, 1.9), white);
+    }
+  } else {
+    b.add(new THREE.CylinderGeometry(0.045, 0.065, 1.25, 5, 1, false), WLD_mat(0, 0.07, 0, Math.PI / 2, 0, 0), white);
+    b.add(new THREE.CylinderGeometry(0.02, 0.035, 0.5, 4, 1, false), WLD_mat(0.14, 0.13, 0.2, Math.PI / 2 - 0.3, 0.9, 0), white);
+    b.add(new THREE.CylinderGeometry(0.018, 0.03, 0.36, 4, 1, false), WLD_mat(-0.1, 0.1, -0.25, Math.PI / 2 - 0.2, -0.8, 0), white);
+  }
+  return b.build();
+}
+
+// Reeds / tall grass (fiber plant), small grass tuft and fern rosette.
+function WLD_plantGeo(kind) {
+  const rng = new SeededRNG(kind === 'reed' ? 911 : (kind === 'tuft' ? 913 : 917));
+  const b = new WLD_GeoBuilder();
+  if (kind === 'reed') {
+    const base = WLD_col(0x4c5a33), tip = WLD_col(0xb3a765), head = WLD_col(0x6e4f2c);
+    for (let i = 0; i < 11; i++) {
+      const a = rng.range(0, WLD_TAU), d = rng.range(0, 0.22);
+      b.blade(Math.cos(a) * d, Math.sin(a) * d, a + rng.range(-0.6, 0.6), rng.range(0.1, 0.5), rng.range(0.85, 1.5), rng.range(0.045, 0.075), base, tip);
+    }
+    for (let i = 0; i < 3; i++) {                        // seed heads
+      const a = rng.range(0, WLD_TAU), d = rng.range(0.05, 0.2), h = rng.range(1.25, 1.6);
+      b.add(new THREE.CylinderGeometry(0.012, 0.016, h, 3, 1, true), WLD_mat(Math.cos(a) * d, h / 2, Math.sin(a) * d, 0.06, a, 0), base);
+      b.add(new THREE.CylinderGeometry(0.02, 0.045, 0.26, 4, 1, false), WLD_mat(Math.cos(a) * d, h + 0.08, Math.sin(a) * d, 0.06, a, 0), head);
+    }
+  } else if (kind === 'tuft') {
+    const base = WLD_col(0x445530), tip = WLD_col(0x8a9458);
+    for (let i = 0; i < 7; i++) {
+      const a = rng.range(0, WLD_TAU), d = rng.range(0, 0.16);
+      b.blade(Math.cos(a) * d, Math.sin(a) * d, a + rng.range(-0.5, 0.5), rng.range(0.1, 0.36), rng.range(0.32, 0.7), rng.range(0.05, 0.085), base, tip);
+    }
+  } else {
+    const base = WLD_col(0x2a4026), tip = WLD_col(0x4d6a3a);
+    for (let i = 0; i < 6; i++) {                        // arching fronds
+      const a = (i / 6) * WLD_TAU + rng.range(-0.25, 0.25), len = rng.range(0.6, 0.95);
+      const dx = Math.cos(a), dz = Math.sin(a), px = -dz, pz = dx;
+      const w0 = 0.07, w1 = 0.2, w2 = 0.12;
+      const x1 = dx * len * 0.45, z1 = dz * len * 0.45, y1 = 0.42, x2 = dx * len, z2 = dz * len, y2 = 0.24;
+      const mc = new THREE.Color().copy(base).lerp(tip, 0.5);
+      b.tri(-px * w0, 0.02, -pz * w0, px * w0, 0.02, pz * w0, x1 + px * w1, y1, z1 + pz * w1, base, base, mc);
+      b.tri(-px * w0, 0.02, -pz * w0, x1 + px * w1, y1, z1 + pz * w1, x1 - px * w1, y1, z1 - pz * w1, base, mc, mc);
+      b.tri(x1 - px * w1, y1, z1 - pz * w1, x1 + px * w1, y1, z1 + pz * w1, x2 + px * w2 * 0.3, y2, z2 + pz * w2 * 0.3, mc, mc, tip);
+      b.tri(x1 - px * w1, y1, z1 - pz * w1, x2 + px * w2 * 0.3, y2, z2 + pz * w2 * 0.3, x2 - px * w2 * 0.3, y2, z2 - pz * w2 * 0.3, mc, tip, tip);
+    }
+  }
+  return b.build();
+}
+
+function WLD_driftwoodGeo() {
+  const b = new WLD_GeoBuilder();
+  const c = WLD_col(0xffffff);
+  const trunk = WLD_jitter(new THREE.CylinderGeometry(0.12, 0.2, 3.4, 6, 3, false), 0.035, 950);
+  b.add(trunk, WLD_mat(0, 0.14, 0, Math.PI / 2, 0, 0), c);
+  b.add(new THREE.CylinderGeometry(0.03, 0.08, 0.9, 4, 1, false), WLD_mat(0.3, 0.32, 0.6, 1.1, 1.2, 0), c);
+  b.add(new THREE.CylinderGeometry(0.025, 0.06, 0.6, 4, 1, false), WLD_mat(-0.2, 0.3, -0.7, 0.9, -1.4, 0), c);
+  return b.build();
+}
+
+// Tall carved monolith (runestones and standing stones): tapered slab, chipped rounded top, base sunk into the ground.
+function WLD_monolithGeo() {
+  const g = new THREE.BoxGeometry(1.15, 3.9, 0.44, 4, 7, 1);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i), y = pos.getY(i) + 1.95 - 0.5, z = pos.getZ(i);      // base 0.5 m below ground
+    const t = clamp(y / 3.4, 0, 1);
+    x *= 1 - 0.3 * t * t;                                                    // taper
+    z *= 1 - 0.25 * t;
+    if (y > 3.0) y -= Math.pow(Math.abs(x) / 0.45, 2) * 0.38;                // rounded shoulders
+    pos.setXYZ(i, x, y, z);
+  }
+  WLD_jitter(g, 0.035, 1203, 1, 1, 0.3);
+  g.computeBoundingSphere();
+  return g;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Procedural textures
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Tileable value noise on a `period` lattice (u, v in lattice units).
+function WLD_tileNoise(u, v, period, seed) {
+  const xi = Math.floor(u), yi = Math.floor(v);
+  const tx = u - xi, ty = v - yi;
+  const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+  const x0 = ((xi % period) + period) % period, x1 = (x0 + 1) % period;
+  const y0 = ((yi % period) + period) % period, y1 = (y0 + 1) % period;
+  const a = hash2(x0, y0, seed), b = hash2(x1, y0, seed), c = hash2(x0, y1, seed), d = hash2(x1, y1, seed);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+// Subtle, almost neutral ground detail (multiplies the terrain vertex colours).
+function WLD_groundTexture() {
+  return makeCanvasTexture(256, 256, (ctx, w, h) => {
+    const img = ctx.createImageData(w, h), d = img.data;
+    const rng = new SeededRNG(4411);
+    let k = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const u = x / w, v = y / h;
+        const n = WLD_tileNoise(u * 6, v * 6, 6, 3) * 0.45 + WLD_tileNoise(u * 14, v * 14, 14, 5) * 0.3 + WLD_tileNoise(u * 40, v * 40, 40, 9) * 0.25;
+        const g = 255 * clamp(0.7 + n * 0.36 + (rng.next() - 0.5) * 0.12, 0, 1);
+        d[k++] = g; d[k++] = g * 0.995; d[k++] = g * 0.98; d[k++] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 520; i++) {                      // blades / needles / pebbles
+      const x = rng.next() * w, y = rng.next() * h, a = rng.next() * Math.PI, l = rng.range(2, 6);
+      ctx.strokeStyle = rng.next() < 0.5 ? 'rgba(0,0,0,0.16)' : 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = rng.range(0.6, 1.4);
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); ctx.stroke();
+    }
+    for (let i = 0; i < 90; i++) {
+      ctx.fillStyle = rng.next() < 0.6 ? 'rgba(0,0,0,0.15)' : 'rgba(255,255,255,0.16)';
+      ctx.beginPath(); ctx.arc(rng.next() * w, rng.next() * h, rng.range(0.8, 2.2), 0, WLD_TAU); ctx.fill();
+    }
+  }, { anisotropy: 8 });
+}
+
+// Greyscale streaks shared by needles, bark and leaves (multiplies vertex colours).
+function WLD_foliageTexture() {
+  return makeCanvasTexture(128, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#d6d6d6'; ctx.fillRect(0, 0, w, h);
+    const rng = new SeededRNG(4517);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 700; i++) {
+      const x = rng.next() * w, y = rng.next() * h, l = rng.range(5, 18), a = Math.PI / 2 + rng.range(-0.45, 0.45);
+      const g = rng.next() < 0.55 ? Math.floor(rng.range(120, 175)) : Math.floor(rng.range(225, 255));
+      ctx.strokeStyle = 'rgba(' + g + ',' + g + ',' + g + ',0.55)';
+      ctx.lineWidth = rng.range(0.8, 2.2);
+      for (let oy = -h; oy <= h; oy += h) {
+        for (let ox = -w; ox <= w; ox += w) {
+          ctx.beginPath(); ctx.moveTo(x + ox, y + oy); ctx.lineTo(x + ox + Math.cos(a) * l, y + oy + Math.sin(a) * l); ctx.stroke();
+        }
+      }
+    }
+  });
+}
+
+const WLD_RUNES = [
+  [[0.3, 1, 0.3, 0], [0.3, 0.3, 0.8, 0.05], [0.3, 0.55, 0.8, 0.3]],
+  [[0.25, 1, 0.25, 0, 0.75, 0.35, 0.75, 1]],
+  [[0.3, 1, 0.3, 0], [0.3, 0.25, 0.7, 0.5, 0.3, 0.75]],
+  [[0.3, 1, 0.3, 0, 0.75, 0.25], [0.3, 0.3, 0.75, 0.55]],
+  [[0.3, 1, 0.3, 0, 0.72, 0.22, 0.3, 0.48, 0.75, 1]],
+  [[0.7, 0.15, 0.3, 0.5, 0.7, 0.85]],
+  [[0.2, 0.1, 0.8, 0.9], [0.8, 0.1, 0.2, 0.9]],
+  [[0.25, 0, 0.25, 1], [0.75, 0, 0.75, 1], [0.25, 0.35, 0.75, 0.65]],
+  [[0.5, 0, 0.5, 1], [0.25, 0.35, 0.75, 0.65]],
+  [[0.5, 0, 0.5, 1]],
+  [[0.5, 1, 0.5, 0], [0.2, 0.3, 0.5, 0, 0.8, 0.3]],
+  [[0.3, 1, 0.3, 0, 0.7, 0.25, 0.3, 0.5, 0.7, 0.75, 0.3, 1]],
+  [[0.2, 1, 0.2, 0, 0.8, 0.45], [0.8, 1, 0.8, 0, 0.2, 0.45]],
+  [[0.35, 1, 0.35, 0, 0.75, 0.3]],
+  [[0.2, 1, 0.5, 0.62, 0.8, 1], [0.5, 0.62, 0.22, 0.33, 0.5, 0.04, 0.78, 0.33, 0.5, 0.62]],
+  [[0.65, 0, 0.35, 0.3, 0.65, 0.6, 0.35, 1]],
+  [[0.5, 1, 0.5, 0], [0.2, 0, 0.5, 0.4, 0.8, 0]]
+];
+
+// White-on-transparent runestone carving: serpent band with runes around a knotwork tree.
+function WLD_runeTexture(seed) {
+  const tex = makeCanvasTexture(256, 512, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    const rng = new SeededRNG(seed);
+    ctx.strokeStyle = '#ffffff'; ctx.fillStyle = '#ffffff';
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.shadowColor = 'rgba(255,255,255,0.9)'; ctx.shadowBlur = 7;
+    const cx = w / 2, top = 120, bot = h - 34;
+    const band = (inset, lw) => {
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.moveTo(inset + 26, bot); ctx.lineTo(inset + 12, top);
+      ctx.arc(cx, top, cx - inset - 12, Math.PI, 0);
+      ctx.lineTo(w - inset - 26, bot);
+      ctx.stroke();
+    };
+    band(20, 5); band(54, 4);
+    // serpent head (bottom left) and curled tail (bottom right)
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(46, bot); ctx.quadraticCurveTo(40, bot + 24, 70, bot + 16); ctx.quadraticCurveTo(92, bot + 8, 80, bot - 6); ctx.stroke();
+    ctx.beginPath(); ctx.arc(72, bot + 6, 3, 0, WLD_TAU); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(w - 46, bot); ctx.quadraticCurveTo(w - 40, bot + 26, w - 72, bot + 18); ctx.quadraticCurveTo(w - 94, bot + 6, w - 76, bot - 2); ctx.stroke();
+    // runes inside the band
+    const glyph = (gx, gy, rot, size) => {
+      const g = WLD_RUNES[rng.int(0, WLD_RUNES.length - 1)];
+      ctx.save();
+      ctx.translate(gx, gy); ctx.rotate(rot);
+      ctx.lineWidth = 3.2;
+      for (const line of g) {
+        ctx.beginPath();
+        for (let i = 0; i < line.length; i += 2) {
+          const px = (line[i] - 0.5) * size * 0.7, py = (line[i + 1] - 0.5) * size;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+    const rad = cx - 49;                                 // centre line of the arched band
+    for (let y = bot - 22; y > top + 8; y -= 32) {
+      const t = (bot - y) / (bot - top);
+      glyph(63 - 14 * t, y, 0, 22);
+      glyph(w - 63 + 14 * t, y, 0, 22);
+    }
+    for (let a = 0; a < 6; a++) {
+      const ang = Math.PI + (a + 0.5) * (Math.PI / 6);
+      glyph(cx + Math.cos(ang) * rad, top + Math.sin(ang) * rad, ang + Math.PI / 2, 22);
+    }
+    // centre: world tree with knotted branches and a ring
+    ctx.lineWidth = 4.5;
+    ctx.beginPath(); ctx.moveTo(cx, bot - 14); ctx.lineTo(cx, top + 6); ctx.stroke();
+    for (let i = 0; i < 4; i++) {
+      const y = bot - 60 - i * 62, s = 34 - i * 4;
+      ctx.beginPath(); ctx.moveTo(cx, y); ctx.quadraticCurveTo(cx - s, y - 6, cx - s, y - 34); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx, y); ctx.quadraticCurveTo(cx + s, y - 6, cx + s, y - 34); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx - s, y - 38, 4, 0, WLD_TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + s, y - 38, 4, 0, WLD_TAU); ctx.fill();
+    }
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(cx, top - 14, 24, 0, WLD_TAU); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 24, top - 14); ctx.lineTo(cx + 24, top - 14); ctx.moveTo(cx, top - 38); ctx.lineTo(cx, top + 10); ctx.stroke();
+    // roots
+    ctx.beginPath(); ctx.moveTo(cx, bot - 14); ctx.quadraticCurveTo(cx - 18, bot - 4, cx - 30, bot - 22); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, bot - 14); ctx.quadraticCurveTo(cx + 18, bot - 4, cx + 30, bot - 22); ctx.stroke();
+  });
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+function WLD_glowTexture() {
+  const tex = makeCanvasTexture(64, 64, (ctx, w, h) => {
+    const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.35, 'rgba(255,255,255,0.42)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  });
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+// Ground decal geometry: the triangles of the terrain mesh (same vertices, same triangulation) that cover the square
+// of half-size `half` around (cx, cz), lifted by `lift`, with UVs spanning that square (texture must clamp to a
+// transparent edge). It follows every slope and crease of the rendered ground exactly. World coordinates.
+function WLD_terrainPatch(terrainGeo, cx, cz, half, lift) {
+  const P = terrainGeo.attributes.position.array, n1 = Math.round(Math.sqrt(P.length / 3)), N = n1 - 1;
+  const cellOf = (c, stride, off) => { let i = 0; while (i < N - 1 && P[(i + 1) * stride + off] <= c) i++; return i; };
+  const i0 = cellOf(cx - half, 3, 0), i1 = cellOf(cx + half, 3, 0);
+  const j0 = cellOf(cz - half, n1 * 3, 2), j1 = cellOf(cz + half, n1 * 3, 2);
+  const w = i1 - i0 + 2, h = j1 - j0 + 2;
+  const pos = new Float32Array(w * h * 3), uv = new Float32Array(w * h * 2), idx = [];
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const k = ((j0 + j) * n1 + i0 + i) * 3, o = j * w + i;
+      pos[o * 3] = P[k]; pos[o * 3 + 1] = P[k + 1] + lift; pos[o * 3 + 2] = P[k + 2];
+      uv[o * 2] = (P[k] - cx) / (half * 2) + 0.5; uv[o * 2 + 1] = (P[k + 2] - cz) / (half * 2) + 0.5;
+      if (i < w - 1 && j < h - 1) idx.push(o, o + w, o + 1, o + 1, o + w, o + w + 1);   // as in _buildTerrain
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+// Tattered war banner: faded red cloth with a pale raven-knot emblem.
+function WLD_bannerTexture() {
+  const tex = makeCanvasTexture(128, 256, (ctx, w, h) => {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#6e1f1a'); g.addColorStop(1, '#3f1210');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    const rng = new SeededRNG(77);
+    for (let i = 0; i < 900; i++) {
+      ctx.fillStyle = rng.next() < 0.5 ? 'rgba(0,0,0,0.12)' : 'rgba(255,200,170,0.06)';
+      ctx.fillRect(rng.next() * w, rng.next() * h, rng.range(1, 3), rng.range(4, 16));
+    }
+    ctx.strokeStyle = 'rgba(214,190,130,0.85)'; ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const cx = w / 2, cy = h * 0.4;
+    ctx.beginPath(); ctx.arc(cx, cy, 34, 0, WLD_TAU); ctx.stroke();
+    ctx.beginPath();                                    // valknut-like triple triangle
+    for (let k = 0; k < 3; k++) {
+      const a = -Math.PI / 2 + k * (WLD_TAU / 3);
+      const x0 = cx + Math.cos(a) * 26, y0 = cy + Math.sin(a) * 26;
+      const x1 = cx + Math.cos(a + 2.2) * 20, y1 = cy + Math.sin(a + 2.2) * 20;
+      const x2 = cx + Math.cos(a - 2.2) * 20, y2 = cy + Math.sin(a - 2.2) * 20;
+      ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.lineTo(x2, y2); ctx.closePath();
+    }
+    ctx.lineWidth = 3.5; ctx.stroke();
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(14, 10); ctx.lineTo(w - 14, 10); ctx.moveTo(14, 22); ctx.lineTo(w - 14, 22); ctx.stroke();
+    for (let i = 0; i < 6; i++) {                        // stains and tears
+      ctx.fillStyle = 'rgba(10,6,4,0.35)';
+      ctx.beginPath(); ctx.ellipse(rng.next() * w, h * 0.55 + rng.next() * h * 0.45, rng.range(5, 16), rng.range(8, 26), rng.next(), 0, WLD_TAU); ctx.fill();
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+// Tileable water ripple map: RGB = tangent-space normal, A = foam noise.
+function WLD_rippleTexture() {
+  const S = 128, data = new Uint8Array(S * S * 4), hgt = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S, v = y / S;
+      hgt[y * S + x] = WLD_tileNoise(u * 5, v * 5, 5, 21) * 0.55 + WLD_tileNoise(u * 11, v * 11, 11, 22) * 0.3 + WLD_tileNoise(u * 23, v * 23, 23, 23) * 0.15;
+    }
+  }
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const xl = (x + S - 1) % S, xr = (x + 1) % S, yu = (y + S - 1) % S, yd = (y + 1) % S;
+      let nx = (hgt[y * S + xl] - hgt[y * S + xr]) * 9, ny = (hgt[yu * S + x] - hgt[yd * S + x]) * 9, nz = 1;
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      nx /= l; ny /= l; nz /= l;
+      const u = x / S, v = y / S;
+      const foam = WLD_tileNoise(u * 9, v * 9, 9, 31) * 0.6 + WLD_tileNoise(u * 21, v * 21, 21, 32) * 0.4;
+      const k = (y * S + x) * 4;
+      data[k] = (nx * 0.5 + 0.5) * 255; data[k + 1] = (ny * 0.5 + 0.5) * 255; data[k + 2] = (nz * 0.5 + 0.5) * 255; data[k + 3] = clamp(foam, 0, 1) * 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Shaders (sky dome, aurora)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const WLD_SKY_VERT = [
+  'varying vec3 vDir;',
+  'void main() {',
+  '  vDir = position;',
+  '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+  '}'
+].join('\n');
+
+const WLD_SKY_FRAG = [
+  'uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uCloudCol; uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uMoonDir;',
+  'uniform float uTime; uniform float uSunAmt; uniform float uMoonAmt; uniform float uCover;',
+  'varying vec3 vDir;',
+  'float wldHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }',
+  'float wldNoise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);',
+  '  return mix(mix(wldHash(i), wldHash(i + vec2(1.0, 0.0)), f.x), mix(wldHash(i + vec2(0.0, 1.0)), wldHash(i + vec2(1.0, 1.0)), f.x), f.y); }',
+  'float wldFbm(vec2 p) { float a = 0.5; float s = 0.0; for (int i = 0; i < 4; i++) { s += a * wldNoise(p); p = p * 2.03 + vec2(17.3, 9.1); a *= 0.5; } return s; }',
+  'void main() {',
+  '  vec3 d = normalize(vDir);',
+  '  float y = d.y;',
+  '  vec3 col = mix(uHorizon, uZenith, pow(smoothstep(0.0, 0.8, y), 0.65));',
+  '  float sd = max(dot(d, uSunDir), 0.0);',
+  '  float md = max(dot(d, uMoonDir), 0.0);',
+  '  col += uSunCol * (pow(sd, 5.0) * 0.2 + pow(sd, 42.0) * 0.38) * uSunAmt;',
+  '  col += vec3(0.30, 0.42, 0.70) * (pow(md, 30.0) * 0.07 + pow(md, 400.0) * 0.2) * uMoonAmt;',
+  '  float sunDisc = smoothstep(0.99930, 0.99962, sd) * uSunAmt;',
+  '  col = mix(col, uSunCol * 1.6 + vec3(0.35), sunDisc);',
+  '  float moonDisc = smoothstep(0.99955, 0.99972, md) * uMoonAmt;',
+  '  vec3 mr = d - uMoonDir * dot(d, uMoonDir);',
+  '  float crater = wldNoise(mr.xy * 150.0 + mr.zz * 90.0 + 3.0) * 0.6 + wldNoise(mr.xz * 310.0 + 11.0) * 0.4;',
+  '  col = mix(col, vec3(0.80, 0.86, 0.96) * (0.62 + 0.5 * crater), moonDisc);',
+  '  float cy = max(y, 0.0) + 0.14;',
+  '  vec2 cp = d.xz / cy * 0.75 + vec2(uTime * 0.0040, uTime * 0.0017);',
+  '  float c = wldFbm(cp);',
+  '  float c2 = wldFbm(cp * 2.7 + 5.0);',
+  '  float cov = smoothstep(0.80 - uCover * 0.5, 1.04 - uCover * 0.5, c + 0.25 * c2);',
+  '  float fade = smoothstep(0.015, 0.30, y);',
+  '  vec3 ccol = uCloudCol * (0.70 + 0.45 * c2) + uSunCol * pow(sd, 3.0) * 0.32 * uSunAmt;',
+  '  col = mix(col, ccol, cov * fade * 0.88);',
+  '  col = mix(uHorizon, col, smoothstep(-0.03, 0.09, y));',
+  '  gl_FragColor = vec4(col, 1.0);',
+  '  #include <colorspace_fragment>',
+  '}'
+].join('\n');
+
+const WLD_AURORA_VERT = [
+  'varying vec2 vUv;',
+  'void main() {',
+  '  vUv = uv;',
+  '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+  '}'
+].join('\n');
+
+const WLD_AURORA_FRAG = [
+  'uniform float uT; uniform float uI;',
+  'varying vec2 vUv;',
+  'void main() {',
+  '  float x = vUv.x * 14.0;',
+  '  float w = sin(x * 1.3 + uT * 0.21) * 0.9 + sin(x * 2.9 - uT * 0.13) * 0.5 + sin(x * 0.57 + uT * 0.05) * 1.4;',
+  '  float rays = 0.5 + 0.5 * sin(x * 21.0 + w * 3.0 + uT * 0.55);',
+  '  float curtain = smoothstep(0.15, 0.95, 0.5 + 0.5 * sin(x * 0.9 + w));',
+  '  float base = 0.16 + 0.12 * sin(x * 0.7 + uT * 0.08);',
+  '  float v = vUv.y;',
+  '  float vert = smoothstep(base, base + 0.05, v) * pow(max(0.0, 1.0 - (v - base) / (1.0 - base)), 2.4);',
+  '  float edge = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);',
+  '  float a = curtain * (0.45 + 0.55 * rays) * vert * edge * uI;',
+  '  vec3 col = mix(vec3(0.12, 0.95, 0.5), vec3(0.42, 0.25, 0.9), smoothstep(0.25, 0.9, v));',
+  '  gl_FragColor = vec4(col, a);',
+  '  #include <colorspace_fragment>',
+  '}'
+].join('\n');
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// WorldGenerator
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+class WorldGenerator {
+  constructor() {
+    // public state (contract)
+    this.time = 0.30;                     // 0 = midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset
+    this.day = 1;
+    this.clock = 0;                       // running seconds (respawn timers, animation)
+    this.sun = null; this.moon = null; this.hemi = null;
+    this.spawnPoint = new THREE.Vector3();
+    this.dock = { pos: new THREE.Vector3() };
+    this.springs = [];                    // { pos, radius }
+    this.runestones = [];                 // { pos, read, id, ... }
+    this.nodes = [];
+    this.sunDir = new THREE.Vector3(0.4, 0.7, 0.6).normalize();     // from the ground towards the sun
+    this.moonDir = new THREE.Vector3(-0.4, 0.6, -0.5).normalize();
+    this.group = null;
+    this.ready = false;
+    this.initMs = 0;
+
+    // private
+    this._night = 0;
+    this._el = 0.3;
+    this._wn = 0; this._wt = 0; this._wd = 1;
+    this._cellNodes = new Array(WLD_GRID_N * WLD_GRID_N).fill(null);
+    this._cellSolids = new Array(WLD_GRID_N * WLD_GRID_N).fill(null);
+    this._reserved = [];
+    this._monoliths = [];
+    this._decorRocks = [];
+    this._kinds = {};
+    this._dead = [];
+    this._shakes = [];
+    this._falls = [];
+    this._stumps = null;
+    this._stumpOwner = [];
+    this._stumpNext = 0;
+    this._qA = []; this._qB = [];
+    this._tmpDrops = [];
+    this._respawnTimer = 0;
+    this._prewarm = 4;
+    this._inter = { dist: 0, label: '', action: null };
+    this._interNode = null; this._interRune = null; this._interSpring = null;
+    this._actNode = () => this._pickNode(this._interNode);
+    this._actRune = () => this._readRune(this._interRune);
+    this._actSpring = () => this._useSpring(this._interSpring);
+    this._actSea = () => this._scoopSea();
+    this._focus = new THREE.Vector3();
+    this._cand = {};
+    this._waveT = 0;
+    this._windU = { value: 0 };
+    this._fadeU = null;                   // conifer near-camera fade distance (shared shader uniform)
+    this._waterU = null;
+    this._skyU = null;
+    this._auroraU = null;
+    this._pal = null;
+    this._banner = null;
+    // ground cover buried by buildings (see _applyCover)
+    this._coverLayers = [];               // decor instance layers: { mesh, xz, cells, mark, saved }
+    this._covered = [];                   // non-solid nodes currently under a foundation
+    this._coverStamp = 0;
+    this._coverDirty = false;
+    this._onStructures = () => this._applyCover();
+    this._layout();
+  }
+
+  // ── pure layout (no scene access): pier, spawn, spring basins ─────────────────────────────
+  _layout() {
+    WLD_basins.length = 0;
+    WLD_pier.on = false;
+    const dx = WLD_BEACH_X + 6;
+    let zr = 360;
+    while (zr < 520 && WLD_terrain(dx, zr) > 1.05) zr += 0.5;
+    const P = WLD_pier;
+    P.cx = dx; P.zr = zr;
+    P.x0 = dx - 1.7; P.x1 = dx + 1.7; P.z0 = zr - 2.5; P.z1 = zr + 34; P.zb = zr + 25; P.deck = 1.28;
+    P.on = true;
+    this.dock.pos.set(dx, P.deck, zr + 10);
+    const sx = dx - 9, sz = zr - 15;
+    this.spawnPoint.set(sx, WLD_terrain(sx, sz), sz);
+
+    this.springs.length = 0;
+    const targets = [sx + 34, sz - 96, -215, 205, 178, 252, 58, 72, -255, -72, 305, -62, -30, -212, 118, 150];
+    for (let t = 0; t < targets.length; t += 2) {
+      let bx = 0, bz = 0, bh = 0, bestScore = 1e9;
+      for (let ring = 0; ring <= 70; ring += 7) {
+        const steps = ring === 0 ? 1 : 10;
+        for (let a = 0; a < steps; a++) {
+          const ang = (a / steps) * WLD_TAU + ring * 0.13;
+          const x = targets[t] + Math.cos(ang) * ring, z = targets[t + 1] + Math.sin(ang) * ring;
+          const h = WLD_terrain(x, z);
+          if (WLD_oS < 55 || h < 3.5 || h > 45 || WLD_oPm > 0.3) continue;
+          let sl = 0;
+          for (let k = 0; k < 6; k++) {
+            const ka = k * 1.047;
+            sl = Math.max(sl, Math.abs(WLD_terrain(x + Math.cos(ka) * 12, z + Math.sin(ka) * 12) - h) / 12);
+          }
+          if (sl > 0.2) continue;
+          let ok = Math.hypot(x - sx, z - sz) > 45;
+          for (let i = 0; i < this.springs.length && ok; i++) {
+            if (Math.hypot(x - this.springs[i].pos.x, z - this.springs[i].pos.z) < 70) ok = false;
+          }
+          if (!ok) continue;
+          const score = sl + ring * 0.002;
+          if (score < bestScore) { bestScore = score; bx = x; bz = z; bh = h; }
+        }
+      }
+      if (bestScore < 1e8) this.springs.push({ pos: new THREE.Vector3(bx, bh - 0.25, bz), radius: 18 * 0.44 });
+    }
+    for (const sp of this.springs) WLD_basins.push(sp.pos.x, sp.pos.z, sp.pos.y, 18);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // init
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  init() {
+    if (this.ready) return;
+    const t0 = performance.now();
+    this.group = new THREE.Group();
+    this.group.name = 'world';
+    this._buildMaterials();
+    this._buildTerrain();
+    this._planLandmarks();
+    this._placeNodes();
+    this._buildNodeMeshes();
+    this._buildDecor();
+    this._buildLandmarks();
+    this._buildDock();
+    this._buildWater();
+    this._buildSky();
+    this._buildCandidates();
+    G.scene.add(this.group);
+    G.events.on('structuresChanged', this._onStructures);
+    this.ready = true;
+    this._updateSky(0);
+    this.initMs = performance.now() - t0;
+  }
+
+  _buildMaterials() {
+    const fol = WLD_foliageTexture();
+    this._folTex = fol;
+    const windU = this._windU;
+    // `fade`: conifers dissolve (ordered dither) where they come between the third-person camera and the viking, so a
+    // trunk or a crown right in front of the lens never blocks the view. Shadows are unaffected (depth material).
+    const fadeU = this._fadeU = { value: 3.6 };
+    const sway = (mat, amp, key, fade) => {
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uWldWind = windU;
+        if (fade) {
+          shader.uniforms.uWldFade = fadeU;
+          shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nuniform float uWldFade;')
+            .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n{\n' +
+              '  float wldD = 1.0 / gl_FragCoord.w;\n' +                 // view depth in metres
+              '  float wldN = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));\n' +
+              '  if (wldD < uWldFade - 1.5 * wldN) discard;\n}');
+        }
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nuniform float uWldWind;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\n{\n' +
+            '  float wldPh = instanceMatrix[3].x * 0.37 + instanceMatrix[3].z * 0.29;\n' +
+            '  float wldSw = (sin(uWldWind * 1.1 + wldPh) + 0.5 * sin(uWldWind * 2.3 + wldPh * 1.7)) * ' + amp + ' * transformed.y * transformed.y;\n' +
+            '  transformed.x += wldSw; transformed.z += wldSw * 0.6;\n}\n#endif');
+      };
+      mat.customProgramCacheKey = () => key;
+      return mat;
+    };
+    this._vegMat = sway(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, map: fol }), '0.0016', 'wld-veg');
+    // conifers use their authored (bent) normals so skirts and undersides catch sky light
+    this._treeMat = sway(new THREE.MeshLambertMaterial({ vertexColors: true, map: fol }), '0.0016', 'wld-tree', true);
+    this._grassMat = sway(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide }), '0.085', 'wld-grass');
+    this._fruitMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    this._ironMat = new THREE.MeshStandardMaterial({ map: Mats.texture('ore'), vertexColors: true, flatShading: true, roughness: 0.5, metalness: 0.35 });
+  }
+
+  // ── terrain mesh ──────────────────────────────────────────────────────────────────────────
+  _buildTerrain() {
+    const N = 256, n1 = N + 1, edge = 6, inner = N - edge * 2, innerHalf = 480;
+    const cs = new Float32Array(n1);
+    for (let i = 0; i <= N; i++) {
+      if (i < edge) cs[i] = -WLD_HALF + (i / edge) * (WLD_HALF - innerHalf);
+      else if (i <= edge + inner) cs[i] = -innerHalf + ((i - edge) / inner) * innerHalf * 2;
+      else cs[i] = innerHalf + ((i - edge - inner) / edge) * (WLD_HALF - innerHalf);
+    }
+    const count = n1 * n1;
+    const pos = new Float32Array(count * 3), col = new Float32Array(count * 3), uv = new Float32Array(count * 2);
+    const hs = new Float32Array(count), ss = new Float32Array(count), nfs = new Float32Array(count), pms = new Float32Array(count);
+    for (let j = 0; j < n1; j++) {
+      for (let i = 0; i < n1; i++) {
+        const k = j * n1 + i, x = cs[i], z = cs[j];
+        const h = WLD_terrain(x, z);
+        hs[k] = h; ss[k] = WLD_oS; nfs[k] = WLD_oNf; pms[k] = WLD_oPm;
+        pos[k * 3] = x; pos[k * 3 + 1] = h; pos[k * 3 + 2] = z;
+        uv[k * 2] = x / 7; uv[k * 2 + 1] = z / 7;
+      }
+    }
+    const cSandDry = WLD_col(0xb0a280), cSandWet = WLD_col(0x776e5a), cSeaDeep = WLD_col(0x18282b), cSeaShal = WLD_col(0x4c5a4c);
+    const cMeadow = WLD_col(0x5c6a41), cMeadow2 = WLD_col(0x7b7b55), cHeather = WLD_col(0x76606b);
+    const cForest = WLD_col(0x425235), cForest2 = WLD_col(0x524b33);
+    const cRock = WLD_col(0x5d6165), cRock2 = WLD_col(0x474a4e), cTundra = WLD_col(0x8b8a6f), cSnow = WLD_col(0xe6edf3), cSnow2 = WLD_col(0xc3d1de);
+    const cMud = WLD_col(0x4a4434);
+    const c = new THREE.Color(), t2 = new THREE.Color();
+    for (let j = 0; j < n1; j++) {
+      const ju = Math.max(j - 1, 0), jd = Math.min(j + 1, N);
+      for (let i = 0; i < n1; i++) {
+        const k = j * n1 + i, x = cs[i], z = cs[j], h = hs[k], s = ss[k], nf = nfs[k], pm = pms[k];
+        const il = Math.max(i - 1, 0), ir = Math.min(i + 1, N);
+        const gx = (hs[j * n1 + ir] - hs[j * n1 + il]) / (cs[ir] - cs[il]);
+        const gz = (hs[jd * n1 + i] - hs[ju * n1 + i]) / (cs[jd] - cs[ju]);
+        const slope = Math.sqrt(gx * gx + gz * gz);
+        const m1 = valueNoise2(x * 0.024 + 3.7, z * 0.024 + 9.1, 131);
+        const m2 = valueNoise2(x * 0.071 - 1.2, z * 0.071 + 4.4, 137);
+        if (h < 0.15) {
+          const d = clamp(-h / 7, 0, 1);
+          c.copy(cSeaShal).lerp(cSeaDeep, d);
+          if (h > -0.9) c.lerp(cSandWet, (h + 0.9) / 1.05);
+        } else {
+          const fW = smoothstep(0.46, 0.55, WLD_forest(x, z) + (m2 - 0.5) * 0.04);
+          c.copy(cMeadow).lerp(cMeadow2, smoothstep(0.35, 0.8, m1));
+          if (m1 < 0.3 && m2 > 0.45) c.lerp(cHeather, smoothstep(0.3, 0.12, m1) * 0.55);
+          t2.copy(cForest).lerp(cForest2, m2);
+          c.lerp(t2, fW);
+          c.lerp(cTundra, smoothstep(0.2, 0.6, nf) * 0.9);
+          const rw = Math.max(smoothstep(0.5, 0.9, slope), smoothstep(0.33, 0.8, pm * (0.55 + slope) + (m1 - 0.5) * 0.4 + (m2 - 0.5) * 0.22) * 0.85);
+          t2.copy(cRock).lerp(cRock2, m2);
+          c.lerp(t2, rw);
+          const m3 = valueNoise2(x * 0.0125 + 6.6, z * 0.0125 - 2.2, 139);
+          let sw = Math.max(smoothstep(0.52, 0.8, nf * (0.55 + 0.62 * m3) + (m1 - 0.5) * 0.22), smoothstep(40, 54, h + (m1 - 0.5) * 8));
+          sw *= 1 - smoothstep(0.75, 1.2, slope) * 0.85;
+          t2.copy(cSnow).lerp(cSnow2, m2 * 0.7);
+          c.lerp(t2, sw);
+          if (s < 70) {
+            const sd = 1 - smoothstep(1.5, 3.1, h + (m1 - 0.5) * 0.9);
+            t2.copy(cSandDry).lerp(cSandWet, 1 - smoothstep(0.15, 1.0, h));
+            c.lerp(t2, sd * (1 - sw * 0.7));
+          }
+        }
+        // muddy pond floors
+        for (let b = 0; b < WLD_basins.length; b += 4) {
+          const ddx = x - WLD_basins[b], ddz = z - WLD_basins[b + 1];
+          const dd = ddx * ddx + ddz * ddz;
+          if (dd < 150) c.lerp(cMud, (1 - dd / 150) * 0.85);
+        }
+        const v = 0.92 + 0.16 * hash2(i, j, 5);
+        col[k * 3] = c.r * v; col[k * 3 + 1] = c.g * v; col[k * 3 + 2] = c.b * v;
+      }
+    }
+    const idx = new Uint32Array(N * N * 6);
+    let q = 0;
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const a = j * n1 + i, b = a + 1, cc = a + n1, d = cc + 1;
+        idx[q++] = a; idx[q++] = cc; idx[q++] = b;
+        idx[q++] = b; idx[q++] = cc; idx[q++] = d;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: WLD_groundTexture() });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'terrain';
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    this.terrain = mesh;
+    this.group.add(mesh);
+  }
+
+  // ── landmark planning (positions only) ────────────────────────────────────────────────────
+  _reserve(x, z, r) { this._reserved.push(x, z, r); }
+
+  _isReserved(x, z, pad) {
+    const R = this._reserved;
+    for (let i = 0; i < R.length; i += 3) {
+      const dx = x - R[i], dz = z - R[i + 1], r = R[i + 2] + pad;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+  }
+
+  // Finds flat dry land near (tx, tz). Returns true and writes WLD_v4 (x, h, z).
+  _findSite(tx, tz, maxR, maxSlope, minH = 2.8) {
+    for (let ring = 0; ring <= maxR; ring += 6) {
+      const steps = ring === 0 ? 1 : 9;
+      for (let a = 0; a < steps; a++) {
+        const ang = (a / steps) * WLD_TAU + ring * 0.37;
+        const x = tx + Math.cos(ang) * ring, z = tz + Math.sin(ang) * ring;
+        const h = WLD_terrain(x, z);
+        if (h < minH || WLD_oS < 14) continue;
+        if (WLD_slope(x, z) > maxSlope) continue;
+        if (this._isReserved(x, z, 3)) continue;
+        WLD_v4.set(x, h, z);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _addSolid(x, z, r) {
+    const ci = this._cellIndex(x, z);
+    (this._cellSolids[ci] || (this._cellSolids[ci] = [])).push({ x, z, r });
+  }
+
+  _decor(x, z, s, sy, sink = 0.12) {
+    const y = WLD_terrain(x, z);
+    this._decorRocks.push(x, y - sink * s, z, s, sy, hash2(Math.round(x * 10), Math.round(z * 10), 3) * WLD_TAU);
+  }
+
+  _planLandmarks() {
+    const rng = new SeededRNG(8842);
+    const sp = this.spawnPoint, P = WLD_pier;
+    this._reserve(sp.x, sp.z, 6);
+    this._reserve(P.cx + 4, P.zr + 6, 21);
+    for (const s of this.springs) this._reserve(s.pos.x, s.pos.z, 11.5);
+
+    // runestones
+    const targets = [sp.x + 28, sp.z - 50, -28, 152, -98, 142, 332, 58, -62, -236, 150, -166, -6, -386, -272, 232];
+    const withCircle = [true, false, false, false, true, false, false, true];
+    this.runestones.length = 0;
+    for (let i = 0; i < targets.length; i += 2) {
+      if (!this._findSite(targets[i], targets[i + 1], 70, 0.22)) continue;
+      const id = this.runestones.length, circle = withCircle[i / 2];
+      const rs = {
+        id, pos: new THREE.Vector3(WLD_v4.x, WLD_v4.y, WLD_v4.z), read: false,
+        color: id % 2 === 0 ? 0x38a8ff : 0xff7a1e, phase: rng.range(0, 6), rot: rng.range(-0.5, 0.5),
+        mat: null, glowMat: null, mesh: null, glow: null
+      };
+      this.runestones.push(rs);
+      this._reserve(rs.pos.x, rs.pos.z, circle ? 9.5 : 5);
+      this._monoliths.push(rs.pos.x, rs.pos.y, rs.pos.z, 1, rs.rot, rng.range(-0.05, 0.05), rng.range(-0.06, 0.06));
+      this._addSolid(rs.pos.x, rs.pos.z, 0.62);
+      if (circle) {
+        for (let k = 0; k < 9; k++) {
+          const a = (k / 9) * WLD_TAU + 0.2, r = 5.4 + rng.range(-0.3, 0.3);
+          const x = rs.pos.x + Math.cos(a) * r, z = rs.pos.z + Math.sin(a) * r, s = rng.range(0.62, 0.95);
+          this._decor(x, z, s, s * rng.range(1.0, 1.5));
+          this._addSolid(x, z, s * 0.7);
+        }
+      }
+    }
+
+    // standing stones (menhir groups)
+    let groups = 0;
+    for (let t = 0; t < 400 && groups < 7; t++) {
+      const x = rng.range(-380, 380), z = rng.range(-380, 340);
+      const h = WLD_terrain(x, z);
+      if (h < 4 || WLD_oS < 40 || WLD_oPm > 0.5) continue;
+      if (WLD_slope(x, z) > 0.2 || this._isReserved(x, z, 55)) continue;
+      const n = rng.int(2, 3), base = rng.range(0, WLD_TAU);
+      for (let k = 0; k < n; k++) {
+        const a = base + k * (WLD_TAU / n) + rng.range(-0.3, 0.3), r = n === 1 ? 0 : rng.range(1.6, 2.6);
+        const mx = x + Math.cos(a) * r, mz = z + Math.sin(a) * r, s = rng.range(0.48, 0.9);
+        this._monoliths.push(mx, WLD_terrain(mx, mz), mz, s, rng.range(0, WLD_TAU), rng.range(-0.16, 0.16), rng.range(-0.16, 0.16));
+        this._addSolid(mx, mz, 0.35 + 0.3 * s);
+      }
+      this._reserve(x, z, 5);
+      groups++;
+    }
+
+    // cairns on hilltops
+    let cairns = 0;
+    for (let t = 0; t < 300 && cairns < 9; t++) {
+      let x = rng.range(-360, 360), z = rng.range(-360, 330);
+      for (let k = 0; k < 14; k++) {                    // climb to the local summit
+        const h = WLD_terrain(x, z);
+        const gx = (WLD_terrain(x + 2, z) - h) / 2, gz = (WLD_terrain(x, z + 2) - h) / 2;
+        const gl = Math.sqrt(gx * gx + gz * gz);
+        if (gl < 0.03) break;
+        x += (gx / gl) * 6; z += (gz / gl) * 6;
+      }
+      const h = WLD_terrain(x, z);
+      if (h < 14 || WLD_oS < 30 || WLD_slope(x, z) > 0.3 || this._isReserved(x, z, 60)) continue;
+      let y = h - 0.1;
+      for (let k = 0; k < 5; k++) {
+        const s = 0.6 - k * 0.095;
+        this._decorRocks.push(x + rng.range(-0.08, 0.08), y, z + rng.range(-0.08, 0.08), s, s * 0.62, rng.range(0, WLD_TAU));
+        y += s * 0.62 * 0.72;
+      }
+      this._addSolid(x, z, 0.6);
+      this._reserve(x, z, 3);
+      cairns++;
+    }
+
+    // a stone ship setting in a meadow
+    if (this._findSite(-118, 268, 80, 0.14, 4)) {
+      const cx = WLD_v4.x, cz = WLD_v4.z, rot = 0.7;
+      for (let k = 0; k < 18; k++) {
+        const t = (k / 18) * WLD_TAU, co = Math.cos(t), si = Math.sin(t);
+        const lz = 7.6 * co, lx = 2.7 * si * (1 - 0.35 * co * co);
+        const x = cx + lx * Math.cos(rot) + lz * Math.sin(rot), z = cz - lx * Math.sin(rot) + lz * Math.cos(rot);
+        const s = 0.38 + 0.5 * co * co;
+        this._decor(x, z, s, s * (1.1 + 0.9 * co * co), 0.1);
+        if (s > 0.6) this._addSolid(x, z, s * 0.7);
+      }
+      this._reserve(cx, cz, 9);
+      this.shipSetting = { x: cx, z: cz };
+    }
+
+    // stones around the springs
+    for (const s of this.springs) {
+      const n = rng.int(8, 10);
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * WLD_TAU + rng.range(-0.25, 0.25), r = s.radius * rng.range(1.0, 1.22);
+        const x = s.pos.x + Math.cos(a) * r, z = s.pos.z + Math.sin(a) * r, sc = rng.range(0.28, 0.8);
+        this._decor(x, z, sc, sc * rng.range(0.7, 1.0), 0.18);
+        if (sc > 0.58) this._addSolid(x, z, sc * 0.7);
+      }
+    }
+  }
+
+  // ── spatial hash ──────────────────────────────────────────────────────────────────────────
+  _cellIndex(x, z) {
+    let cx = Math.floor((x + WLD_HALF) / WLD_CELL) + 1, cz = Math.floor((z + WLD_HALF) / WLD_CELL) + 1;
+    cx = cx < 0 ? 0 : (cx >= WLD_GRID_N ? WLD_GRID_N - 1 : cx);
+    cz = cz < 0 ? 0 : (cz >= WLD_GRID_N ? WLD_GRID_N - 1 : cz);
+    return cz * WLD_GRID_N + cx;
+  }
+
+  _isFree(x, z, minDist) {
+    const N = WLD_GRID_N, reach = minDist + 2;
+    let x0 = Math.floor((x - reach + WLD_HALF) / WLD_CELL) + 1, x1 = Math.floor((x + reach + WLD_HALF) / WLD_CELL) + 1;
+    let z0 = Math.floor((z - reach + WLD_HALF) / WLD_CELL) + 1, z1 = Math.floor((z + reach + WLD_HALF) / WLD_CELL) + 1;
+    if (x0 < 0) x0 = 0; if (z0 < 0) z0 = 0; if (x1 >= N) x1 = N - 1; if (z1 >= N) z1 = N - 1;
+    for (let cz = z0; cz <= z1; cz++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const ci = cz * N + cx, a = this._cellNodes[ci], b = this._cellSolids[ci];
+        if (a) {
+          for (let i = 0; i < a.length; i++) {
+            const n = a[i], dx = n.pos.x - x, dz = n.pos.z - z, r = minDist + (n.solid ? n.radius * 0.5 : 0);
+            if (dx * dx + dz * dz < r * r) return false;
+          }
+        }
+        if (b) {
+          for (let i = 0; i < b.length; i++) {
+            const o = b[i], dx = o.x - x, dz = o.z - z, r = minDist * 0.6 + o.r;
+            if (dx * dx + dz * dz < r * r) return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  // ── resource nodes ────────────────────────────────────────────────────────────────────────
+  _addNode(type, x, z, rng, o1 = 0, o2 = 1) {
+    let kind = type, radius = 0.3, hp = 1, s = 1, sy = 1, rx = 0, rz = 0, solid = false, tint = 1;
+    switch (type) {
+      case 'tree':
+        kind = 'tree' + o1;
+        s = o1 === 2 ? rng.range(0.85, 1.3) : rng.range(0.72, 1.32);
+        sy = s * rng.range(0.92, 1.14);
+        radius = 0.3 + 0.2 * s; hp = Math.round(42 + 30 * s);
+        rx = rng.range(-0.045, 0.045); rz = rng.range(-0.045, 0.045);
+        solid = true; tint = o2;
+        break;
+      case 'rock':
+        kind = 'rock' + rng.int(0, 2);
+        s = 0.55 + Math.pow(rng.next(), 1.7) * 1.5; sy = s * rng.range(0.8, 1.2);
+        radius = 0.74 * s; hp = Math.round(48 + 30 * s);
+        rx = rng.range(-0.22, 0.22); rz = rng.range(-0.22, 0.22);
+        solid = true; tint = rng.range(0.8, 1.1);
+        break;
+      case 'iron':
+        s = rng.range(0.95, 1.5); sy = s * rng.range(0.9, 1.1);
+        radius = 0.82 * s; hp = 100;
+        rx = rng.range(-0.15, 0.15); rz = rng.range(-0.15, 0.15);
+        solid = true;
+        break;
+      case 'bush':
+        s = rng.range(0.85, 1.3); sy = s * rng.range(0.9, 1.1); radius = 0.6; hp = 8; tint = rng.range(0.85, 1.12);
+        break;
+      case 'narco_bush':
+        kind = 'narco'; s = rng.range(0.8, 1.2); sy = s * rng.range(0.9, 1.15); radius = 0.6; hp = 8; tint = rng.range(0.9, 1.1);
+        break;
+      case 'apple_tree':
+        kind = 'apple'; s = rng.range(0.85, 1.2); sy = s * rng.range(0.92, 1.1); radius = 0.42 * s; hp = 60; solid = true; tint = rng.range(0.9, 1.1);
+        break;
+      case 'pickup_stone':
+        kind = 'pstone'; s = rng.range(0.9, 1.4); sy = s; tint = rng.range(1.05, 1.3);
+        break;
+      case 'pickup_flint':
+        kind = 'pflint'; s = rng.range(0.9, 1.35); sy = s;
+        break;
+      case 'pickup_branch':
+        kind = 'pbranch'; s = rng.range(0.85, 1.25); sy = s; tint = rng.range(0.9, 1.2);
+        break;
+      case 'fiber_plant':
+        kind = 'fiber'; s = rng.range(0.8, 1.3); sy = s * rng.range(0.9, 1.2); hp = 5; tint = rng.range(0.85, 1.15);
+        break;
+    }
+    const node = {
+      id: this.nodes.length, type, pos: new THREE.Vector3(x, WLD_terrain(x, z), z), radius, hp, maxHp: hp,
+      alive: true, respawnAt: 0, solid, fruit: true, fruitAt: 0,
+      _kind: kind, _i: -1, _s: s, _sy: sy, _ry: rng.range(0, WLD_TAU), _rx: rx, _rz: rz, _tint: tint,
+      _acc: 0, _acc2: 0, _stump: -1, _inDead: false, _covered: false, _cover: 0
+    };
+    this.nodes.push(node);
+    const ci = this._cellIndex(x, z);
+    (this._cellNodes[ci] || (this._cellNodes[ci] = [])).push(node);
+    return node;
+  }
+
+  _placeNodes() {
+    const rng = new SeededRNG(7331);
+    const sp = this.spawnPoint;
+
+    // guaranteed starter resources just inland of the landing site
+    const starter = (type, n, d0, d1) => {
+      for (let k = 0; k < n; k++) {
+        for (let t = 0; t < 40; t++) {
+          const a = rng.range(Math.PI * 1.08, Math.PI * 1.92), d = rng.range(d0, d1);
+          const x = sp.x + Math.cos(a) * d, z = sp.z + Math.sin(a) * d;
+          if (WLD_terrain(x, z) < 1.5 || this._isReserved(x, z, -3) || !this._isFree(x, z, 1.5)) continue;
+          this._addNode(type, x, z, rng);
+          break;
+        }
+      }
+    };
+    starter('pickup_stone', 7, 4, 24);
+    starter('pickup_branch', 6, 5, 26);
+    starter('pickup_flint', 4, 7, 28);
+    starter('fiber_plant', 6, 8, 30);
+    starter('bush', 3, 16, 36);
+
+    // reeds at the springs
+    for (const s of this.springs) {
+      for (let k = 0; k < 4; k++) {
+        const a = rng.range(0, WLD_TAU), r = s.radius * rng.range(0.98, 1.2);
+        const x = s.pos.x + Math.cos(a) * r, z = s.pos.z + Math.sin(a) * r;
+        if (this._isFree(x, z, 1.0)) this._addNode('fiber_plant', x, z, rng);
+      }
+    }
+
+    // trees
+    let trees = 0;
+    for (let t = 0; t < 140000 && trees < 2380; t++) {
+      const x = rng.range(-475, 475), z = rng.range(-475, 475);
+      const h = WLD_terrain(x, z);
+      if (h < 2.6) continue;
+      const s = WLD_oS, nf = WLD_oNf, pm = WLD_oPm;
+      const fd = WLD_forest(x, z);
+      const cl = valueNoise2(x * 0.03 + 1.1, z * 0.03 + 7.7, 77);
+      let dens;
+      if (pm > 0.6 || h > 52) dens = h < 56 ? 0.035 : 0;
+      else if (nf > 0.5) dens = 0.03 + 0.2 * smoothstep(0.5, 0.75, cl);
+      else if (fd > 0.5) dens = 0.3 + 0.7 * smoothstep(0.25, 0.6, cl);
+      else dens = fd > 0.45 ? 0.1 : 0.018;
+      if (s < 25) dens *= 0.4;
+      if (rng.next() > dens) continue;
+      if (WLD_slope(x, z) > 0.85 || this._isReserved(x, z, 1.5) || !this._isFree(x, z, 2.7)) continue;
+      let variant;
+      const r = rng.next();
+      if (nf > 0.42 || h > 44) variant = r < 0.82 ? 3 : 2;
+      else if (fd > 0.5) variant = r < 0.5 ? 0 : (r < 0.86 ? 1 : 2);
+      else variant = r < 0.4 ? 1 : (r < 0.7 ? 2 : 0);
+      const deep = smoothstep(0.52, 0.68, fd);
+      const tint = clamp(lerp(1.1, 0.8, deep) + rng.range(-0.08, 0.08), 0.7, 1.2);
+      this._addNode('tree', x, z, rng, variant, variant === 3 ? clamp(tint + 0.2, 0.8, 1.15) : tint);
+      trees++;
+    }
+
+    const scatter = (type, target, maxTries, minDist, accept) => {
+      let n = 0;
+      for (let t = 0; t < maxTries && n < target; t++) {
+        const x = rng.range(-475, 475), z = rng.range(-475, 475);
+        const h = WLD_terrain(x, z);
+        if (h < 0.45) continue;
+        const s = WLD_oS, nf = WLD_oNf, pm = WLD_oPm;
+        if (!accept(x, z, h, s, nf, pm)) continue;
+        if (this._isReserved(x, z, 1) || !this._isFree(x, z, minDist)) continue;
+        this._addNode(type, x, z, rng);
+        n++;
+      }
+      return n;
+    };
+
+    scatter('rock', 250, 60000, 2.6, (x, z, h, s, nf, pm) => {
+      const sl = WLD_slope(x, z);
+      if (sl > 1.0) return false;
+      let p = 0.12;
+      if (pm > 0.3) p = 0.8; else if (nf > 0.5) p = 0.4; else if (sl > 0.35) p = 0.6; else if (h < 2.3) p = 0.3;
+      return rng.next() < p;
+    });
+    scatter('iron', 70, 80000, 5, (x, z, h, s, nf, pm) => {
+      if (h < 12 || s < 30) return false;
+      const sl = WLD_slope(x, z);
+      if (sl > 0.9) return false;
+      let p = 0.01;
+      if (pm > 0.15) p = 0.9; else if (nf > 0.5) p = 0.22; else if (sl > 0.3) p = 0.3;
+      return rng.next() < p;
+    });
+    scatter('bush', 220, 60000, 2.2, (x, z, h, s, nf) => {
+      if (h < 2.6 || h > 38 || nf > 0.45) return false;
+      const fd = WLD_forest(x, z);
+      if (fd > 0.6 || WLD_slope(x, z) > 0.5) return false;
+      return rng.next() < (fd > 0.44 && fd < 0.54 ? 0.9 : 0.4);
+    });
+    scatter('narco_bush', 60, 40000, 3, (x, z, h, s, nf, pm) => {
+      if (h < 3 || nf > 0.6 || pm > 0.5) return false;
+      return WLD_forest(x, z) > 0.52 && WLD_slope(x, z) < 0.5;
+    });
+    scatter('apple_tree', 40, 40000, 6.5, (x, z, h, s, nf, pm) => {
+      if (h < 3 || h > 28 || nf > 0.25 || pm > 0.3 || s < 30) return false;
+      return WLD_forest(x, z) < 0.46 && WLD_slope(x, z) < 0.3;
+    });
+    scatter('pickup_stone', 95, 40000, 1.6, (x, z, h, s, nf, pm) => {
+      if (WLD_slope(x, z) > 0.6) return false;
+      return rng.next() < (h < 2.4 || pm > 0.2 || nf > 0.5 ? 0.8 : 0.25);
+    });
+    scatter('pickup_flint', 58, 40000, 1.6, (x, z, h, s, nf, pm) => {
+      if (WLD_slope(x, z) > 0.6) return false;
+      return rng.next() < (h < 2.6 ? 0.9 : (pm > 0.15 || nf > 0.5 ? 0.5 : 0.07));
+    });
+    // branches lie under the trees
+    const treeNodes = this.nodes.filter((n) => n.type === 'tree');
+    let branches = 0;
+    for (let t = 0; t < 4000 && branches < 88 && treeNodes.length; t++) {
+      const tn = treeNodes[rng.int(0, treeNodes.length - 1)];
+      const a = rng.range(0, WLD_TAU), d = rng.range(1.4, 3.2);
+      const x = tn.pos.x + Math.cos(a) * d, z = tn.pos.z + Math.sin(a) * d;
+      if (WLD_terrain(x, z) < 1 || WLD_oNf > 0.7 || this._isReserved(x, z, 1) || !this._isFree(x, z, 1.2)) continue;
+      this._addNode('pickup_branch', x, z, rng);
+      branches++;
+    }
+    scatter('fiber_plant', 150 - this.nodes.filter((n) => n.type === 'fiber_plant').length, 60000, 1.5, (x, z, h, s, nf, pm) => {
+      if (h < 1.4 || nf > 0.55 || pm > 0.3 || WLD_slope(x, z) > 0.45) return false;
+      const fd = WLD_forest(x, z);
+      if (fd > 0.56) return false;
+      return rng.next() < (h < 6 || s < 60 ? 0.8 : 0.3);
+    });
+  }
+
+  _instanced(geo, mat, count, cast, receive) {
+    const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, count));
+    mesh.count = count;
+    mesh.frustumCulled = false;
+    mesh.castShadow = !!cast;
+    mesh.receiveShadow = !!receive;
+    mesh.matrixAutoUpdate = false;
+    mesh.instanceMatrix.onUpload(WLD_onMatrixUpload);
+    this.group.add(mesh);
+    return mesh;
+  }
+
+  // Writes the instance matrix of a node into WLD_m4 (k = uniform scale multiplier, tilt = extra lean).
+  _nodeMatrix(n, k, tilt = 0) {
+    WLD_e1.set(n._rx + tilt, n._ry, n._rz + tilt * 0.6, 'YXZ');
+    WLD_q1.setFromEuler(WLD_e1);
+    return WLD_m4.compose(n.pos, WLD_q1, WLD_s1.set(n._s * k, n._sy * k, n._s * k));
+  }
+
+  // Marks instance i for upload. Few changes go up as sub-ranges; past 48 pending ranges the whole buffer is sent
+  // instead, and that decision sticks until the GPU really has it (WLD_onMatrixUpload) — the mesh may not be
+  // drawn for a while (culled tree sector, paused game), and ranges added after the switch would otherwise
+  // turn the full upload back into a partial one that drops the first 48 changes.
+  _touch(mesh, i) {
+    const a = mesh.instanceMatrix;
+    if (!a._wldFull) {
+      if (a.updateRanges.length > 48) { a.clearUpdateRanges(); a._wldFull = true; }
+      else a.addUpdateRange(i * 16, 16);
+    }
+    a.needsUpdate = true;
+  }
+
+  _showNode(n, visible, fruit) {
+    const k = this._kinds[n._kind];
+    if (visible) this._nodeMatrix(n, 1);
+    k.mesh.setMatrixAt(n._i, visible ? WLD_m4 : WLD_ZERO_M);
+    this._touch(k.mesh, n._i);
+    if (k.extra) {
+      k.extra.setMatrixAt(n._i, visible && fruit ? WLD_m4 : WLD_ZERO_M);
+      this._touch(k.extra, n._i);
+    }
+  }
+
+  _buildNodeMeshes() {
+    const bush = WLD_bushGeo(false), narco = WLD_bushGeo(true), apple = WLD_appleGeo();
+    const K = this._kinds;
+    const def = (name, geo, mat, cast, extraGeo = null, extraMat = null) => {
+      K[name] = { geo, mat, cast, extraGeo, extraMat, mesh: null, extra: null, list: [] };
+    };
+    // Trees are split into 4 x 4 map sectors per variant: the camera frustum and (above all) the sun's
+    // shadow camera then skip most of the forest instead of drawing all of it every frame.
+    const treeGeo = [];
+    for (let v = 0; v < 4; v++) treeGeo.push(WLD_treeGeo(v));
+    this._treeGeo = treeGeo;
+    for (const n of this.nodes) {
+      if (n.type !== 'tree') continue;
+      const v = n._kind.charCodeAt(4) - 48;
+      const sx = clamp(Math.floor((n.pos.x + 450) / 225), 0, 3), sz = clamp(Math.floor((n.pos.z + 450) / 225), 0, 3);
+      n._kind = 'tree' + v + '_' + (sz * 4 + sx);
+      if (!K[n._kind]) def(n._kind, treeGeo[v], this._treeMat, true);
+    }
+    for (let v = 0; v < 3; v++) def('rock' + v, WLD_rockGeo(v), Mats.get('rock'), true);
+    def('iron', WLD_ironGeo(), this._ironMat, true);
+    def('bush', bush.body, this._vegMat, true, bush.fruit, this._fruitMat);
+    def('narco', narco.body, this._vegMat, true, narco.fruit, this._fruitMat);
+    def('apple', apple.body, this._vegMat, true, apple.fruit, this._fruitMat);
+    def('pstone', WLD_pickupGeo('stone'), Mats.get('stone'), false);
+    def('pflint', WLD_pickupGeo('flint'), Mats.color(0x2c3038, { rough: 0.35, metal: 0.3 }), false);
+    def('pbranch', WLD_pickupGeo('branch'), Mats.get('wood'), false);
+    def('fiber', WLD_plantGeo('reed'), this._grassMat, false);
+    for (const n of this.nodes) { const k = K[n._kind]; n._i = k.list.length; k.list.push(n); }
+    for (const name in K) {
+      const k = K[name], count = k.list.length;
+      k.mesh = this._instanced(k.geo, k.mat, count, k.cast, name !== 'fiber');
+      if (k.extraGeo) k.extra = this._instanced(k.extraGeo, k.extraMat, count, false, false);
+      const isTree = name.startsWith('tree');
+      for (let i = 0; i < count; i++) {
+        const n = k.list[i];
+        this._nodeMatrix(n, 1);
+        k.mesh.setMatrixAt(i, WLD_m4);
+        if (k.extra) k.extra.setMatrixAt(i, WLD_m4);
+        const t = n._tint;
+        if (isTree) WLD_c1.setRGB(t * (0.94 + 0.12 * hash2(i, 3, 9)), t, t * (0.94 + 0.12 * hash2(i, 7, 9)));
+        else WLD_c1.setRGB(t, t, t);
+        k.mesh.setColorAt(i, WLD_c1);
+      }
+      k.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      k.mesh.instanceMatrix.needsUpdate = true;
+      if (k.mesh.instanceColor) k.mesh.instanceColor.needsUpdate = true;
+      if (isTree && count > 0) {                         // bounds taken while every instance stands at full size
+        k.mesh.computeBoundingSphere();
+        k.mesh.boundingSphere.radius += 1.5;
+        k.mesh.frustumCulled = true;
+      }
+      if (k.extra) { k.extra.instanceMatrix.setUsage(THREE.DynamicDrawUsage); k.extra.instanceMatrix.needsUpdate = true; }
+    }
+
+    // stumps of felled trees (ring buffer)
+    const stumpN = 72;
+    this._stumps = this._instanced(WLD_stumpGeo(), this._vegMat, stumpN, false, true);
+    for (let i = 0; i < stumpN; i++) { this._stumps.setMatrixAt(i, WLD_ZERO_M); this._stumpOwner.push(null); }
+    this._stumps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this._stumps.instanceMatrix.needsUpdate = true;
+
+    // falling-trunk pool
+    for (let i = 0; i < 3; i++) {
+      const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: this._folTex });
+      const mesh = new THREE.Mesh(treeGeo[0], mat);
+      mesh.castShadow = true;
+      mesh.frustumCulled = false;
+      mesh.scale.setScalar(0.0001);
+      this.group.add(mesh);
+      this._falls.push({ mesh, active: false, t: 0, ax: 1, az: 0, yaw: 0, sx: 1, sy: 1 });
+    }
+  }
+
+  // ── purely decorative instances ───────────────────────────────────────────────────────────
+  _buildDecor() {
+    const rng = new SeededRNG(2907);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), sc = new THREE.Vector3(), c = new THREE.Color();
+    const fill = (mesh, list, stride, fn) => {
+      const n = list.length / stride;
+      for (let i = 0; i < n; i++) { fn(i * stride); mesh.setMatrixAt(i, m); mesh.setColorAt(i, c); }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    };
+
+    // grass tufts: meadows, forest edges, straw-coloured in the tundra
+    const tufts = [];
+    for (let t = 0; t < 90000 && tufts.length < 3600 * 6; t++) {
+      const x = rng.range(-470, 470), z = rng.range(-470, 470);
+      const h = WLD_terrain(x, z);
+      if (h < 2.2 || WLD_oPm > 0.5) continue;
+      const nf = WLD_oNf, fd = WLD_forest(x, z);
+      const pch = valueNoise2(x * 0.05 + 4, z * 0.05 + 2, 211);
+      let pr = fd > 0.56 ? 0.12 : 0.75;
+      if (nf > 0.5) pr = 0.22;
+      if (rng.next() > pr * (0.35 + pch)) continue;
+      if (this._isReserved(x, z, -4)) continue;
+      const tone = nf > 0.4 ? 2 : (fd > 0.5 ? 1 : 0);
+      tufts.push(x, h, z, rng.range(0.8, 1.7), rng.range(0, WLD_TAU), tone);
+    }
+    this._tufts = this._instanced(WLD_plantGeo('tuft'), this._grassMat, tufts.length / 6, false, false);
+    fill(this._tufts, tufts, 6, (o) => {
+      const s = tufts[o + 3], tone = tufts[o + 5];
+      m.compose(p.set(tufts[o], tufts[o + 1] - 0.03, tufts[o + 2]), q.setFromEuler(e.set(0, tufts[o + 4], 0)), sc.set(s, s * (0.8 + 0.5 * hash2(o, 1, 4)), s));
+      const v = 0.85 + 0.3 * hash2(o, 2, 4);
+      if (tone === 2) c.setRGB(1.5 * v, 1.25 * v, 0.75 * v); else if (tone === 1) c.setRGB(0.7 * v, 0.8 * v, 0.7 * v); else c.setRGB(v, v, v * 0.95);
+    });
+    this._coverLayer(this._tufts, tufts, 6);
+
+    // ferns on the forest floor
+    const ferns = [];
+    for (let t = 0; t < 60000 && ferns.length < 850 * 5; t++) {
+      const x = rng.range(-470, 470), z = rng.range(-470, 470);
+      const h = WLD_terrain(x, z);
+      if (h < 3 || WLD_oNf > 0.4 || WLD_oPm > 0.5) continue;
+      if (WLD_forest(x, z) < 0.5 || this._isReserved(x, z, -3)) continue;
+      ferns.push(x, h, z, rng.range(0.8, 1.6), rng.range(0, WLD_TAU));
+    }
+    this._ferns = this._instanced(WLD_plantGeo('fern'), this._grassMat, ferns.length / 5, false, false);
+    fill(this._ferns, ferns, 5, (o) => {
+      const s = ferns[o + 3];
+      m.compose(p.set(ferns[o], ferns[o + 1] - 0.02, ferns[o + 2]), q.setFromEuler(e.set(0, ferns[o + 4], 0)), sc.set(s, s, s));
+      const v = 0.75 + 0.4 * hash2(o, 3, 4);
+      c.setRGB(v, v, v);
+    });
+    this._coverLayer(this._ferns, ferns, 5);
+
+    // driftwood along the beaches
+    const drift = [];
+    for (let t = 0; t < 40000 && drift.length < 42 * 5; t++) {
+      const x = rng.range(-475, 475), z = rng.range(-475, 475);
+      const h = WLD_terrain(x, z);
+      if (h < 0.35 || h > 1.7 || WLD_oS > 40 || this._isReserved(x, z, 0) || WLD_slope(x, z) > 0.3) continue;
+      drift.push(x, h, z, rng.range(0.6, 1.25), rng.range(0, WLD_TAU));
+    }
+    this._drift = this._instanced(WLD_driftwoodGeo(), Mats.color(0x8d877a), drift.length / 5, true, true);
+    fill(this._drift, drift, 5, (o) => {
+      const s = drift[o + 3];
+      m.compose(p.set(drift[o], drift[o + 1] - 0.02, drift[o + 2]), q.setFromEuler(e.set(hash2(o, 1, 6) * 0.2 - 0.1, drift[o + 4], 0)), sc.set(s, s, s));
+      const v = 0.85 + 0.3 * hash2(o, 5, 4);
+      c.setRGB(v, v, v);
+    });
+
+    // boulders and pebbles on the shore
+    for (let t = 0, n = 0; t < 40000 && n < 110; t++) {
+      const x = rng.range(-475, 475), z = rng.range(-475, 475);
+      const h = WLD_terrain(x, z);
+      if (h < -0.5 || h > 2.4 || WLD_oS > 45 || this._isReserved(x, z, 0)) continue;
+      const s = 0.2 + Math.pow(rng.next(), 2.2) * 1.0;
+      this._decor(x, z, s, s * rng.range(0.6, 1.0), 0.2);
+      if (s > 0.7) this._addSolid(x, z, s * 0.7);
+      n++;
+    }
+  }
+
+  // ── monoliths, decor rocks, rune glyphs ───────────────────────────────────────────────────
+  _buildLandmarks() {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), sc = new THREE.Vector3(), c = new THREE.Color();
+    const M = this._monoliths, nM = M.length / 7;
+    const mono = this._instanced(WLD_monolithGeo(), Mats.get('stone'), nM, true, true);
+    for (let i = 0; i < nM; i++) {
+      const o = i * 7, s = M[o + 3];
+      m.compose(p.set(M[o], M[o + 1], M[o + 2]), q.setFromEuler(e.set(M[o + 5], M[o + 4], M[o + 6], 'YXZ')), sc.set(s, s, s));
+      mono.setMatrixAt(i, m);
+      const v = 0.72 + 0.2 * hash2(i, 1, 12);
+      mono.setColorAt(i, c.setRGB(v, v, v * 1.03));
+    }
+    mono.instanceMatrix.needsUpdate = true;
+    mono.instanceColor.needsUpdate = true;
+
+    const D = this._decorRocks, nD = D.length / 6;
+    const rocks = this._instanced(WLD_rockGeo(0), Mats.get('rock'), nD, true, true);
+    for (let i = 0; i < nD; i++) {
+      const o = i * 6;
+      m.compose(p.set(D[o], D[o + 1], D[o + 2]), q.setFromEuler(e.set(0, D[o + 5], 0)), sc.set(D[o + 3], D[o + 4], D[o + 3]));
+      rocks.setMatrixAt(i, m);
+      const v = 0.8 + 0.3 * hash2(i, 2, 12);
+      rocks.setColorAt(i, c.setRGB(v, v, v));
+    }
+    rocks.instanceMatrix.needsUpdate = true;
+    if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
+
+    // rune carvings (front + back) and a soft ground glow per runestone
+    const texA = WLD_runeTexture(101), texB = WLD_runeTexture(202), glowTex = WLD_glowTexture();
+    const gb = new WLD_GeoBuilder(), white = WLD_col(0xffffff);
+    gb.add(new THREE.PlaneGeometry(0.86, 2.75), WLD_mat(0, 1.72, 0.214, -0.016, 0, 0), white);
+    gb.add(new THREE.PlaneGeometry(0.86, 2.75), WLD_mat(0, 1.72, -0.214, -0.016, Math.PI, 0), white);
+    const glyphGeo = gb.build();
+    for (let i = 0; i < this.runestones.length; i++) {
+      const rs = this.runestones[i], o = i * 7;
+      rs.mat = new THREE.MeshBasicMaterial({ map: i % 3 === 1 ? texB : texA, color: rs.color, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending });
+      rs.mesh = new THREE.Mesh(glyphGeo, rs.mat);
+      rs.mesh.position.set(M[o], M[o + 1], M[o + 2]);
+      rs.mesh.quaternion.setFromEuler(e.set(M[o + 5], M[o + 4], M[o + 6], 'YXZ'));
+      rs.mesh.renderOrder = 1;
+      this.group.add(rs.mesh);
+      rs.glowMat = new THREE.MeshBasicMaterial({ map: glowTex, color: rs.color, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+      // the halo is a decal cut out of the terrain mesh itself, so it lies on every slope instead of slicing into it
+      rs.glow = new THREE.Mesh(WLD_terrainPatch(this.terrain.geometry, rs.pos.x, rs.pos.z, 3.75, 0.04), rs.glowMat);
+      rs.glow.matrixAutoUpdate = false;
+      rs.glow.renderOrder = 1;
+      this.group.add(rs.glow);
+      rs.baseColor = new THREE.Color(rs.color);
+    }
+  }
+
+  // ── the ruined Viking dock ────────────────────────────────────────────────────────────────
+  _buildDock() {
+    const P = WLD_pier, rng = new SeededRNG(5150);
+    const bPlank = new WLD_GeoBuilder(), bWood = new WLD_GeoBuilder(), bDark = new WLD_GeoBuilder(), bRope = new WLD_GeoBuilder(),
+      bHide = new WLD_GeoBuilder(), bIron = new WLD_GeoBuilder();
+    const white = WLD_col(0xffffff);
+    const box = (b, w, h, d, x, y, z, rx = 0, ry = 0, rz = 0) => b.add(new THREE.BoxGeometry(w, h, d), WLD_mat(x, y, z, rx, ry, rz), white);
+    const cyl = (b, rt, rb, h, x, y, z, rx = 0, ry = 0, rz = 0, seg = 6) => b.add(new THREE.CylinderGeometry(rt, rb, h, seg), WLD_mat(x, y, z, rx, ry, rz), white);
+    const between = (b, ax, ay, az, bx, by, bz, nx, ny, nz, wdt, thick) => {
+      const dir = new THREE.Vector3(bx - ax, by - ay, bz - az);
+      const len = dir.length();
+      if (len < 1e-4) return;
+      dir.multiplyScalar(1 / len);
+      const up = new THREE.Vector3(nx, ny, nz);
+      const side = new THREE.Vector3().crossVectors(up, dir);
+      if (side.lengthSq() < 1e-8) side.set(1, 0, 0);
+      side.normalize();
+      up.crossVectors(dir, side).normalize();
+      const mm = new THREE.Matrix4().makeBasis(side, up, dir);
+      mm.setPosition((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);
+      b.add(new THREE.BoxGeometry(wdt, thick, len), mm, white);
+    };
+    const rampAng = Math.atan2(1.9, P.z1 - P.zb);
+
+    // deck planks (some missing or snapped)
+    for (let z = P.z0 + 0.25; z < P.z1 - 0.2; z += 0.46) {
+      const ramp = z > P.zb;
+      if (rng.next() < (ramp ? 0.36 : 0.09)) continue;
+      const broken = rng.next() < (ramp ? 0.3 : 0.1);
+      const wdt = broken ? rng.range(1.2, 2.3) : 3.2 + rng.range(-0.12, 0.12);
+      const ox = broken ? (rng.next() < 0.5 ? -1 : 1) * (1.6 - wdt / 2) : rng.range(-0.05, 0.05);
+      box(bPlank, wdt, 0.07, 0.41, P.cx + ox, WLD_pierH(z) - 0.035, z, (ramp ? rampAng : 0) + rng.range(-0.03, 0.03), rng.range(-0.035, 0.035),
+        rng.range(-0.02, 0.02) + (ramp ? rng.range(-0.09, 0.09) : 0));
+    }
+    // stringers
+    for (const sx of [-1.25, 1.25]) {
+      const len = P.zb - P.z0;
+      box(bDark, 0.18, 0.24, len, P.cx + sx, P.deck - 0.2, P.z0 + len / 2);
+      const rl = Math.hypot(P.z1 - P.zb, 1.9);
+      box(bDark, 0.18, 0.24, rl, P.cx + sx, P.deck - 0.2 - 0.95, (P.zb + P.z1) / 2, rampAng, 0, sx > 0 ? 0.05 : -0.04);
+    }
+    // posts
+    for (let z = P.z0 + 1.2; z < P.z1 + 0.5; z += 3.55) {
+      const ramp = z > P.zb;
+      for (const side of [-1, 1]) {
+        if (ramp && rng.next() < 0.25) continue;
+        const x = P.cx + side * 1.86, th = WLD_terrain(x, z);
+        const bottom = Math.min(th, 0) - 1.1, top = WLD_pierH(z) + (ramp ? rng.range(-0.2, 0.8) : rng.range(0.3, 1.35));
+        const lean = ramp ? 0.2 : 0.06;
+        cyl(bWood, 0.15, 0.2, top - bottom, x, (top + bottom) / 2, z, rng.range(-lean, lean), rng.range(0, 3), rng.range(-lean, lean) + side * 0.02);
+        if (top > WLD_pierH(z) + 0.3) this._addSolid(x, z, 0.27);
+        if (!ramp && rng.next() < 0.4) {                 // rope wrapping
+          bRope.add(new THREE.TorusGeometry(0.2, 0.045, 5, 10), WLD_mat(x, top - 0.28, z, Math.PI / 2, 0, 0), white);
+          bRope.add(new THREE.TorusGeometry(0.2, 0.045, 5, 10), WLD_mat(x, top - 0.38, z, Math.PI / 2 + 0.1, 0, 0), white);
+        }
+        // cross beam under the deck
+        if (side === 1 && !ramp) box(bDark, 3.9, 0.16, 0.18, P.cx, P.deck - 0.4, z);
+      }
+    }
+    // lone piles beyond the collapsed end
+    for (let i = 0; i < 4; i++) {
+      const x = P.cx + rng.range(-2.4, 2.4), z = P.z1 + 2 + i * 2.6 + rng.range(-0.6, 0.6);
+      const th = WLD_terrain(x, z), top = rng.range(0.3, 1.3);
+      cyl(bWood, 0.14, 0.2, top - th + 1, x, (top + th - 1) / 2, z, rng.range(-0.25, 0.25), 0, rng.range(-0.25, 0.25));
+      this._addSolid(x, z, 0.26);
+    }
+
+    // half-sunk wreck of a longship east of the pier
+    const wreckBase = new THREE.Matrix4().copy(WLD_mat(P.cx + 12.5, WLD_terrain(P.cx + 12.5, P.zr + 14) + 0.12, P.zr + 14, 0.07, 0.55, 0.36));
+    const hullHB = (z) => 1.7 * Math.pow(Math.max(0, 1 - (z / 6.9) * (z / 6.9)), 0.6);
+    const hullDP = (z) => 1.25 * Math.sqrt(Math.max(0, 1 - (z / 7.1) * (z / 7.1)));
+    const hullPt = (z, phi, sgn, out) => {
+      const a = phi * Math.PI / 2, hb = hullHB(z), dp = hullDP(z);
+      out.set(sgn * hb * Math.sin(a), dp * (1 - Math.cos(a)) + 0.6 * (z / 6.5) * (z / 6.5) * phi, z);
+      return out;
+    };
+    const pa = new THREE.Vector3(), pb = new THREE.Vector3();
+    for (const b of [bWood, bDark, bPlank]) b.base = wreckBase;
+    const stations = [];
+    for (let z = -6; z <= 6.01; z += 1.5) stations.push(z);
+    for (let i = 0; i < stations.length - 1; i++) between(bDark, 0, 0, stations[i], 0, 0, stations[i + 1], 0, 1, 0, 0.18, 0.28);   // keel
+    between(bDark, 0, 0, 6, 0, 0.9, 7.2, 0, 1, 0, 0.18, 0.26);            // stem, curving up to a broken dragon neck
+    between(bDark, 0, 0.9, 7.2, 0, 2.3, 7.75, 0, 0, -1, 0.17, 0.22);
+    between(bDark, 0, 2.3, 7.75, 0, 3.1, 7.5, 0, 0, -1, 0.15, 0.18);
+    between(bDark, 0, 0, -6, 0, 0.8, -7.1, 0, 1, 0, 0.18, 0.26);          // stern post (snapped)
+    between(bDark, 0, 0.8, -7.1, 0, 1.7, -7.5, 0, 0, 1, 0.16, 0.2);
+    for (let i = 0; i < stations.length; i++) {                           // ribs
+      const z = stations[i];
+      for (const sgn of [-1, 1]) {
+        const maxPhi = sgn < 0 ? (rng.next() < 0.55 ? 0.5 : 0.75) : 1;
+        for (let k = 0; k < 4; k++) {
+          const p0 = k / 4, p1 = (k + 1) / 4;
+          if (p1 > maxPhi + 0.01) break;
+          hullPt(z, p0, sgn, pa); hullPt(z, p1, sgn, pb);
+          between(bWood, pa.x, pa.y, pa.z, pb.x, pb.y, pb.z, 0, 0, 1, 0.1, 0.12);
+        }
+      }
+      if (i % 3 === 1) {                                                  // thwarts
+        const hb = hullHB(z), y = hullDP(z) * 0.72;
+        between(bPlank, -hb * 0.92, y, z, hb * 0.92, y, z, 0, 1, 0, 0.3, 0.06);
+      }
+    }
+    for (const sgn of [1, -1]) {                                          // strakes: starboard mostly intact, port side torn open
+      const rows = sgn > 0 ? [0.22, 0.44, 0.66, 0.9] : [0.22, 0.44];
+      for (let r = 0; r < rows.length; r++) {
+        for (let i = 0; i < stations.length - 1; i++) {
+          const miss = sgn > 0 ? 0.16 + r * 0.06 : 0.45 + r * 0.25;
+          if (rng.next() < miss) continue;
+          hullPt(stations[i], rows[r], sgn, pa); hullPt(stations[i + 1], rows[r], sgn, pb);
+          const a = rows[r] * Math.PI / 2;
+          between(bPlank, pa.x, pa.y, pa.z, pb.x, pb.y, pb.z, sgn * Math.sin(a), -Math.cos(a), 0, 0.42, 0.04);
+        }
+      }
+    }
+    bWood.add(new THREE.CylinderGeometry(0.13, 0.17, 2.6, 6), WLD_mat(0, 1.5, 0.6, 0.22, 0, -0.1), white);        // mast stump
+    bWood.add(new THREE.CylinderGeometry(0.07, 0.09, 5.2, 5), WLD_mat(0.5, 1.25, -1.2, 1.35, 0.5, 0.2), white);   // fallen yard
+    for (const b of [bWood, bDark, bPlank]) b.base = null;
+    for (const lz of [-4, -1.3, 1.3, 4]) {
+      WLD_v1.set(0, 0, lz).applyMatrix4(wreckBase);
+      this._addSolid(WLD_v1.x, WLD_v1.z, 1.25);
+    }
+
+    // banner pole on the beach head
+    const bx = P.cx - 3.6, bzz = P.zr - 3.2, by = WLD_terrain(bx, bzz);
+    cyl(bWood, 0.09, 0.14, 7.4, bx, by + 3.3, bzz, 0.02, 0, -0.03);
+    cyl(bWood, 0.05, 0.05, 1.7, bx + 0.02, by + 6.55, bzz, 0, 0, Math.PI / 2, 5);
+    bWood.add(new THREE.ConeGeometry(0.16, 0.5, 4), WLD_mat(bx - 0.08, by + 7.2, bzz, 0, 0.6, 0), white);
+    bRope.add(new THREE.TorusGeometry(0.15, 0.04, 5, 10), WLD_mat(bx, by + 1.2, bzz, Math.PI / 2, 0, 0), white);
+    this._addSolid(bx, bzz, 0.3);
+    const bg = new THREE.PlaneGeometry(1.35, 2.9, 4, 9);
+    const bp = bg.attributes.position;
+    for (let i = 0; i < bp.count; i++) {                 // ragged, torn lower edge
+      const y = bp.getY(i);
+      if (y < -0.9) {
+        const k = (-0.9 - y) / 0.55;
+        bp.setY(i, y + hash2(Math.round(bp.getX(i) * 10), Math.round(y * 10), 41) * 0.75 * k);
+        bp.setX(i, bp.getX(i) * (1 - 0.12 * k * hash2(Math.round(y * 7), 2, 43)));
+      }
+    }
+    const bannerMat = new THREE.MeshLambertMaterial({ map: WLD_bannerTexture(), side: THREE.DoubleSide, flatShading: true });
+    const banner = new THREE.Mesh(bg, bannerMat);
+    banner.position.set(bx + 0.02, by + 6.5 - 1.45, bzz + 0.07);
+    banner.castShadow = true;
+    this.group.add(banner);
+    this._banner = { mesh: banner, base: new Float32Array(bp.array), x: bx, z: bzz };
+
+    // flotsam of the old landing: crates, a barrel, a drying rack, a rope coil
+    const propAt = (dx, dz) => { const x = P.cx + dx, z = P.zr + dz; return new THREE.Vector3(x, WLD_terrain(x, z), z); };
+    let q = propAt(5.2, -6.5);
+    box(bPlank, 0.95, 0.95, 0.95, q.x, q.y + 0.42, q.z, 0, 0.3, 0); this._addSolid(q.x, q.z, 0.62);
+    q = propAt(6.3, -6.0);
+    box(bPlank, 0.8, 0.8, 0.8, q.x, q.y + 0.34, q.z, 0.05, 1.1, 0.04); this._addSolid(q.x, q.z, 0.55);
+    q = propAt(5.6, -6.2);
+    box(bPlank, 0.7, 0.7, 0.7, q.x, q.y + 1.2, q.z, 0.0, 0.7, 0.0);
+    q = propAt(7.6, -7.4);
+    bWood.add(new THREE.CylinderGeometry(0.36, 0.33, 1.0, 9), WLD_mat(q.x, q.y + 0.46, q.z, 0.05, 0, 0.04), white);
+    bIron.add(new THREE.CylinderGeometry(0.385, 0.385, 0.07, 9, 1, true), WLD_mat(q.x, q.y + 0.22, q.z, 0.05, 0, 0.04), white);
+    bIron.add(new THREE.CylinderGeometry(0.385, 0.385, 0.07, 9, 1, true), WLD_mat(q.x, q.y + 0.74, q.z, 0.05, 0, 0.04), white);
+    this._addSolid(q.x, q.z, 0.46);
+    q = propAt(3.2, -8.2);
+    bRope.add(new THREE.TorusGeometry(0.34, 0.07, 5, 12), WLD_mat(q.x, q.y + 0.08, q.z, Math.PI / 2, 0, 0), white);
+    bRope.add(new THREE.TorusGeometry(0.27, 0.07, 5, 12), WLD_mat(q.x, q.y + 0.2, q.z, Math.PI / 2, 0, 0), white);
+    // drying rack with old hides
+    const rx0 = P.cx - 8.5, rz0 = P.zr - 6.5, ry0 = WLD_terrain(rx0, rz0);
+    for (const sgn of [-1, 1]) {
+      const z = rz0 + sgn * 1.4, y = WLD_terrain(rx0, z);
+      cyl(bWood, 0.045, 0.06, 2.3, rx0 - 0.42, y + 1.0, z, 0, 0, -0.38, 5);
+      cyl(bWood, 0.045, 0.06, 2.3, rx0 + 0.42, y + 1.0, z, 0, 0, 0.38, 5);
+    }
+    cyl(bWood, 0.045, 0.045, 3.3, rx0, ry0 + 1.98, rz0, Math.PI / 2, 0, 0, 5);
+    for (let i = 0; i < 3; i++) box(bHide, 0.03, 0.75 - i * 0.1, 0.5, rx0, ry0 + 1.58 + i * 0.04, rz0 - 0.9 + i * 0.85, 0, 0, 0.06 * (i - 1));
+    this._addSolid(rx0, rz0 - 1.4, 0.4); this._addSolid(rx0, rz0 + 1.4, 0.4);
+
+    const add = (b, mat) => {
+      if (!b.p.length) return;
+      const mesh = new THREE.Mesh(b.build(), mat);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      this.group.add(mesh);
+    };
+    add(bPlank, Mats.get('plank')); add(bWood, Mats.get('wood')); add(bDark, Mats.get('woodDark'));
+    add(bRope, Mats.get('rope')); add(bHide, Mats.get('hide')); add(bIron, Mats.get('ironDark'));
+  }
+
+  // ── sea, shore map, springs ───────────────────────────────────────────────────────────────
+  _buildWater() {
+    // shore depth map (sqrt-encoded depth / 16 m) for foam, transparency and wave damping
+    const S = 384, data = new Uint8Array(S * S);
+    for (let j = 0; j < S; j++) {
+      const z = ((j + 0.5) / S - 0.5) * WORLD_SIZE;
+      for (let i = 0; i < S; i++) {
+        const x = ((i + 0.5) / S - 0.5) * WORLD_SIZE;
+        const d = -WLD_terrain(x, z);
+        data[j * S + i] = d <= 0 ? 0 : Math.min(255, Math.round(Math.sqrt(Math.min(d, 16) / 16) * 255));
+      }
+    }
+    const shore = new THREE.DataTexture(data, S, S, THREE.RedFormat, THREE.UnsignedByteType);
+    shore.magFilter = THREE.LinearFilter; shore.minFilter = THREE.LinearFilter;
+    shore.needsUpdate = true;
+    const ripple = WLD_rippleTexture();
+    this._rippleTex = ripple;
+
+    const N = 150, n1 = N + 1;
+    const pos = new Float32Array(n1 * n1 * 3), nor = new Float32Array(n1 * n1 * 3);
+    const f = (u) => { const a = Math.abs(u); return Math.sign(u) * (110 * a + 1000 * Math.pow(a, 3.2)); };
+    for (let j = 0; j < n1; j++) {
+      for (let i = 0; i < n1; i++) {
+        const k = (j * n1 + i) * 3;
+        pos[k] = f((i / N) * 2 - 1); pos[k + 1] = 0; pos[k + 2] = f((j / N) * 2 - 1);
+        nor[k + 1] = 1;
+      }
+    }
+    const idx = new Uint16Array(N * N * 6);
+    let q = 0;
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const a = j * n1 + i, b = a + 1, c = a + n1, d = c + 1;
+        idx[q++] = a; idx[q++] = c; idx[q++] = b;
+        idx[q++] = b; idx[q++] = c; idx[q++] = d;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+
+    const U = this._waterU = {
+      uWldTime: { value: 0 },
+      uWldCam: { value: new THREE.Vector3() },
+      uWldShore: { value: shore },
+      uWldRipple: { value: ripple },
+      uWldShallow: { value: new THREE.Color(0x2f6f73) },
+      uWldSky: { value: new THREE.Color(0x8090a0) },
+      uWldRippleStr: { value: 0.32 }
+    };
+    const mat = new THREE.MeshPhongMaterial({ color: 0x0d2a35, specular: 0x8fa3b5, shininess: 70, transparent: true, side: THREE.DoubleSide });
+    let waveCode = '';
+    for (let i = 0; i < WLD_WAVES.length; i++) {
+      const W = WLD_WAVES[i], lam = WLD_TAU / W[2];
+      waveCode += '  { float ph = (p.x * ' + W[0].toFixed(4) + ' + p.y * ' + W[1].toFixed(4) + ') * ' + W[2].toFixed(5) + ' + t * ' + W[4].toFixed(4) + ' + ' + W[5].toFixed(4) + ';\n' +
+        '    float am = ' + W[3].toFixed(4) + ' * (1.0 - smoothstep(' + (lam * 4).toFixed(1) + ', ' + (lam * 14).toFixed(1) + ', dist));\n' +
+        '    r.x += am * sin(ph); float dc = am * ' + W[2].toFixed(5) + ' * cos(ph); r.y += dc * ' + W[0].toFixed(4) + '; r.z += dc * ' + W[1].toFixed(4) + '; }\n';
+    }
+    const size = WORLD_SIZE.toFixed(1);
+    mat.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, U);
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform float uWldTime;\nuniform vec3 uWldCam;\nuniform sampler2D uWldShore;\nvarying vec3 vWldPos;\n' +
+          'vec3 wldWave(vec2 p, float t, float dist) {\n  vec3 r = vec3(0.0);\n' + waveCode + '  return r;\n}\n')
+        .replace('#include <beginnormal_vertex>',
+          'vec4 wldWP = modelMatrix * vec4(position, 1.0);\n' +
+          'float wldDT = texture2D(uWldShore, wldWP.xz / ' + size + ' + 0.5).r;\n' +
+          'float wldAtt = smoothstep(0.05, 3.0, wldDT * wldDT * 16.0);\n' +
+          'vec3 wldW = wldWave(wldWP.xz, uWldTime, distance(wldWP.xz, uWldCam.xz)) * wldAtt;\n' +
+          'vec3 objectNormal = normalize(vec3(-wldW.y, 1.0, -wldW.z));\n')
+        .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position.x, position.y + wldW.x, position.z);\nvWldPos = vec3(wldWP.x, wldW.x, wldWP.z);\n');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uWldTime;\nuniform sampler2D uWldShore;\nuniform sampler2D uWldRipple;\nuniform vec3 uWldShallow;\nuniform vec3 uWldSky;\nuniform float uWldRippleStr;\nvarying vec3 vWldPos;\n')
+        .replace('#include <color_fragment>', '#include <color_fragment>\n' +
+          'float wldDT = texture2D(uWldShore, vWldPos.xz / ' + size + ' + 0.5).r;\n' +
+          'float wldDepth = wldDT * wldDT * 16.0;\n' +
+          'float wldShal = 1.0 - smoothstep(0.0, 5.5, wldDepth);\n' +
+          'vec4 wldN1 = texture2D(uWldRipple, vWldPos.xz * 0.031 + uWldTime * vec2(0.010, 0.016));\n' +
+          'vec2 wldRuv = vec2(vWldPos.x * 0.84 - vWldPos.z * 0.54, vWldPos.x * 0.54 + vWldPos.z * 0.84);\n' +
+          'vec4 wldN2 = texture2D(uWldRipple, wldRuv * 0.093 + uWldTime * vec2(-0.027, 0.011) + 0.37);\n' +
+          'diffuseColor.rgb = mix(diffuseColor.rgb, uWldShallow, wldShal * 0.8);\n' +
+          'float wldFN = wldN1.a * 0.55 + wldN2.a * 0.55;\n' +
+          'float wldBand = sin(wldDepth * 4.4 + uWldTime * 1.25) * 0.5 + 0.5;\n' +
+          'float wldFoam = (1.0 - smoothstep(0.0, 1.5, wldDepth)) * smoothstep(0.58, 0.95, wldBand * 0.55 + wldFN * 0.62);\n' +
+          'wldFoam += (1.0 - smoothstep(0.02, 0.32, wldDepth)) * 0.55;\n' +
+          'wldFoam += smoothstep(0.15, 0.33, vWldPos.y) * smoothstep(0.62, 0.9, wldFN) * 0.4;\n' +
+          'wldFoam = clamp(wldFoam, 0.0, 1.0);\n' +
+          'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.80, 0.82), wldFoam);\n' +
+          'diffuseColor.a = mix(mix(1.0, 0.38, wldShal * wldShal), 0.92, wldFoam);\n')
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' +
+          'vec2 wldR = (wldN1.xy - 0.5) * 2.0 + (wldN2.xy - 0.5) * 1.5;\n' +
+          'normal = normalize(normal + (viewMatrix * vec4(wldR.x, 0.0, wldR.y, 0.0)).xyz * uWldRippleStr * (1.0 - wldFoam * 0.6));\n' +
+          'float wldFres = pow(1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0), 3.0);\n' +
+          'totalEmissiveRadiance += uWldSky * wldFres * 0.6 * (1.0 - wldFoam);\n');
+    };
+    mat.customProgramCacheKey = () => 'wld-sea';
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'sea';
+    mesh.frustumCulled = false;
+    mesh.renderOrder = -1;
+    mesh.position.y = WATER_LEVEL;
+    this.water = mesh;
+    this.group.add(mesh);
+
+    // freshwater ponds: visibly lighter, gently rippling discs
+    if (this.springs.length) {
+      // each pond: a ringed disc with a wobbly rim; vertex alpha fades the rim out so the coarse terrain
+      // triangles never show as a hard polygonal shoreline
+      const SEG = 30, RINGS = [0, 0.5, 0.78, 1.0], RA = [1, 1, 0.85, 0];
+      const cIn = WLD_col(0x1f4c58), cOut = WLD_col(0x4c838c);
+      const pp = [], pc = [], pu = [], pn = [], pi = [];
+      let base = 0;
+      for (const s of this.springs) {
+        const R = s.radius * 1.0;
+        for (let r = 0; r < RINGS.length; r++) {
+          for (let a = 0; a < SEG; a++) {
+            const ang = (a / SEG) * WLD_TAU;
+            const wob = 1 + 0.09 * Math.sin(ang * 3 + s.pos.x) + 0.05 * Math.sin(ang * 5 + s.pos.z * 1.7);
+            const rr = R * RINGS[r] * (r === 0 ? 0 : wob);
+            const x = s.pos.x + Math.cos(ang) * rr, z = s.pos.z + Math.sin(ang) * rr;
+            pp.push(x, s.pos.y, z);
+            pn.push(0, 1, 0);
+            pu.push(x * 0.11, z * 0.11);
+            WLD_c1.copy(cIn).lerp(cOut, smoothstep(0.25, 1, RINGS[r]));
+            pc.push(WLD_c1.r, WLD_c1.g, WLD_c1.b, RA[r]);
+          }
+        }
+        for (let r = 0; r < RINGS.length - 1; r++) {
+          for (let a = 0; a < SEG; a++) {
+            const a1 = (a + 1) % SEG;
+            const i0 = base + r * SEG + a, i1 = base + r * SEG + a1, i2 = base + (r + 1) * SEG + a, i3 = base + (r + 1) * SEG + a1;
+            if (r > 0) pi.push(i0, i1, i2);
+            pi.push(i1, i3, i2);
+          }
+        }
+        base += RINGS.length * SEG;
+      }
+      const sg = new THREE.BufferGeometry();
+      sg.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3));
+      sg.setAttribute('normal', new THREE.Float32BufferAttribute(pn, 3));
+      sg.setAttribute('uv', new THREE.Float32BufferAttribute(pu, 2));
+      sg.setAttribute('color', new THREE.Float32BufferAttribute(pc, 4));
+      sg.setIndex(pi);
+      sg.computeBoundingSphere();
+      const pondNormal = ripple.clone();
+      pondNormal.needsUpdate = true;
+      this._pondTex = pondNormal;
+      const pmat = new THREE.MeshPhongMaterial({ color: 0xffffff, emissive: 0x06181c, specular: 0xbfd8e4, shininess: 90, transparent: true, opacity: 0.88,
+        vertexColors: true, depthWrite: false, normalMap: pondNormal, normalScale: new THREE.Vector2(0.35, 0.35) });
+      const pm = new THREE.Mesh(sg, pmat);
+      pm.name = 'springs';
+      pm.renderOrder = -1;
+      pm.receiveShadow = true;
+      pm.matrixAutoUpdate = false;
+      this.group.add(pm);
+    }
+  }
+
+  // ── sky dome, stars, aurora, lights, fog ──────────────────────────────────────────────────
+  _buildSky() {
+    const C = WLD_col;
+    this._pal = {
+      zenN: C(0x050915), zenT: C(0x2b3a5e), zenD: C(0x5d7791),
+      horN: C(0x0e192b), horT: C(0x8d6a5c), horD: C(0x9aa8b3),
+      cloN: C(0x0b101b), cloT: C(0x6f4f58), cloD: C(0xc3cad0),
+      hsN: C(0x475c98), hsT: C(0xa398b0), hsD: C(0xb4c4d2),
+      hgN: C(0x1a2234), hgT: C(0x4c3f3a), hgD: C(0x7e7a6a),
+      sunLow: C(0xff8a48), sunHigh: C(0xf0f2f5), moon: C(0x90a8dc),
+      shalDay: C(0x2f6f73)
+    };
+    const U = this._skyU = {
+      uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uCloudCol: { value: new THREE.Color() },
+      uSunDir: { value: this.sunDir }, uSunCol: { value: new THREE.Color() }, uMoonDir: { value: this.moonDir },
+      uTime: { value: 0 }, uSunAmt: { value: 1 }, uMoonAmt: { value: 0 }, uCover: { value: 0.6 }
+    };
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(880, 32, 16),
+      new THREE.ShaderMaterial({ uniforms: U, vertexShader: WLD_SKY_VERT, fragmentShader: WLD_SKY_FRAG, side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false, toneMapped: false }));
+    dome.name = 'sky';
+    dome.frustumCulled = false;
+    dome.renderOrder = -10;
+    this._dome = dome;
+    this.group.add(dome);
+
+    // stars
+    const rng = new SeededRNG(1717), nS = 1100;
+    const sp = new Float32Array(nS * 3), scol = new Float32Array(nS * 3);
+    for (let i = 0; i < nS; i++) {
+      const y = rng.range(-0.25, 1), a = rng.range(0, WLD_TAU), r = Math.sqrt(Math.max(0, 1 - y * y));
+      sp[i * 3] = Math.cos(a) * r * 860; sp[i * 3 + 1] = y * 860; sp[i * 3 + 2] = Math.sin(a) * r * 860;
+      const b = 0.35 + Math.pow(rng.next(), 3) * 0.65, tint = rng.next();
+      scol[i * 3] = b * (tint > 0.8 ? 1 : 0.85); scol[i * 3 + 1] = b * 0.9; scol[i * 3 + 2] = b * (tint < 0.2 ? 0.8 : 1);
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+    sg.setAttribute('color', new THREE.BufferAttribute(scol, 3));
+    const stars = new THREE.Points(sg, new THREE.PointsMaterial({ size: 1.8, sizeAttenuation: false, vertexColors: true, transparent: true, opacity: 0, fog: false, depthWrite: false }));
+    stars.name = 'stars';
+    stars.frustumCulled = false;
+    stars.renderOrder = -9;
+    stars.visible = false;
+    this._stars = stars;
+    this.group.add(stars);
+
+    // aurora curtain in the northern night sky
+    this._auroraU = { uT: { value: 0 }, uI: { value: 0 } };
+    const ag = new THREE.CylinderGeometry(740, 740, 300, 48, 1, true, Math.PI - 1.15, 2.3);
+    const aurora = new THREE.Mesh(ag, new THREE.ShaderMaterial({ uniforms: this._auroraU, vertexShader: WLD_AURORA_VERT, fragmentShader: WLD_AURORA_FRAG,
+      side: THREE.DoubleSide, transparent: true, depthWrite: false, fog: false, toneMapped: false, blending: THREE.AdditiveBlending }));
+    aurora.name = 'aurora';
+    aurora.frustumCulled = false;
+    aurora.renderOrder = -8;
+    aurora.visible = false;
+    this._aurora = aurora;
+    this.group.add(aurora);
+
+    // the three world lights (created once, never removed)
+    this.hemi = new THREE.HemisphereLight(0xa9bdd0, 0x56503f, 1.8);
+    this.sun = new THREE.DirectionalLight(0xffffff, 2.4);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const sc = this.sun.shadow.camera;
+    sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 10; sc.far = 330;
+    sc.updateProjectionMatrix();
+    this.sun.shadow.bias = -0.0005;
+    this.sun.shadow.normalBias = 0.09;
+    this.moon = new THREE.DirectionalLight(0x90a8dc, 0);
+    G.scene.add(this.hemi, this.sun, this.sun.target, this.moon, this.moon.target);
+
+    G.scene.fog = new THREE.FogExp2(0x9aa8b3, 0.003);
+    G.scene.background = new THREE.Color(0x9aa8b3);
+  }
+
+  // candidate lattice per biome for randomPointInBiome
+  _buildCandidates() {
+    const cand = { ocean: [], beach: [], meadow: [], forest: [], tundra: [], mountain: [] };
+    for (let z = -525; z <= 525; z += 10) {
+      for (let x = -525; x <= 525; x += 10) {
+        const b = this.getBiome(x, z);
+        if (b === 'ocean') { if (x * x + z * z < 540 * 540) cand.ocean.push(x, z); continue; }
+        if (WLD_slope(x, z) > 0.5) continue;
+        cand[b].push(x, z);
+      }
+    }
+    this._cand = cand;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // per-frame update
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  update(dt) {
+    if (!this.ready) return;
+    if (!(dt > 0)) dt = 0;
+    this.clock += dt;
+    if (!G.state || G.state.started) {                   // the saga begins in the morning: time stands still on the title screen
+      this.time += dt / DAY_LENGTH;
+      if (this.time >= 1) { this.time -= 1; this.day++; }
+    }
+    this._windU.value = this.clock;
+    this._waveT = this.clock;
+    // conifers dissolve between the lens and the viking – at most 4.2 m deep, so riders with a long arm keep their forest
+    const cam = G.camera, pl = G.player;
+    if (this._fadeU && cam && pl && pl.pos) {
+      const fx = cam.position.x - pl.pos.x, fy = cam.position.y - pl.pos.y - 1.4, fz = cam.position.z - pl.pos.z;
+      const fd = Math.sqrt(fx * fx + fy * fy + fz * fz) - 0.4;
+      this._fadeU.value = fd === fd ? clamp(fd, 1.6, 4.2) : 3.6;
+    }
+    this._updateSky(dt);
+    if (this._coverDirty) this._applyCover();
+    this._updateNodes(dt);
+    this._updateRunes();
+    this._updateBanner();
+    if (this._prewarm > 0 && --this._prewarm === 0) {
+      for (const f of this._falls) if (!f.active) f.mesh.visible = false;
+    }
+  }
+
+  // night / twilight / day weighted colour blend (weights set at the top of _updateSky)
+  _mix3(out, a, b, c) {
+    const n = this._wn, t = this._wt, d = this._wd;
+    return out.setRGB(a.r * n + b.r * t + c.r * d, a.g * n + b.g * t + c.g * d, a.b * n + b.b * t + c.b * d);
+  }
+
+  _updateSky(dt) {
+    const P = this._pal, U = this._skyU;
+    const cam = G.camera;
+    const focus = this._focus;
+    if (G.player && G.player.pos) focus.copy(G.player.pos);
+    else if (cam) focus.copy(cam.position);
+    else focus.copy(this.spawnPoint);
+
+    const ang = (this.time - 0.25) * WLD_TAU;
+    const el = Math.sin(ang);
+    this._el = el;
+    this.sunDir.set(Math.cos(ang), el * 0.74, el * 0.6 + 0.16).normalize();
+    const a2 = ang + Math.PI + 0.3;
+    this.moonDir.set(Math.cos(a2), Math.sin(a2) * 0.7, Math.sin(a2) * 0.45 + 0.3).normalize();
+
+    const d = smoothstep(-0.05, 0.3, el), n = smoothstep(0.05, -0.28, el), tw = Math.max(0, 1 - d - n);
+    this._night = smoothstep(0.02, -0.3, el);
+    this._wn = n; this._wt = tw; this._wd = d;
+
+    const fog = G.scene.fog;
+    this._mix3(U.uZenith.value, P.zenN, P.zenT, P.zenD);
+    this._mix3(U.uHorizon.value, P.horN, P.horT, P.horD);
+    this._mix3(U.uCloudCol.value, P.cloN, P.cloT, P.cloD);
+    if (fog) {
+      fog.color.copy(U.uHorizon.value);
+      fog.density = (0.0068 * n + 0.0043 * tw + 0.0030 * d) * (1 + 0.1 * Math.sin(this.clock * 0.021));
+    }
+    if (G.scene.background && G.scene.background.isColor) G.scene.background.copy(U.uHorizon.value);
+
+    // sun
+    const sunUp = smoothstep(-0.02, 0.25, el);
+    const sunCol = U.uSunCol.value.copy(P.sunLow).lerp(P.sunHigh, smoothstep(0.05, 0.55, el));
+    this.sun.color.copy(sunCol);
+    this.sun.intensity = sunUp * 3.0;
+    U.uSunAmt.value = smoothstep(-0.16, 0.04, el);
+    U.uMoonAmt.value = n;
+    U.uTime.value = this.clock;
+    U.uCover.value = 0.62 + 0.14 * Math.sin(this.clock * 0.0052 + 1.3);
+
+    // moon
+    this.moon.color.copy(P.moon);
+    this.moon.intensity = n * 1.15 * smoothstep(-0.05, 0.25, this.moonDir.y);
+    this.moon.position.copy(focus).addScaledVector(this.moonDir, 120);
+    this.moon.target.position.copy(focus);
+
+    // hemisphere
+    this._mix3(this.hemi.color, P.hsN, P.hsT, P.hsD);
+    this._mix3(this.hemi.groundColor, P.hgN, P.hgT, P.hgD);
+    this.hemi.intensity = 1.75 * n + 2.9 * tw + 3.0 * d;
+
+    // shadow frustum follows the focus point, snapped to shadow texels
+    const sdir = this.sunDir;
+    const right = WLD_v1.set(sdir.z, 0, -sdir.x);
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+    right.normalize();
+    const up = WLD_v2.crossVectors(sdir, right).normalize();
+    const texel = 140 / 2048;
+    const px = Math.round(focus.dot(right) / texel) * texel, py = Math.round(focus.dot(up) / texel) * texel, pz = focus.dot(sdir);
+    const tgt = this.sun.target.position;
+    tgt.set(right.x * px + up.x * py + sdir.x * pz, right.y * px + up.y * py + sdir.y * pz, right.z * px + up.z * py + sdir.z * pz);
+    this.sun.position.copy(tgt).addScaledVector(sdir, 150);
+    this.sun.shadow.autoUpdate = this.sun.intensity > 0.001;
+
+    // camera-centred sky objects
+    if (cam) {
+      const cp = cam.position;
+      this._dome.position.copy(cp);
+      const stars = this._stars, so = n * n * 0.95;
+      stars.visible = so > 0.01;
+      if (stars.visible) {
+        stars.position.copy(cp);
+        stars.material.opacity = so;
+        stars.rotation.set(0.5, 0, (this.day + this.time) * Math.PI, 'XYZ');      // continuous across midnight
+      }
+      const au = this._aurora;
+      const ai = n * n * (0.25 + 0.75 * Math.max(0, Math.sin(this.clock * 0.011 + 0.9)));
+      au.visible = ai > 0.01;
+      if (au.visible) {
+        au.position.set(cp.x, cp.y + 330, cp.z);
+        this._auroraU.uI.value = ai * 0.5;
+        this._auroraU.uT.value = this.clock;
+      }
+      // sea follows the camera
+      const W = this._waterU;
+      this.water.position.set(cp.x, WATER_LEVEL, cp.z);
+      W.uWldCam.value.copy(cp);
+      W.uWldTime.value = this.clock;
+      W.uWldSky.value.copy(U.uHorizon.value).lerp(U.uZenith.value, 0.35);
+      W.uWldShallow.value.copy(P.shalDay);
+    }
+    if (this._pondTex) this._pondTex.offset.set(this.clock * 0.011, this.clock * 0.007);
+  }
+
+  _updateNodes(dt) {
+    // respawn / regrow
+    this._respawnTimer += dt;
+    if (this._respawnTimer >= 0.5) {
+      this._respawnTimer = 0;
+      const dead = this._dead, now = this.clock;
+      for (let i = dead.length - 1; i >= 0; i--) {
+        const n = dead[i];
+        if (!n.alive) {
+          if (now < n.respawnAt) continue;
+          if (this._respawnBlocked(n)) { n.respawnAt = now + 20; continue; }
+          this._respawn(n);
+        } else if (!n.fruit) {
+          if (now < n.fruitAt) continue;
+          n.fruit = true;
+          this._showNode(n, true, true);
+        }
+        n._inDead = false;
+        dead[i] = dead[dead.length - 1];
+        dead.pop();
+      }
+    }
+    // hit wobble
+    const sh = this._shakes;
+    for (let i = sh.length - 1; i >= 0; i--) {
+      const s = sh[i], n = s.node;
+      s.t += dt;
+      const done = s.t >= 0.32 || !n.alive;
+      if (n.alive) {
+        const k = this._kinds[n._kind];
+        this._nodeMatrix(n, 1, done ? 0 : Math.sin(s.t * 42) * 0.045 * (1 - s.t / 0.32));
+        k.mesh.setMatrixAt(n._i, WLD_m4);
+        this._touch(k.mesh, n._i);
+        if (k.extra) { k.extra.setMatrixAt(n._i, n.fruit ? WLD_m4 : WLD_ZERO_M); this._touch(k.extra, n._i); }
+      }
+      if (done) { sh[i] = sh[sh.length - 1]; sh.pop(); }
+    }
+    // falling trunks
+    for (let i = 0; i < this._falls.length; i++) {
+      const f = this._falls[i];
+      if (!f.active) continue;
+      f.t += dt;
+      const u = f.t / 1.45;
+      let a;
+      if (u < 1) a = 1.5 * u * u * (0.55 + 0.45 * u);
+      else a = 1.5 - 0.06 * Math.sin(Math.min((f.t - 1.45) * 8, Math.PI));
+      WLD_q1.setFromAxisAngle(WLD_v1.set(f.ax, 0, f.az), a);
+      WLD_q2.setFromAxisAngle(WLD_v2.set(0, 1, 0), f.yaw);
+      f.mesh.quaternion.multiplyQuaternions(WLD_q1, WLD_q2);
+      let k = 1;
+      if (f.t > 2.3) k = Math.max(0.0001, 1 - (f.t - 2.3) / 0.7);
+      f.mesh.scale.set(f.sx * k, f.sy * k, f.sx * k);
+      if (f.t >= 3.0) { f.active = false; f.mesh.visible = false; }
+    }
+  }
+
+  _updateRunes() {
+    const cam = G.camera;
+    const dens = G.scene.fog ? G.scene.fog.density : 0.003;
+    const t = this.clock;
+    for (let i = 0; i < this.runestones.length; i++) {
+      const rs = this.runestones[i];
+      if (!rs.mat) continue;
+      let fogK = 1;
+      if (cam) {
+        const dist = cam.position.distanceTo(rs.pos) * dens;
+        fogK = Math.exp(-dist * dist);
+      }
+      const vis = fogK > 0.02;
+      rs.mesh.visible = vis; rs.glow.visible = vis;
+      if (!vis) continue;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 1.5 + rs.phase);
+      const day = 1 - this._night;
+      const glyph = (rs.read ? 0.3 : 0.75 + 0.55 * pulse) * fogK * (1 + day * 0.5);
+      const glow = (rs.read ? 0.08 : 0.2 + 0.25 * pulse) * fogK * (1 - day * 0.6);
+      rs.mat.color.copy(rs.baseColor).multiplyScalar(glyph);
+      rs.glowMat.color.copy(rs.baseColor).multiplyScalar(glow);
+    }
+  }
+
+  _updateBanner() {
+    const b = this._banner, cam = G.camera;
+    if (!b || !cam) return;
+    const dx = cam.position.x - b.x, dz = cam.position.z - b.z;
+    if (dx * dx + dz * dz > 160 * 160) return;
+    const pos = b.mesh.geometry.attributes.position, base = b.base, t = this.clock;
+    for (let i = 0; i < pos.count; i++) {
+      const x = base[i * 3], y = base[i * 3 + 1];
+      const w = clamp((1.45 - y) / 2.9, 0, 1);            // 0 at the yard, 1 at the torn hem
+      pos.setZ(i, (Math.sin(t * 2.3 + y * 2.2 + x * 1.4) * 0.2 + Math.sin(t * 3.9 + y * 4.6) * 0.06) * w);
+      pos.setX(i, x + Math.sin(t * 1.7 + y * 1.5) * 0.05 * w);
+    }
+    pos.needsUpdate = true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // queries
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  getHeight(x, z) {
+    const h = WLD_terrain(x, z);
+    const P = WLD_pier;
+    if (z > P.z0 && z < P.z1 && x > P.x0 && x < P.x1 && P.on) {
+      const d = WLD_pierH(z);
+      return d > h ? d : h;
+    }
+    return h;
+  }
+
+  // Terrain only (ignores the walkable pier deck).
+  terrainHeight(x, z) { return WLD_terrain(x, z); }
+
+  getBiome(x, z) {
+    const h = WLD_terrain(x, z);
+    if (h < WATER_LEVEL - 0.15) {
+      const P = WLD_pier;
+      if (z > P.z0 && z < P.z1 && x > P.x0 && x < P.x1 && P.on && WLD_pierH(z) >= WATER_LEVEL - 0.15) return 'beach';
+      return 'ocean';
+    }
+    if (h < 2.3 && WLD_oS < 70) return 'beach';
+    if (WLD_oPm > 0.6 || h > 52) return 'mountain';
+    if (WLD_oNf > 0.5) return 'tundra';
+    return WLD_forest(x, z) > 0.5 ? 'forest' : 'meadow';
+  }
+
+  isWater(x, z) { return this.getHeight(x, z) < WATER_LEVEL - 0.15; }
+
+  getSlope(x, z) { return WLD_slope(x, z); }
+
+  isNight() { return this._nightNow() > 0.5; }
+
+  nightFactor() { return this._nightNow(); }
+
+  _nightNow() { return smoothstep(0.02, -0.3, Math.sin((this.time - 0.25) * WLD_TAU)); }
+
+  timeString() {
+    const mins = Math.floor(((this.time % 1) + 1) % 1 * 288) * 5;          // 5-minute steps
+    const hh = Math.floor(mins / 60) % 24, mm = mins % 60;
+    return 'Tag ' + this.day + ' · ' + (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+  }
+
+  skipToMorning() {
+    if (this.time > 0.27) this.day += 1;      // after midnight the clock has already turned the day over
+    this.time = 0.27;
+    if (this.ready) this._updateSky(0);
+  }
+
+  temperatureCold(x, z) {
+    if (this._nightNow() > 0.5) return true;
+    const h = WLD_terrain(x, z);
+    return h > WATER_LEVEL && (WLD_oNf > 0.5 || h > 52);
+  }
+
+  // Height of the sea surface (swell) at a point — same waves as the water shader.
+  waveHeight(x, z) {
+    const t = this._waveT;
+    let h = 0;
+    for (let i = 0; i < WLD_WAVES.length; i++) {
+      const W = WLD_WAVES[i];
+      h += W[3] * Math.sin((x * W[0] + z * W[1]) * W[2] + t * W[4] + W[5]);
+    }
+    return WATER_LEVEL + h * smoothstep(0.05, 3, -WLD_terrain(x, z));
+  }
+
+  randomPointInBiome(biomes, rng = Math.random, maxTries = 60) {
+    if (typeof biomes === 'string') biomes = [biomes];
+    if (!biomes || !biomes.length) return null;
+    const r = typeof rng === 'function' ? rng : (rng && typeof rng.next === 'function' ? () => rng.next() : Math.random);
+    const cand = this._cand;
+    let total = 0;
+    for (let i = 0; i < biomes.length; i++) { const c = cand[biomes[i]]; if (c) total += c.length >> 1; }
+    if (!total) return null;
+    for (let t = 0; t < maxTries; t++) {
+      let k = Math.min(total - 1, Math.floor(r() * total)), x = 0, z = 0;
+      for (let i = 0; i < biomes.length; i++) {
+        const c = cand[biomes[i]];
+        if (!c) continue;
+        const n = c.length >> 1;
+        if (k < n) { x = c[k * 2] + (r() - 0.5) * 10; z = c[k * 2 + 1] + (r() - 0.5) * 10; break; }
+        k -= n;
+      }
+      const b = this.getBiome(x, z);
+      if (biomes.indexOf(b) < 0) continue;
+      if (b !== 'ocean') {
+        if (WLD_slope(x, z) > 0.55) continue;
+        if (z > WLD_pier.z0 - 2 && Math.abs(x - WLD_pier.cx) < 4) continue;     // not on the pier
+      }
+      return { x, z };
+    }
+    return null;
+  }
+
+  // Alive nodes within r of (x, z). Pass `out` to reuse an array (it is cleared).
+  nodesNear(x, z, r, out) {
+    const res = out || [];
+    res.length = 0;
+    const N = WLD_GRID_N, cells = this._cellNodes, r2 = r * r;
+    let x0 = Math.floor((x - r + WLD_HALF) / WLD_CELL) + 1, x1 = Math.floor((x + r + WLD_HALF) / WLD_CELL) + 1;
+    let z0 = Math.floor((z - r + WLD_HALF) / WLD_CELL) + 1, z1 = Math.floor((z + r + WLD_HALF) / WLD_CELL) + 1;
+    if (x0 < 0) x0 = 0; if (z0 < 0) z0 = 0; if (x1 >= N) x1 = N - 1; if (z1 >= N) z1 = N - 1;
+    for (let cz = z0; cz <= z1; cz++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const a = cells[cz * N + cx];
+        if (!a) continue;
+        for (let i = 0; i < a.length; i++) {
+          const n = a[i];
+          if (!n.alive) continue;
+          const dx = n.pos.x - x, dz = n.pos.z - z;
+          if (dx * dx + dz * dz <= r2) res.push(n);
+        }
+      }
+    }
+    return res;
+  }
+
+  // Pushes pos (xz) out of solid nodes and static landmark colliders. Returns true if it was moved.
+  collide(pos, radius) {
+    if (!pos) return false;
+    const N = WLD_GRID_N, reach = radius + 2.4;
+    let x0 = Math.floor((pos.x - reach + WLD_HALF) / WLD_CELL) + 1, x1 = Math.floor((pos.x + reach + WLD_HALF) / WLD_CELL) + 1;
+    let z0 = Math.floor((pos.z - reach + WLD_HALF) / WLD_CELL) + 1, z1 = Math.floor((pos.z + reach + WLD_HALF) / WLD_CELL) + 1;
+    if (x0 < 0) x0 = 0; if (z0 < 0) z0 = 0; if (x1 >= N) x1 = N - 1; if (z1 >= N) z1 = N - 1;
+    let pushed = false;
+    for (let cz = z0; cz <= z1; cz++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const ci = cz * N + cx, a = this._cellNodes[ci], b = this._cellSolids[ci];
+        if (a) {
+          for (let i = 0; i < a.length; i++) {
+            const n = a[i];
+            if (!n.solid || !n.alive) continue;
+            const dx = pos.x - n.pos.x, dz = pos.z - n.pos.z, rr = radius + n.radius, d2 = dx * dx + dz * dz;
+            if (d2 >= rr * rr) continue;
+            const d = Math.sqrt(d2);
+            if (d < 1e-4) pos.x += rr; else { const k = (rr - d) / d; pos.x += dx * k; pos.z += dz * k; }
+            pushed = true;
+          }
+        }
+        if (b) {
+          for (let i = 0; i < b.length; i++) {
+            const o = b[i];
+            const dx = pos.x - o.x, dz = pos.z - o.z, rr = radius + o.r, d2 = dx * dx + dz * dz;
+            if (d2 >= rr * rr) continue;
+            const d = Math.sqrt(d2);
+            if (d < 1e-4) pos.x += rr; else { const k = (rr - d) / d; pos.x += dx * k; pos.z += dz * k; }
+            pushed = true;
+          }
+        }
+      }
+    }
+    return pushed;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // harvesting
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _push(drops, id, count) {
+    count = Math.round(count);
+    if (!(count > 0)) return;
+    for (let i = 0; i < drops.length; i++) if (drops[i].id === id) { drops[i].count += count; return; }
+    drops.push({ id, count });
+  }
+
+  // Everything a pick-type node gives when gathered by hand / knocked loose.
+  _gatherDrops(node, ym, drops) {
+    const r = Math.random;
+    switch (node.type) {
+      case 'bush':
+        this._push(drops, 'berries', Math.max(1, (3 + r() * 2.5) * ym));
+        if (r() < 0.45) this._push(drops, 'fiber', 1);
+        break;
+      case 'narco_bush': this._push(drops, 'narco_berries', Math.max(1, (2 + r() * 2.4) * ym)); break;
+      case 'apple_tree': this._push(drops, 'apple', Math.max(1, (2 + r() * 2.4) * ym)); break;
+      case 'pickup_stone': this._push(drops, 'stone', r() < 0.4 ? 2 : 1); break;
+      case 'pickup_flint': this._push(drops, 'flint', r() < 0.35 ? 2 : 1); break;
+      case 'pickup_branch': this._push(drops, 'wood', r() < 0.5 ? 2 : 1); break;
+      case 'fiber_plant': this._push(drops, 'fiber', Math.max(1, (2 + r() * 2.4) * ym)); break;
+    }
+  }
+
+  _queueDead(n) { if (!n._inDead) { n._inDead = true; this._dead.push(n); } }
+
+  // Picked clean: bushes keep their leaves, pickups and plants vanish, apple trees only lose their fruit.
+  _deplete(n) {
+    if (n.type === 'apple_tree') {
+      n.fruit = false; n.fruitAt = this.clock + WLD_BUSH_RESPAWN;
+      this._showNode(n, true, false);
+    } else {
+      n.alive = false; n.respawnAt = this.clock + WLD_BUSH_RESPAWN;
+      const keepBody = n.type === 'bush' || n.type === 'narco_bush';
+      this._showNode(n, keepBody, false);
+    }
+    this._queueDead(n);
+  }
+
+  // Felled / shattered: hidden until respawn; trees leave a stump and topple away from (fromX, fromZ).
+  _kill(n, fromX, fromZ, animate) {
+    n.alive = false; n.hp = 0; n.respawnAt = this.clock + WLD_TREE_RESPAWN;
+    this._showNode(n, false, false);
+    this._queueDead(n);
+    if (n.type === 'tree' || n.type === 'apple_tree') {
+      const slot = this._stumpNext;
+      this._stumpNext = (slot + 1) % this._stumpOwner.length;
+      const prev = this._stumpOwner[slot];
+      if (prev) prev._stump = -1;
+      this._stumpOwner[slot] = n; n._stump = slot;
+      const s = n._s * (n.type === 'tree' ? 1 : 0.7);
+      WLD_q1.setFromAxisAngle(WLD_v1.set(0, 1, 0), n._ry);
+      this._stumps.setMatrixAt(slot, WLD_m4.compose(n.pos, WLD_q1, WLD_s1.set(s, s, s)));
+      this._touch(this._stumps, slot);
+      if (animate) this._startFall(n, n.pos.x - fromX, n.pos.z - fromZ);
+    }
+  }
+
+  _startFall(n, dx, dz) {
+    let f = null;
+    for (let i = 0; i < this._falls.length; i++) if (!this._falls[i].active) { f = this._falls[i]; break; }
+    if (!f) return false;
+    const l = Math.sqrt(dx * dx + dz * dz);
+    if (l < 1e-3) { dx = Math.sin(n._ry); dz = Math.cos(n._ry); } else { dx /= l; dz /= l; }
+    f.mesh.geometry = this._kinds[n._kind].geo;
+    f.mesh.material.color.setRGB(n._tint, n._tint, n._tint);
+    f.mesh.position.copy(n.pos);
+    f.ax = dz; f.az = -dx; f.yaw = n._ry; f.sx = n._s; f.sy = n._sy; f.t = 0;
+    f.mesh.scale.set(f.sx, f.sy, f.sx);
+    f.mesh.quaternion.setFromAxisAngle(WLD_v1.set(0, 1, 0), f.yaw);
+    f.mesh.visible = true;
+    f.active = true;
+    this._sound('treefall', n.pos);
+    return true;
+  }
+
+  // ── ground cover vs. buildings ─────────────────────────────────────────────────────────────
+  // A foundation buries the small stuff on its footprint: bushes, plants and pick-ups are taken out of the world
+  // (hidden, not interactable, no regrowth) and grass / ferns disappear for as long as the deck stands; freely
+  // placed pieces (fire, bench, bed …) flatten the grass right under them. Everything comes back after demolition.
+  // Re-evaluated on 'structuresChanged' and after loading; state is derived from G.building.pieces, never saved.
+
+  // Registers a decorative InstancedMesh (flat instance list, x at +0 and z at +2 of each stride) as ground cover.
+  _coverLayer(mesh, list, stride) {
+    const n = list.length / stride, xz = new Float32Array(n * 2), cells = new Map();
+    for (let i = 0; i < n; i++) {
+      const x = list[i * stride], z = list[i * stride + 2];
+      xz[i * 2] = x; xz[i * 2 + 1] = z;
+      const ci = this._cellIndex(x, z), a = cells.get(ci);
+      if (a) a.push(i); else cells.set(ci, [i]);
+    }
+    this._coverLayers.push({ mesh, xz, cells, mark: new Uint32Array(n), saved: new Map() });
+  }
+
+  _applyCover() {
+    this._coverDirty = false;
+    if (!this.ready) return;
+    const stamp = ++this._coverStamp;
+    const pieces = G.building && G.building.pieces;
+    if (pieces) {
+      for (let i = 0; i < pieces.length; i++) {
+        const p = pieces[i], pp = p && p.pos, bp = p && BUILD_PIECES[p.id];
+        if (!pp || !bp) continue;
+        const rot = Number.isFinite(p.rotY) ? p.rotY : 0;
+        if (p.id === 'foundation') this._coverArea(pp.x, pp.z, rot, 2.15, 2.3, stamp);
+        else if (bp.category === 'free') this._coverArea(pp.x, pp.z, rot, 1.1, 0, stamp);
+      }
+    }
+    // whatever is no longer under a building returns: plants regrow like harvested ones, grass at once
+    const cov = this._covered;
+    for (let i = cov.length - 1; i >= 0; i--) {
+      const n = cov[i];
+      if (n._cover === stamp) continue;
+      n._covered = false;
+      n.respawnAt = this.clock + WLD_BUSH_RESPAWN;
+      cov[i] = cov[cov.length - 1];
+      cov.pop();
+    }
+    for (let l = 0; l < this._coverLayers.length; l++) {
+      const L = this._coverLayers[l];
+      L.saved.forEach((m, i) => {
+        if (L.mark[i] === stamp) return;
+        L.mesh.instanceMatrix.array.set(m, i * 16);
+        this._touch(L.mesh, i);
+        L.saved.delete(i);
+      });
+    }
+  }
+
+  // Buries decor within `halfDecor` and (if halfNodes > 0) non-solid nodes within `halfNodes` of the centre of a
+  // piece at (x, z) with yaw `rot` (square footprint in the piece's frame).
+  _coverArea(x, z, rot, halfDecor, halfNodes, stamp) {
+    const s = Math.sin(rot), c = Math.cos(rot), N = WLD_GRID_N;
+    const R = Math.max(halfDecor, halfNodes) * 1.4143;
+    let x0 = Math.floor((x - R + WLD_HALF) / WLD_CELL) + 1, x1 = Math.floor((x + R + WLD_HALF) / WLD_CELL) + 1;
+    let z0 = Math.floor((z - R + WLD_HALF) / WLD_CELL) + 1, z1 = Math.floor((z + R + WLD_HALF) / WLD_CELL) + 1;
+    if (x0 < 0) x0 = 0; if (z0 < 0) z0 = 0; if (x1 >= N) x1 = N - 1; if (z1 >= N) z1 = N - 1;
+    for (let cz = z0; cz <= z1; cz++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const ci = cz * N + cx;
+        const nodes = halfNodes > 0 ? this._cellNodes[ci] : null;
+        if (nodes) {
+          for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i];
+            if (n.solid) continue;
+            const dx = n.pos.x - x, dz = n.pos.z - z;
+            if (Math.abs(dx * c - dz * s) > halfNodes || Math.abs(dx * s + dz * c) > halfNodes) continue;
+            n._cover = stamp;
+            if (n._covered) continue;
+            n._covered = true;
+            this._covered.push(n);
+            n.alive = false; n.respawnAt = this.clock + WLD_BUSH_RESPAWN;
+            this._showNode(n, false, false);
+            this._queueDead(n);
+          }
+        }
+        for (let l = 0; l < this._coverLayers.length; l++) {
+          const L = this._coverLayers[l], list = L.cells.get(ci);
+          if (!list) continue;
+          for (let k = 0; k < list.length; k++) {
+            const i = list[k], dx = L.xz[i * 2] - x, dz = L.xz[i * 2 + 1] - z;
+            if (Math.abs(dx * c - dz * s) > halfDecor || Math.abs(dx * s + dz * c) > halfDecor) continue;
+            L.mark[i] = stamp;
+            if (L.saved.has(i)) continue;
+            const arr = L.mesh.instanceMatrix.array;
+            L.saved.set(i, arr.slice(i * 16, i * 16 + 16));
+            L.mesh.setMatrixAt(i, WLD_ZERO_M);
+            this._touch(L.mesh, i);
+          }
+        }
+      }
+    }
+  }
+
+  _respawnBlocked(n) {
+    if (n._covered) return true;                         // buried under a foundation
+    if (!n.solid) return false;
+    const p = G.player && G.player.pos;
+    if (p) {
+      const dx = p.x - n.pos.x, dz = p.z - n.pos.z, r = n.radius + 3;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
+    const pieces = G.building && G.building.pieces;
+    if (pieces && pieces.length) {
+      for (let i = 0; i < pieces.length; i++) {
+        const pp = pieces[i] && pieces[i].pos;
+        if (!pp) continue;
+        const dx = pp.x - n.pos.x, dz = pp.z - n.pos.z;
+        if (dx * dx + dz * dz < 12.5) return true;       // nothing grows back inside a homestead
+      }
+    }
+    return false;
+  }
+
+  _respawn(n) {
+    n.alive = true; n.hp = n.maxHp; n.respawnAt = 0; n.fruit = true; n.fruitAt = 0; n._acc = 0; n._acc2 = 0;
+    if (n._stump >= 0) {
+      if (this._stumpOwner[n._stump] === n) {
+        this._stumpOwner[n._stump] = null;
+        this._stumps.setMatrixAt(n._stump, WLD_ZERO_M);
+        this._touch(this._stumps, n._stump);
+      }
+      n._stump = -1;
+    }
+    this._showNode(n, true, true);
+  }
+
+  _shake(n) {
+    const sh = this._shakes;
+    for (let i = 0; i < sh.length; i++) if (sh[i].node === n) { sh[i].t = 0; return; }
+    if (sh.length < 12) sh.push({ node: n, t: 0 });
+  }
+
+  damageNode(node, dmg, toolType, yieldMult = 1) {
+    const res = { effective: false, destroyed: false, drops: [], sound: 'chop' };
+    if (!node || !node.alive || !this.ready) return res;
+    const type = node.type;
+    if (type === 'rock' || type === 'iron' || type === 'pickup_stone' || type === 'pickup_flint') res.sound = 'mine';
+    dmg = dmg > 0 ? +dmg : 0;
+    const ym = yieldMult > 0 ? +yieldMult : 1;
+    const drops = res.drops;
+    const p = G.player && G.player.pos;
+    const fx = p ? p.x : node.pos.x, fz = p ? p.z : node.pos.z - 1;
+    switch (type) {
+      case 'tree':
+      case 'apple_tree': {
+        if (toolType !== 'axe') {
+          if (type === 'apple_tree' && node.fruit) {       // anything shakes the apples loose
+            this._gatherDrops(node, ym, drops);
+            this._deplete(node);
+            this._shake(node);
+            res.effective = true;
+          }
+          return res;
+        }
+        if (dmg <= 0) return res;
+        const applied = Math.min(dmg, node.hp);
+        node.hp -= applied;
+        node._acc += applied * (type === 'tree' ? 0.13 : 0.1) * ym;
+        const n = Math.floor(node._acc);
+        node._acc -= n;
+        this._push(drops, 'wood', n);
+        res.effective = true;
+        if (node.hp <= 0.001) {
+          this._push(drops, 'wood', Math.max(1, (2 + node._s * 2.5) * ym));
+          if (type === 'apple_tree' && node.fruit) this._gatherDrops(node, ym, drops);
+          this._kill(node, fx, fz, true);
+          res.destroyed = true;
+        } else this._shake(node);
+        return res;
+      }
+      case 'rock':
+      case 'iron': {
+        if (toolType !== 'pick' || dmg <= 0) return res;
+        const applied = Math.min(dmg, node.hp);
+        node.hp -= applied;
+        res.effective = true;
+        if (type === 'rock') {
+          node._acc += applied * 0.15 * ym;
+          if (Math.random() < 0.24) this._push(drops, 'flint', Math.max(1, Math.round(ym)));
+        } else {
+          node._acc += applied * 0.085 * ym;
+          node._acc2 += applied * 0.04 * ym;
+          const st = Math.floor(node._acc2);
+          node._acc2 -= st;
+          this._push(drops, 'stone', st);
+        }
+        const n = Math.floor(node._acc);
+        node._acc -= n;
+        this._push(drops, type === 'rock' ? 'stone' : 'iron_ore', n);
+        if (node.hp <= 0.001) {
+          if (type === 'rock') { this._push(drops, 'stone', Math.max(1, (2 + node._s) * ym)); this._push(drops, 'flint', 1); }
+          else { this._push(drops, 'iron_ore', Math.max(1, 2.5 * ym)); this._push(drops, 'stone', 1); }
+          this._kill(node, fx, fz, false);
+          res.destroyed = true;
+        } else this._shake(node);
+        return res;
+      }
+      default:
+        this._gatherDrops(node, ym, drops);
+        this._deplete(node);
+        res.effective = true; res.destroyed = true;
+        return res;
+    }
+  }
+
+  // Destroys / depletes every matching node in the radius (mammoth stomp). Returns aggregated drops.
+  harvestArea(pos, radius, types, yieldMult = 1) {
+    const drops = [];
+    if (!this.ready || !pos || !types) return drops;
+    const ym = yieldMult > 0 ? +yieldMult : 1;
+    const list = this.nodesNear(pos.x, pos.z, radius, this._qB);
+    let anim = 0;
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      if (types.indexOf(n.type) < 0) continue;
+      switch (n.type) {
+        case 'tree':
+          this._push(drops, 'wood', Math.max(1, (n.hp * 0.13 + 2 + n._s * 2.5) * ym));
+          this._kill(n, pos.x, pos.z, anim++ < 3);
+          break;
+        case 'apple_tree':
+          this._push(drops, 'wood', Math.max(1, (n.hp * 0.1 + 3) * ym));
+          if (n.fruit) this._gatherDrops(n, ym, drops);
+          this._kill(n, pos.x, pos.z, anim++ < 3);
+          break;
+        case 'rock':
+          this._push(drops, 'stone', Math.max(1, (n.hp * 0.15 + 2 + n._s) * ym));
+          this._push(drops, 'flint', 1 + Math.round(ym));
+          this._kill(n, pos.x, pos.z, false);
+          break;
+        case 'iron':
+          this._push(drops, 'iron_ore', Math.max(1, (n.hp * 0.085 + 2.5) * ym));
+          this._push(drops, 'stone', Math.max(1, n.hp * 0.04 * ym));
+          this._kill(n, pos.x, pos.z, false);
+          break;
+        default:
+          this._gatherDrops(n, ym, drops);
+          this._deplete(n);
+      }
+    }
+    return drops;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // interaction
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  _notify(text, kind) { if (G.ui && G.ui.notify) G.ui.notify(text, kind); }
+
+  _sound(name, pos) { if (G.audio && G.audio.play) G.audio.play(name, pos ? { pos } : undefined); }
+
+  getInteractable(pos) {
+    if (!this.ready || !pos) return null;
+    const px = pos.x, pz = pos.z;
+    let bestD = 1e9, kind = 0;
+    const list = this.nodesNear(px, pz, 3.6, this._qA);
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      if (!WLD_LABELS[n.type] || (n.type === 'apple_tree' && !n.fruit)) continue;
+      const dx = n.pos.x - px, dz = n.pos.z - pz;
+      const d = Math.max(0, Math.sqrt(dx * dx + dz * dz) - (n.type === 'apple_tree' ? 1.3 : 0.35));
+      if (d < 2.0 && d < bestD) { bestD = d; kind = 1; this._interNode = n; }
+    }
+    for (let i = 0; i < this.runestones.length; i++) {
+      const rs = this.runestones[i];
+      if (rs.read) continue;
+      const dx = rs.pos.x - px, dz = rs.pos.z - pz, d2 = dx * dx + dz * dz;
+      if (d2 > 12) continue;
+      const d = Math.max(0, Math.sqrt(d2) - 0.7);
+      if (d < bestD) { bestD = d; kind = 2; this._interRune = rs; }
+    }
+    // Water is everywhere around a pond / along the shore, so it must never take E away from a concrete thing:
+    // a spring scores as if it were at least WLD_SPRING_BIAS away (plants, pick-ups and stations within arm's
+    // reach win; wading in with nothing at hand drinks), and one the viking has no use for right now (not
+    // thirsty, no empty skin) is only offered when nothing else is there.
+    const skins = G.inv ? G.inv.count('waterskin_empty') : 0;
+    for (let i = 0; i < this.springs.length; i++) {
+      const s = this.springs[i];
+      const dx = s.pos.x - px, dz = s.pos.z - pz, r = s.radius + 1.3;
+      if (dx * dx + dz * dz > r * r) continue;
+      if (kind && !skins && G.player && G.player.thirst >= 99.5) continue;
+      const d = Math.max(0, Math.sqrt(dx * dx + dz * dz) - s.radius) + WLD_SPRING_BIAS;
+      if (d < bestD) { bestD = d; kind = 3; this._interSpring = s; }
+    }
+    // The sea is the last resort: anything else in reach (boat, chest, animal, pick-up) keeps the key.
+    if (!kind && skins > 0 && pos.y < 1.7) {
+      const near = WLD_terrain(px, pz) < 0.3 || WLD_terrain(px + 1.7, pz) < -0.05 || WLD_terrain(px - 1.7, pz) < -0.05 ||
+        WLD_terrain(px, pz + 1.7) < -0.05 || WLD_terrain(px, pz - 1.7) < -0.05;
+      if (near) { bestD = WLD_SEA_DIST; kind = 4; }
+    }
+    if (!kind) return null;
+    const out = this._inter;
+    out.dist = bestD;
+    if (kind === 1) { out.label = WLD_LABELS[this._interNode.type]; out.action = this._actNode; }
+    else if (kind === 2) { out.label = '[E] Runen lesen'; out.action = this._actRune; }
+    else if (kind === 3) {
+      out.label = skins > 0 ? '[E] Trinkschlauch füllen' : '[E] Trinken';
+      out.action = this._actSpring;
+    } else { out.label = '[E] Meerwasser schöpfen'; out.action = this._actSea; }
+    return out;
+  }
+
+  _pickNode(n) {
+    if (!n || !n.alive || (n.type === 'apple_tree' && !n.fruit) || !G.inv) return false;
+    const drops = this._tmpDrops;
+    drops.length = 0;
+    this._gatherDrops(n, 1, drops);
+    let got = 0, text = '';
+    for (let i = 0; i < drops.length; i++) {
+      const took = drops[i].count - G.inv.add(drops[i].id, drops[i].count);
+      if (took > 0) { got += took; text += (text ? ', ' : '') + '+' + took + ' ' + itemName(drops[i].id); }
+    }
+    if (!got) {
+      this._notify('Inventar voll', 'warn');
+      this._sound('error');
+      return false;
+    }
+    this._deplete(n);
+    this._notify(text, 'item');
+    this._sound('pickup', n.pos);
+    if (G.craft && G.craft.addXP) G.craft.addXP(n.type.startsWith('pickup') ? 1 : 2);
+    return true;
+  }
+
+  _readRune(rs) {
+    if (!rs || rs.read) return false;
+    rs.read = true;
+    this._sound('rune', rs.pos);
+    this._notify('„' + WLD_LORE[rs.id % WLD_LORE.length] + '“', 'info');
+    let read = 0;
+    for (let i = 0; i < this.runestones.length; i++) if (this.runestones[i].read) read++;
+    const total = this.runestones.length;
+    if (G.craft && G.craft.addXP) G.craft.addXP(45);
+    if (G.ui && G.ui.floatText) { WLD_v3.copy(rs.pos); WLD_v3.y += 3.2; G.ui.floatText(WLD_v3, '+45 EP', '#8fd0ff'); }
+    if (read >= total) {
+      this._notify('Alle ' + total + ' Runensteine gelesen. Die Ahnen kennen nun deinen Namen.', 'level');
+      if (G.craft && G.craft.addXP) G.craft.addXP(150);
+    } else {
+      this._notify('Runenstein entziffert (' + read + '/' + total + ')', 'info');
+    }
+    return true;
+  }
+
+  _useSpring(s) {
+    if (!s) return false;
+    const inv = G.inv;
+    if (inv && inv.count('waterskin_empty') > 0 && inv.remove('waterskin_empty', 1)) {
+      if (inv.add('waterskin_full', 1) > 0) { inv.add('waterskin_empty', 1); this._notify('Inventar voll', 'warn'); return false; }
+      this._notify('Trinkschlauch mit Quellwasser gefüllt', 'item');
+      this._sound('splash', s.pos);
+      return true;
+    }
+    const p = G.player;
+    if (p && typeof p.thirst === 'number') {
+      if (p.thirst >= 99.5) { this._notify('Du bist nicht durstig.', 'info'); return false; }
+      p.thirst = Math.min(100, p.thirst + 45);
+    }
+    this._sound('drink');
+    this._notify('Klares Quellwasser stillt deinen Durst.', 'info');
+    return true;
+  }
+
+  _scoopSea() {
+    const inv = G.inv;
+    if (!inv || !inv.remove('waterskin_empty', 1)) return false;
+    if (inv.add('waterskin_sea', 1) > 0) { inv.add('waterskin_empty', 1); this._notify('Inventar voll', 'warn'); return false; }
+    this._notify('Meerwasser geschöpft – am Lagerfeuer abkochen!', 'item');
+    this._sound('splash');
+    return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // save / load
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  serialize() {
+    const runes = [];
+    for (let i = 0; i < this.runestones.length; i++) if (this.runestones[i].read) runes.push(this.runestones[i].id);
+    const dead = [], fruit = [];
+    for (let i = 0; i < this._dead.length; i++) {
+      const n = this._dead[i];
+      if (!n.alive) dead.push(n.id, Math.max(0, Math.round(n.respawnAt - this.clock)));
+      else if (!n.fruit) fruit.push(n.id, Math.max(0, Math.round(n.fruitAt - this.clock)));
+    }
+    return { time: this.time, day: this.day, runes, dead, fruit };
+  }
+
+  deserialize(d) {
+    // clear dynamic state first (buried ground cover is re-derived from the buildings: at once when the building
+    // system reports its restored pieces, at the latest in the next update)
+    for (let i = 0; i < this._covered.length; i++) this._covered[i]._covered = false;
+    this._covered.length = 0;
+    this._coverDirty = true;
+    for (let i = this._dead.length - 1; i >= 0; i--) {
+      const n = this._dead[i];
+      n._inDead = false;
+      if (this.ready) this._respawn(n); else { n.alive = true; n.hp = n.maxHp; n.fruit = true; n.respawnAt = 0; }
+    }
+    this._dead.length = 0;
+    this._shakes.length = 0;
+    for (let i = 0; i < this._falls.length; i++) { this._falls[i].active = false; this._falls[i].mesh.visible = false; }
+    for (let i = 0; i < this.runestones.length; i++) this.runestones[i].read = false;
+    for (let i = 0; i < this.nodes.length; i++) { const n = this.nodes[i]; if (n.hp !== n.maxHp) { n.hp = n.maxHp; n._acc = 0; n._acc2 = 0; } }
+    this.time = 0.30; this.day = 1;
+    if (d && typeof d === 'object') {
+      if (Number.isFinite(d.time)) this.time = d.time >= 0 && d.time < 1 ? d.time : ((d.time % 1) + 1) % 1;
+      if (Number.isFinite(d.day)) this.day = Math.max(1, Math.floor(d.day));
+      if (Array.isArray(d.runes)) {
+        for (let i = 0; i < d.runes.length; i++) { const rs = this.runestones[d.runes[i]]; if (rs) rs.read = true; }
+      }
+      if (this.ready && Array.isArray(d.dead)) {
+        for (let i = 0; i + 1 < d.dead.length; i += 2) {
+          const n = this.nodes[d.dead[i]];
+          if (!n || !n.alive) continue;
+          const left = Number.isFinite(d.dead[i + 1]) ? Math.max(0, d.dead[i + 1]) : 0;
+          if (n.solid) { this._kill(n, n.pos.x, n.pos.z, false); }
+          else this._deplete(n);
+          n.respawnAt = this.clock + left;
+        }
+      }
+      if (this.ready && Array.isArray(d.fruit)) {
+        for (let i = 0; i + 1 < d.fruit.length; i += 2) {
+          const n = this.nodes[d.fruit[i]];
+          if (!n || !n.alive || n.type !== 'apple_tree' || !n.fruit) continue;
+          this._deplete(n);
+          n.fruitAt = this.clock + (Number.isFinite(d.fruit[i + 1]) ? Math.max(0, d.fruit[i + 1]) : 0);
+        }
+      }
+    }
+    if (this.ready) this._updateSky(0);
+  }
+}
