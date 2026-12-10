@@ -8,7 +8,11 @@
 
     <div id="hud-feed"></div>
 
+    <!-- v2: quest tracker (three compact lines, filled by 90-ui.js) -->
+    <div id="hud-quests" class="ui-hidden"></div>
+
     <div id="hud-left">
+      <div id="hud-buffs"></div>
       <div id="hud-status"></div>
       <div id="hud-mount" class="ui-hidden">
         <div class="mount-head"><span id="hud-mount-icon"></span><span id="hud-mount-name"></span><span id="hud-mount-lvl"></span></div>
@@ -61,7 +65,7 @@
   <div id="ui-lowhp"></div>
   <div id="ui-vignette"></div>
 
-  <!-- ═══════════ modal panel: character menu / station / chest / companion ═══════════ -->
+  <!-- ═══════════ modal panel: character menu / station / chest / companion / village menus ═══════════ -->
   <div id="ui-modal" class="ui-hidden">
     <div id="ui-panel" class="vk-panel">
       <div id="ui-head">
@@ -99,6 +103,11 @@
         <div class="view ui-hidden" id="view-companions"></div>
         <div class="view ui-hidden" id="view-chest"><div class="col-left opane" id="chest-left"></div><div class="pinv-host"></div></div>
         <div class="view ui-hidden" id="view-tame"><div class="col-left opane" id="tame-left"></div><div class="pinv-host"></div></div>
+        <!-- v2 (Kattegat-Außenposten): trader / tavern / sea captain / quest stone — rebuilt by 90-ui.js -->
+        <div class="view ui-hidden" id="view-trader"></div>
+        <div class="view ui-hidden" id="view-tavern"></div>
+        <div class="view ui-hidden" id="view-captain"></div>
+        <div class="view ui-hidden" id="view-quests"></div>
       </div>
       <div id="ui-foot"></div>
     </div>

@@ -18,6 +18,9 @@ const AUD_BELL = [1, 2.76, 5.4, 8.93];          // iron on stone
 const AUD_CLANG = [1, 1.58, 2.41, 3.9, 5.2];    // shield boss
 const AUD_CHIME = [1, 2.0, 3.01, 4.2];          // rune chime
 const AUD_GLINT = [1, 2.01];
+const AUD_COIN = [1, 1.73, 2.33, 3.91];         // small free-edged disc (hack silver, coins)
+const AUD_COIN_NOTES = [2850, 3210, 2640, 3480]; // one piece of silver after the other: never quite the same pitch
+const AUD_ANVIL = [1, 1.41, 2.13, 2.97, 4.02, 5.31];   // heavy block of iron: dense, clearly inharmonic
 const AUD_RUNE_NOTES = [220, 329.63, 440, 523.25, 659.25, 880];
 const AUD_SPARK_NOTES = [1318.5, 1760, 1975.5, 2637, 3520];
 const AUD_HORN_DETUNE = [-9, 0, 8];
@@ -893,6 +896,57 @@ const AUD_SOUNDS = {
     AUD_knock(v, t + d + 0.02, 190 * p, 0.5);
   },
 
+  // ── Kattegat (v2): trade, smithy, treasure ───────────────────────────────────────────────────
+  coin(v, t, p) {                                 // three or four pieces of silver dropping into the palm
+    const n = 3 + ((Math.random() * 2) | 0);
+    let s = t;
+    for (let i = 0; i < n; i++) {
+      const last = i === n - 1;
+      const f = AUD_COIN_NOTES[i] * p * (0.96 + Math.random() * 0.08);
+      const g = i === 0 ? 1 : 0.68 + Math.random() * 0.27;
+      AUD_burst(v, 'white', 'highpass', 5200, 0, 0.7, s, 0.012, 0.32 * g, 0.0005);     // edge on edge
+      AUD_ring(v, s, f, 0.3 * g, last ? 0.42 : 0.23, AUD_COIN);                        // the last one rings out
+      s += 0.048 + i * 0.012 + Math.random() * 0.03;
+    }
+    AUD_burst(v, 'pink', 'bandpass', 2400, 1500, 1.1, t, 0.22, 0.07, 0.02);            // leather pouch
+  },
+
+  anvil(v, t, p) {                                // hammer on the anvil: hard strike, long ring, the head bounces once
+    const f = 1180 * p;
+    AUD_burst(v, 'white', 'highpass', 3600, 0, 0.7, t, 0.018, 0.7, 0.0005);            // steel on steel
+    AUD_burst(v, 'white', 'bandpass', 2500 * p, 1500 * p, 2.2, t, 0.07, 0.4, 0.001);   // clank
+    AUD_tone(v, 'square', f * 2.13, 0, t, 0.045, 0.08, 0.001);                         // harsh first instant
+    AUD_thump(v, t, 165 * p, 78 * p, 0.11, 0.6);                                       // the weight of block and stump
+    AUD_ring(v, t, f, 0.36, 1.15, AUD_ANVIL);
+    AUD_tone(v, 'sine', f * 1.0055, 0, t, 1.05, 0.11, 0.001);                          // slow beating in the tail
+    const b = t + 0.125 + Math.random() * 0.03;                                        // rebound
+    AUD_burst(v, 'white', 'highpass', 4200, 0, 0.7, b, 0.012, 0.22, 0.0005);
+    AUD_ring(v, b, f * 1.004, 0.1, 0.5, AUD_ANVIL);
+  },
+
+  chest(v, t, p) {                                // iron clasp, slow creak of the heavy lid, soft thump as it comes to rest
+    AUD_burst(v, 'white', 'bandpass', 3100 * p, 0, 1.8, t, 0.04, 0.75, 0.0005);
+    AUD_ring(v, t, 1900 * p, 0.14, 0.11, AUD_CLANG);
+    AUD_tone(v, 'sine', 300 * p, 190 * p, t, 0.05, 0.3, 0.001);
+    const s = t + 0.07, d = 0.52;
+    const env = AUD_gain(v, 0);
+    AUD_swell(env.gain, s, 0.08, 1.7, 0.24, 0.2);
+    const bp = AUD_filter(v, 'bandpass', 380 * p, 7, env);
+    bp.frequency.setValueAtTime(AUD_hz(v, 380 * p), s);
+    AUD_sweep(v, bp.frequency, 660 * p, s + 0.33);
+    AUD_sweep(v, bp.frequency, 460 * p, s + d);
+    const bp2 = AUD_filter(v, 'bandpass', 1180 * p, 6, AUD_gain(v, 0.35, env));        // dry hinge on top of the wood
+    const o = AUD_src(v, 'sawtooth', 31 * p, s, d, bp);
+    o.connect(bp2);
+    AUD_sweep(v, o.frequency, 58 * p, s + 0.33);
+    AUD_sweep(v, o.frequency, 39 * p, s + d);
+    AUD_lfo(v, 'triangle', 5.3, 6, o.frequency, s, d);                                 // stick-slip judder
+    const c = s + d + 0.02;                                                            // the lid falls back
+    AUD_thump(v, c, 124 * p, 56 * p, 0.22, 0.34);
+    AUD_knock(v, c, 138 * p, 0.22);
+    AUD_burst(v, 'pink', 'lowpass', 620, 220, 0.7, c, 0.16, 0.24, 0.005);              // a puff of dust
+  },
+
   // ── ambient wildlife (played by update(); extra names, also valid for play()) ────────────────
   farHowl(v, t, p) { AUD_howl(v, t, p, 3.1); },
 
@@ -979,6 +1033,9 @@ const AUD_DEFS = {
   door: AUD_def(0.7, 0.2, 0.1, 0.08, 0.1, 1),
   rune: AUD_def(0.8, 1.0, 0.7, 0.01, 0.03, 2),
   sizzle: AUD_def(0.8, 0.3, 0, 0.08, 0.1, 1),
+  coin: AUD_def(0.5, 0.08, 0.04, 0.05, 0.08, 1),
+  anvil: AUD_def(0.65, 0.15, 0.22, 0.035, 0.12, 1, 1.2),
+  chest: AUD_def(0.8, 0.3, 0.12, 0.06, 0.08, 1),
   farHowl: AUD_def(0.7, 2.0, 0.9, 0.08, 0.1, 0, 2.2),
   owl: AUD_def(0.6, 2.0, 0.4, 0.05, 0.1, 0),
   raven: AUD_def(0.5, 2.0, 0.3, 0.08, 0.1, 0),

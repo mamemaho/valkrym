@@ -44,7 +44,8 @@ Top-level names: `PlayerController` + `PLY_*` only. One light (`torchLight`, cre
   A drunk waterskin turns into `waterskin_empty` in the same slot.
 
 ## Known limits
-- The spring-arm camera avoids terrain and water only; it does not collide with trees or building pieces (no ray API in the contract).
+- The spring-arm camera avoids terrain, water, building pieces (`G.building.raycast`), boulders / ore veins and – since v2 – the
+  village blockers (`G.world.raycastStatic`). Trees, creatures, boats and plain decor meshes do not block it.
 - The pier is treated like terrain by `G.world.getHeight`: its sides are walls for a swimmer (he climbs out over the sunken end).
 
 ## Release gate (final)
@@ -52,3 +53,51 @@ Top-level names: `PlayerController` + `PLY_*` only. One light (`torchLight`, cre
   (`PLY_CAM_MOUNT_H.mammoth`). The rider sits 5.1 m above the ground; with the old pivot (7 m up, 13 m arm) the animal's
   body was below the lower screen edge / behind the hotbar at every usual pitch, so "riding a mammoth" showed only the
   saddle platform. Arm length (13 m), horse and bear rigs are unchanged.
+
+## v2 – Kattegat (§19.10 Player)
+Everything is guarded: with `G.craft.survivalDrainMult` / `G.craft.applyBuff` / `G.world.raycastStatic` missing the v1 behaviour is
+unchanged (harness, partial builds). No new save fields (`serialize` / `deserialize` untouched, `v` stays 1), no new public API.
+
+- **Survival drain:** hunger and thirst drain × `G.craft.survivalDrainMult()` (accepted range 0 … 4, anything else is ignored).
+  The multiplier also scales the sprint / swim / cold surcharges. *Not* scaled: the small extra hunger that well-fed wound
+  regeneration costs (it is the price of healing, not a drain), and the hp loss at 0 hunger / thirst.
+- **Buff food** (`type: 'food'` with `buff: { id, duration }`): `G.craft.applyBuff(id, duration)` is called after hunger / thirst / hp
+  were applied; the craft system does the notification. Such an item is always useful (never „Du bist satt.“) – through all three
+  paths, which share `_consumeSlot`: hotbar LMB (on foot, riding, rowing), inventory click (`consumeItem`) and `consumeHeld`.
+  If `applyBuff` does not exist the item is treated as plain food (it is not burnt for nothing).
+- **Deviation / addition – a held LMB never gulps down costly draughts:** the auto-repeat of a *held* button skips items with a
+  buff (one click per horn) and skips a healing draught (`hp > 0`, no `hunger`) once the player is unhurt. A click always works.
+- **Addition – food without `hunger`** (the meads) counts as a drink: sound `drink` instead of `eat`, it is "useful" when thirsty or
+  (for `hp > 0`) wounded – not merely because the player is hungry – and the refusal reads „Du bist weder verwundet noch durstig.“ /
+  „Du bist nicht durstig.“ instead of „Du bist satt.“. All v1 food has `hunger > 0` and behaves exactly as before.
+- **Camera vs. village:** `_camBlock` (spring arm *and* shoulder offset) additionally asks `G.world.raycastStatic(ox, oy, oz, dx, dy,
+  dz, maxT + 0.3)` and stops 0.3 m short of the hit (the API has no padding of its own). Because a pad along the ray is no
+  clearance at flat angles, `_camLens` casts four more rays pivot → corners of a small lens box (± 0.32 m sideways, ± 0.2 m up /
+  down at the camera) and pulls the arm in to the shortest of them. That is 6 `raycastStatic` calls per frame, everywhere – the
+  world is expected to reject far-away rays cheaply (bounding test). Return values that are not a number in `0 … maxDist` count
+  as "free" (`Infinity`, `NaN`, `undefined`, `null`).
+  **Assumption:** a ray that starts inside a blocker returns 0 (→ the arm collapses to 0.2 m and the viking is hidden, as with
+  building pieces). Blockers should therefore not enclose places where the player's head can be (walkable ship decks: keep the hull
+  box below shoulder height or leave the deck volume free), and they should roughly agree with the collision circles (the pivot
+  sits 0.5 m right of the head and relies on collision to keep ≥ 0.3 m from walls).
+- **No pumping at wall edges:** after a village blocker pinned the arm, the arm is held for 0.3 s (`PLY_CAM_HOLD`) before it eases
+  out again. A ray that flickers on / off a wall end, or between a near and a far wall, therefore leaves the camera where the wall
+  put it. Pull-in stays instant (a wall never flashes through). Building pieces and boulders keep their v1 timing (no hold).
+- **Raised decks from `getHeight`** (new pier, ramp, landing stair, gangplank, ship decks) need nothing new: ground, step-up
+  (0.6 m, swimmer: up to ≈ 0.45 m above the water), step-down, falling and swimming work exactly as on the old dock.
+  **Fix that also applies to the old dock:** `_sampleSlope` treated a ledge of 0.68 … 1.57 m next to the player (a 1.3 m deck above a
+  shallow bank, two stair treads within 0.9 m) as a slope – it slowed walking away from the edge and, above 1.08 m, made the player
+  slide off the deck and blocked jumping. Height differences > 0.4 m are now checked at half the sampling distance: a real slope
+  has half the difference there, a step does not (`PLY_isStep`, tolerance 0.2 m) → no slope. Natural terrain is unaffected
+  (verified: steep mountain ground still slides).
+- **Tavern rest** (`G.craft.rest`): writing `hp`, `stamina`, `hunger`, `thirst` directly is enough. The per-frame clamps only cut
+  at `attr.maxHp` / `attr.maxStamina` / 100, `exhausted` clears itself as soon as stamina ≥ 25 % (the craft system also clears it),
+  the hunger / thirst warning latches re-arm above 40. Nothing is cached.
+- **Held items:** `refreshModelEquipment` passes every `tool` / `weapon` / `food` / `drink` id to `model.setEquipment` – the new axes
+  and tavern items need nothing from the player (their look is `Models`' business).
+
+- **Test state:** buffs / drain / rest were exercised against the real `G.craft`. `20-world.js` had no village yet when this was
+  written, so camera clipping ran against a stub `raycastStatic` (yaw-rotated boxes in the §19.7 blocker format: wall behind, walls
+  at 30 … 82° to the arm, wall end swept and shaken, closed room with roof) and the deck checks against a `getHeight` wrapper
+  (ramp, 0.9 / 1.2 / 1.5 m deck, stair with 0.4 m treads). To be repeated in the real village: camera inside the tavern and along
+  the palisade, walking pier → gangplank → ship deck.

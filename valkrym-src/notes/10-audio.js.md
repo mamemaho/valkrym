@@ -46,3 +46,29 @@ where the sea lies), `G.state.started`.
   → `Promise<AudioBuffer|null>` (renders one sound through the full chain in an `OfflineAudioContext`; used by tests).
 - Reverb is a ConvolverNode with a procedurally generated impulse response (fjord valley, RT60 ≈ 2.4 s) plus one
   damped feedback echo, instead of a pure feedback-delay network (sounds far less metallic, still asset-free).
+
+## v2 – Kattegat (CONTRACT §19.4)
+
+Three new one-shots, built exactly like the old ones (`AUD_SOUNDS.<name>` + `AUD_DEFS.<name>`; valid for `play()` and
+`renderOffline()`, with or without `pos`). No API change, nothing renamed, no new top-level names besides the `AUD_`
+constants `AUD_COIN`, `AUD_COIN_NOTES`, `AUD_ANVIL`.
+
+| name | what you hear | length | gap | range | reverb | prio |
+|---|---|---|---|---|---|---|
+| `coin` | 3–4 bright clinks (free-disc partials at ≈ 2.6–3.5 kHz, each piece ±4 % off, the last rings out) over a faint pouch rustle | ≈ 0.45 s | 80 ms | 60 m | 0.04 | 1 |
+| `anvil` | hard steel-on-steel strike + low thud of the block, inharmonic ring at ≈ 1.18 kHz with slow beating, one hammer rebound after ≈ 0.14 s | ring ≈ 0.8–1.0 s | 150 ms | 72 m | 0.22 | 1 |
+| `chest` | iron clasp click, low slow lid creak (≈ 0.5 s, 380–660 Hz — an octave below `door`), soft thump + puff of dust | ≈ 0.85 s | 300 ms | 60 m | 0.12 | 1 |
+
+- **Rate limits** as everywhere: a second `play('coin')` within 80 ms (e.g. buying several stacks in one frame) is
+  dropped and returns `false` — that is intended, not an error. `anvil` 150 ms, `chest` 300 ms.
+- **`anvil` with `pos`** (smith, world plays it only within 40 m): range is 72 m (`range` 1.2) so the strike is still
+  faintly audible at the 40 m limit (gain ≈ 10 %), clear from ≈ 20 m, full next to the smithy. The ring's fundamental
+  sits low enough to survive the distance low-pass; far strikes get duller and wetter like every positional sound.
+- Mix levels were matched offline (`renderOffline` through the whole chain) against `mine`, `door`, `build`:
+  `coin` is deliberately a little quieter (bright sounds read louder, and it fires on every trade).
+- **Fire ambience and village fires**: no change was needed. `update()` only reads
+  `G.building.nearestFireDistance(G.player.pos)`; the crackle fades in below 24 m (full below 1.5 m) and ignores
+  `Infinity` / `NaN` / `undefined`. Once the building system counts `G.world.village.fires`, the tavern hearth and the
+  braziers crackle automatically.
+- No village ambience layer (murmur / creaking) was added — optional in the task, skipped to keep the mix clean.
+- Deviation from §19.4: none. (The name list in §6 does not mention the three new names; they are listed in §19.4.)

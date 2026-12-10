@@ -41,6 +41,9 @@ const PLY_CAM_MIN = 1.3;                // shortest arm in front of rising terra
 const PLY_CAM_NEAR = 0.2;               // shortest arm in front of walls / roofs / boulders (the viking is hidden then)
 const PLY_CAM_PAD = 0.3;                // clearance the lens keeps from solid surfaces (near plane = 0.25 m)
 const PLY_CAM_HIDE = 0.9;               // below this arm length the viking would fill the screen → not drawn
+const PLY_CAM_LENS_W = 0.32;            // half width / half height of the lens box that has to stay clear of the static world
+const PLY_CAM_LENS_H = 0.2;             // blockers (a little more than the near plane at the widest FOV)
+const PLY_CAM_HOLD = 0.3;               // s the arm stays in after a village wall let go of it (no pumping at wall edges)
 const PLY_CAM_BOAT = 10;
 const PLY_CAM_MOUNT = { horse: 7, bear: 8, mammoth: 13 };          // spring-arm length
 const PLY_CAM_MOUNT_H = { horse: 1.05, bear: 1.15, mammoth: 0.4 }; // pivot height above the rider's hips (mammoth: low, so the
@@ -73,6 +76,12 @@ function PLY_notify(text, kind) {
 }
 
 function PLY_num(v, def) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : def; }
+
+// Height differences `mid` (at half the sampling distance) and `end` (at the full one) belong to a ledge, not to a slope.
+function PLY_isStep(mid, end) {
+  const m = mid - end * 0.5;
+  return m > 0.2 || m < -0.2;
+}
 
 function PLY_wrapAngle(a) {
   if (a > Math.PI || a < -Math.PI) {
@@ -183,6 +192,8 @@ class PlayerController {
     this._side = 0.5;
     this._sideFree = 0.5;                              // shoulder offset that is free of walls / boulders
     this._camNodes = [];                               // scratch list for node queries along the camera arm
+    this._camWorldHit = false;                         // the last _camBlock() / _camLens() was limited by G.world.raycastStatic
+    this._camHold = 0;                                 // > 0: a village wall pinned the arm a moment ago → do not ease out yet
     this._camPos = new THREE.Vector3(0, 5, 10);
     this._aimDir = new THREE.Vector3(0, 0, -1);
     this._camSnap = true;
@@ -705,13 +716,21 @@ class PlayerController {
     }
   }
 
-  // Central differences of the walkable height; ignores discontinuities (pier edge) so nobody slides off a deck.
+  // Central differences of the walkable height; ignores discontinuities (pier edge, steps) so nobody slides off a deck.
   _sampleSlope(x, z, g) {
     const w = G.world, e = 0.45, lim = e * 3.5;
     const hx1 = w.getHeight(x + e, z), hx0 = w.getHeight(x - e, z);
     const hz1 = w.getHeight(x, z + e), hz0 = w.getHeight(x, z - e);
     const a = hx1 - g, b = hx0 - g, c = hz1 - g, d = hz0 - g;
     if (a > lim || a < -lim || b > lim || b < -lim || c > lim || c < -lim || d > lim || d < -lim) { this._slope = 0; return; }
+    // lower ledges are no slopes either: a deck or a ramp above a shallow bank, stair treads, a gangplank, a gunwale.
+    // A slope passes half of the difference at half the distance, a step does not (natural ground never bends like that).
+    const h = e * 0.5;
+    if (((a > 0.4 || a < -0.4) && PLY_isStep(w.getHeight(x + h, z) - g, a)) || ((b > 0.4 || b < -0.4) && PLY_isStep(w.getHeight(x - h, z) - g, b)) ||
+        ((c > 0.4 || c < -0.4) && PLY_isStep(w.getHeight(x, z + h) - g, c)) || ((d > 0.4 || d < -0.4) && PLY_isStep(w.getHeight(x, z - h) - g, d))) {
+      this._slope = 0;
+      return;
+    }
     const gx = (hx1 - hx0) / (2 * e), gz = (hz1 - hz0) / (2 * e);
     const s = Math.sqrt(gx * gx + gz * gz);
     if (s > 1e-4 && s === s) { this._slope = s; this._slopeX = gx / s; this._slopeZ = gz / s; }
@@ -895,6 +914,12 @@ class PlayerController {
     let hr = PLY_HUNGER_RATE, tr = PLY_THIRST_RATE;
     if (this.sprinting || (this.swimming && this.speed > 0.6)) { hr *= 1.3; tr *= 1.5; }
     if (this.cold) hr *= 1.25;
+    // tavern fare (skald's stew): G.craft.survivalDrainMult() < 1 while the buff lasts
+    const cr = G.craft;
+    if (cr && typeof cr.survivalDrainMult === 'function') {
+      const dm = cr.survivalDrainMult();
+      if (dm >= 0 && dm <= 4) { hr *= dm; tr *= dm; }
+    }
     this.hunger = Math.max(0, this.hunger - hr * dt);
     this.thirst = Math.max(0, this.thirst - tr * dt);
     if (this.hunger > 100) this.hunger = 100;
@@ -1144,11 +1169,22 @@ class PlayerController {
   }
 
   // Distance along a ray (unit direction) to the first solid thing the camera must not pass or look through:
-  // structures (G.building.raycast) and boulders / ore veins. Infinity if the way is free up to maxT.
+  // structures (G.building.raycast), the houses / palisade / ships of the village (G.world.raycastStatic) and
+  // boulders / ore veins. Infinity if the way is free up to maxT. Sets _camWorldHit if a village blocker won.
   _camBlock(ox, oy, oz, dx, dy, dz, maxT) {
     let best = G.building.raycast(ox, oy, oz, dx, dy, dz, maxT, PLY_CAM_PAD, 2.2);
+    this._camWorldHit = false;
+    const w = G.world;
+    if (typeof w.raycastStatic === 'function') {
+      // no padding of its own: look PLY_CAM_PAD further and stop that much short of the hit
+      const t = w.raycastStatic(ox, oy, oz, dx, dy, dz, maxT + PLY_CAM_PAD);
+      if (t >= 0 && t <= maxT + PLY_CAM_PAD) {
+        const u = t > PLY_CAM_PAD ? t - PLY_CAM_PAD : 0;
+        if (u < best) { best = u; this._camWorldHit = true; }
+      }
+    }
     const half = maxT * 0.5;
-    const list = G.world.nodesNear(ox + dx * half, oz + dz * half, half + 3.2, this._camNodes);
+    const list = w.nodesNear(ox + dx * half, oz + dz * half, half + 3.2, this._camNodes);
     for (let i = 0; i < list.length; i++) {
       const n = list[i];
       if (n.type !== 'rock' && n.type !== 'iron') continue;
@@ -1162,9 +1198,32 @@ class PlayerController {
       const disc = b * b - (m2 - rr * rr);
       if (b >= 0 || disc < 0) continue;
       const t = -b - Math.sqrt(disc);
-      if (t >= 0 && t < best && t <= maxT) best = t;
+      if (t >= 0 && t < best && t <= maxT) { best = t; this._camWorldHit = false; }
     }
     return best;
+  }
+
+  // The centre ray alone lets the lens slide along a village wall it meets at a flat angle until the near plane cuts
+  // into it (G.world.raycastStatic has no clearance of its own). So the lens is a small box: this casts the four rays
+  // pivot → box corners for an arm of length len along (bx, by, bz) and returns the arm length that keeps all of
+  // them free (len if nothing is in the way). (sy, cy, sp, cp) = sin / cos of camYaw and camPitch.
+  _camLens(px, py, pz, bx, by, bz, sy, cy, sp, cp, len) {
+    const w = G.world;
+    if (typeof w.raycastStatic !== 'function' || !(len > PLY_CAM_NEAR)) return len;
+    // right = (−cy, 0, sy), up = (sy·sp, cp, cy·sp): both ⟂ to the arm and to each other
+    const rx = -cy * PLY_CAM_LENS_W, rz = sy * PLY_CAM_LENS_W;
+    const ux = sy * sp * PLY_CAM_LENS_H, uy = cp * PLY_CAM_LENS_H, uz = cy * sp * PLY_CAM_LENS_H;
+    const cl = Math.sqrt(len * len + PLY_CAM_LENS_W * PLY_CAM_LENS_W + PLY_CAM_LENS_H * PLY_CAM_LENS_H), inv = 1 / cl;
+    let best = len;
+    for (let i = 0; i < 4; i++) {
+      const a = i & 1 ? 1 : -1, b = i & 2 ? 1 : -1;
+      const t = w.raycastStatic(px, py, pz, (bx * len + rx * a + ux * b) * inv, (by * len + uy * b) * inv, (bz * len + rz * a + uz * b) * inv, cl);
+      if (!(t >= 0 && t < cl)) continue;
+      // pull in to where that corner ray was stopped, and half a pad more (the box keeps its width while the fan narrows)
+      const u = t * inv * len - PLY_CAM_PAD * 0.5;
+      if (u < best) best = u;
+    }
+    return best > PLY_CAM_NEAR ? best : PLY_CAM_NEAR;
   }
 
   _updateCamera(dt) {
@@ -1250,10 +1309,18 @@ class PlayerController {
     if (free < PLY_CAM_MIN) free = PLY_CAM_MIN;
     // … and never through walls, roofs, decks or boulders: indoors the lens stays inside the room
     const solid = this._camBlock(px, py, pz, bx, by, bz, free);
-    const walled = solid < free;
+    let walled = solid < free, village = walled && this._camWorldHit;
     if (walled) free = solid > PLY_CAM_NEAR ? solid : PLY_CAM_NEAR;
+    const lens = this._camLens(px, py, pz, bx, by, bz, sy, cy, sp, cp, free);
+    if (lens < free) { free = lens; walled = true; village = true; }
+    // A village wall that holds the arm (or held it a moment ago) keeps it in: where the ray flickers on and off a
+    // wall edge, or between a near and a far wall, the camera must not pump in and out.
+    if (snapped) this._camHold = 0;
+    else if (village && free <= this.camDist + 0.05) this._camHold = PLY_CAM_HOLD;
+    else if (this._camHold > 0) this._camHold -= dt;
     // blocked: pull in at once (a wall must never flash through); stance / zoom changes and the way back out are smooth
     if (snapped || (walled && free < this.camDist)) this.camDist = free;
+    else if (this._camHold > 0 && free > this.camDist) { /* held: stay where the wall put the lens */ }
     else this.camDist = free < dist - 0.01 && free < this.camDist ? damp(this.camDist, free, 30, dt) : damp(this.camDist, free, 3.5, dt);
     if (!(this.camDist === this.camDist)) this.camDist = free;
     // with the lens right behind the head the body would only be a blur in front of it
@@ -1387,9 +1454,16 @@ class PlayerController {
     }
 
     const max = this.attr.maxHp;
-    const useful = this.hunger < 99.5 || (it.thirst > 0 && this.thirst < 99.5) || (it.hp > 0 && this.hp < max - 0.5);
+    const hurt = this.hp < max - 0.5;
+    // Tavern fare (§19.2). A timed effect (`buff: { id, duration }`) is worth it even on a full stomach. Costly draughts
+    // are never gulped down by a held button: a buff needs a click of its own, a healing mead flows only while wounded.
+    const bf = it.buff, cr = G.craft;
+    const buff = !!bf && typeof bf.id === 'string' && bf.duration > 0 && !!cr && typeof cr.applyBuff === 'function';
+    const solid = it.hunger > 0;                                   // something to chew (all v1 food) – mead is not
+    if (silent && (buff || (!solid && it.hp > 0 && !hurt))) return false;
+    const useful = buff || (solid && this.hunger < 99.5) || (it.thirst > 0 && this.thirst < 99.5) || (it.hp > 0 && hurt);
     if (!useful) {
-      if (!silent) PLY_notify('Du bist satt.', 'info');
+      if (!silent) PLY_notify(solid ? 'Du bist satt.' : (it.hp > 0 ? 'Du bist weder verwundet noch durstig.' : 'Du bist nicht durstig.'), 'info');
       return false;
     }
     if (!inv.removeAt(idx, 1)) return false;
@@ -1401,7 +1475,9 @@ class PlayerController {
       this._sinceHurt = 0;
       if (!silent) PLY_notify(it.name + ' schlägt dir auf den Magen.', 'warn');
     }
-    PLY_sfx('eat', 0.9, rand(0.95, 1.05));
+    if (buff) cr.applyBuff(bf.id, bf.duration);                    // after the meal itself; the craft system tells the player
+    if (solid) PLY_sfx('eat', 0.9, rand(0.95, 1.05));
+    else PLY_sfx('drink', 0.9, rand(0.96, 1.04));                  // a horn of mead is drunk, not chewed
     this.model.play('eat', 0.9);
     this._eatCd = 0.7;
     return true;

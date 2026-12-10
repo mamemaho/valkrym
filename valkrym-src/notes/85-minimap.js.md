@@ -57,3 +57,40 @@ Top-level names: `MinimapRenderer` + `MAP_*` only. No lights, no scene objects, 
 - `G.building.pieces[i]` = `{ id, pos:{x,z}, rotY, lit? }`, `G.creatures.list[i]` = `{ pos, alive, state, target, tamed,
   saddled, rider, def|species }`, `G.boats.list[i]` = `{ pos, yaw }` as in the contract / the real fragments.
   `G.creatures`, `G.boats`, `G.building` may be null or empty; a non-finite player position keeps the last valid one.
+
+## v2 – Kattegat (CONTRACT §19.10)
+
+Everything is pull-based and guarded: without `G.world.village`, `G.world.treasures` or `G.creatures.rumorTarget` the map
+draws exactly as in v1 (no throw, no warning). No new public API, no new events, nothing saved.
+
+- **Chart ink** (`MAP_inkVillage`, step 6 of `MAP_buildBase`): trodden ground + palisade ring of `village.radius` around
+  `village.x/z` with a gap and two gate posts per entry of `village.gates` (gap direction = centre → gate, opening ≈ 7 m),
+  `village.pier` as a plank walk (object **or** array of `{ x0, x1, z0, z1 }`), one wooden longship glyph per
+  `village.ships` entry (`x, z, yaw, length, beam`; furled sail striped red / blue alternately). Being chart ink it gets the
+  night tint and the glass vignette. The village is read at `init()`; if `G.world.village` only appears later (or the object
+  is replaced), the 1.5 s housekeeping tick inks it onto the existing chart (`_inkLate`, no terrain re-sampling).
+  `rebuild()` still re-samples everything.
+- **Village emblem**: dark round badge (r ≈ 7.1 logical px, gold rim, golden helmet with brow band, nasal and cheek guards —
+  the motif of the `village` icon) with a soft gold halo and a glint wandering round the rim. In range it sits on
+  `village.x/z`; beyond `MAP_VIL_LIM` (80.6 px) it is clamped to the inner rim, shrinks to 92 % and grows a small gold
+  pointer wedge outwards (all continuous, nothing pops). It never paints on the bronze ring (pixel-checked). While the
+  player's own arrow stands on it, it fades to 40 %.
+- **Rumour marker**: `G.creatures.rumorTarget()` (typeof-guarded, called once per redraw) → skull glyph in bone gold with
+  ember eyes on a red-gold glow, two expanding rings (red / gold, 1.2 Hz), live position, clamped to the rim with the same
+  pointer wedge. It does not set `threat`. Expiry / persistence belong to the creatures module.
+- **Rim arrows vs. clamped badges**: a clamped badge blocks its sector (±0.17 / ±0.16 rad) for `_rim()`; arrows are fanned
+  out past it (up to 10 instead of 6 fan steps while a badge is clamped; unchanged otherwise). Placement is computed in
+  `_placeBadges()` before the first rim arrow. Rumour and village on the same bearing sit side by side (0.2 rad apart); a
+  clamped emblem that would land on the visible dock anchor steps aside along the rim.
+- **Treasure chests**: unopened `G.world.treasures[i]` (`{ pos, opened }`) inside the visible map radius get a small chest
+  glyph with a faint gold twinkle; the glyph is pushed ≥ 7 px away from the rune mark of the stone it stands next to.
+- **Village fires** (extension, not required by §19.10): `village.fires` are drawn like lit player fires
+  (`kind === 'campfire'` large, everything else torch-sized), so the village glows on the night chart.
+- Draw order: places → village fires, chests, emblem → creatures → rumour marker → boats → player.
+- Refactor without behaviour change: the fire dot of `_drawPlaces` moved into `MAP_fireDot`. New sprite `_glowEmber`
+  (built in `_setupSize` like the others). Cost: ≈ 0.025 ms per redraw in total, no allocations.
+
+Assumptions: the palisade is (close to) a circle of `village.radius`; `gates[i]` lie on or near that circle; ship `yaw`
+follows the model convention (forward = (sin yaw, cos yaw)); treasures are plain objects with `pos.x/z` and `opened`.
+"Within range" for chests = the visible map radius (same rule as runestones) — they stand next to runestones, which are
+shown at that range anyway.

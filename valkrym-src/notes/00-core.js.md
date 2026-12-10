@@ -44,3 +44,69 @@
   that asked for the cursor has been closed in the meantime the lock is requested again. Without it, opening and
   closing a menu quickly ended in a spurious pause.
 - A lock that is *granted* late, while a menu / the pause screen is already open, is handed straight back.
+
+## v2 – Kattegat (CONTRACT §19.2 / §19.3; covers `00-core.js` and `05-icons.js`)
+
+### Items (bought from traders / dropped — no recipes, no engrams)
+| id | name | type | numbers |
+|---|---|---|---|
+| `hacksilver` | Hacksilber | `currency` | `value: 1`, weight 0, stack 9999 |
+| `gold_coin` | Goldmünze | `currency` | `value: 100`, weight 0, stack 9999 |
+| `wolf_pelt` | Wolfsfell | resource | stack 50, weight 0.6 |
+| `bear_pelt` | Bärenpelz | resource | stack 20, weight 2.0 |
+| `mammoth_tusk` | Mammut-Stoßzahn | resource | stack 10, weight 6.0 (heavy on purpose) |
+| `heal_mead` | Heil-Met | food | hunger 0, thirst 15, hp 60, stack 10, weight 0.4 |
+| `berserker_mead` | Berserker-Met | food | hunger 0, thirst 10, hp 0, `buff: { id: 'berserker', duration: 300 }` |
+| `skald_stew` | Skalden-Eintopf | food | hunger 55, thirst 20, hp 0, `buff: { id: 'skald', duration: 600 }` |
+| `war_axe` | Kriegsaxt | weapon, `tool: 'axe'` | dmg 30, cooldown 0.66 (≈ 45 dps), range 2.6, stamina 9, knockback 4.5, weight 4.0, woodMult 0.5 |
+| `frostbite_axe` | Frostbiss-Axt | weapon, `tool: 'axe'` | dmg 36, cooldown 0.62, range 2.7, stamina 9, knockback 4, weight 3.6, woodMult 0.5, `frost: 10` |
+
+For comparison: spear 18 / 0.75 s (24 dps), iron_axe 24 / 0.6 s (40 dps), iron_sword 34 / 0.55 s (62 dps, knockback 3).
+The war axe trades speed for impact (heavier single hits, 1.5× the sword's knockback); the rune axe out-damages the
+sword only through its frost bonus against creatures (46 per hit → ≈ 74 dps). Both keep `anim: 'chop'` and fell trees badly.
+
+### Currency redirect (every `Inventory`)
+- Private helpers: `CORE_wallet()` → `G.craft` if it has `addCurrency`, else `null`; `CORE_typeRank(id)` (sort rank; known item
+  with an unlisted type → 50, unknown id → 99, so the comparator can never return NaN). `CORE_TYPE_ORDER.currency = 9`.
+- `add(currencyId, n)` with a wallet: `G.craft.addCurrency(id, n)`, returns 0, no slot, no `invChanged`. Without a wallet
+  (core alone in the harness, `G.craft` null or without the method) currency stacks like any item (stack 9999, weight 0).
+- `spaceFor` → `Infinity` / `canAdd` → `true` for currency **while a wallet exists**. Deliberate reading of "unlimited room":
+  without a wallet the real slot space is reported, so a pre-check never promises room that `add()` would not have.
+- `deserialize`: saved currency stacks are paid into the wallet and leave no slot (only when a wallet exists; non-finite
+  counts are dropped). `LOOP_LOAD_ORDER` restores `craft` before `inv`/`building`/`creatures`, so the swept amount is added
+  on top of the restored `silver` — that order must stay.
+- `transferTo()` of a legacy currency stack into any other inventory therefore also lands in the wallet.
+- `count / has / consume / remove` never see the wallet (as specified).
+- `formatMoney(silver)`: floors, treats NaN/undefined as 0; negative amounts get a leading `-` (`-150` → `"-1 Goldmünze 50 Hacksilber"`).
+  The gold rate is read from `ITEMS.gold_coin.value`.
+
+### Drops
+Appended behind the unchanged v1 entries (`chance` = probability that the entry drops at all, default 1):
+boar `hacksilver 1–4 @0.5` · wolf `wolf_pelt 1–1 @0.7`, `hacksilver 3–8` · bear `bear_pelt 1–1`, `hacksilver 10–20` ·
+mammoth `mammoth_tusk 1–2`, `hacksilver 25–45` · deer/horse: nothing new.
+"wolf_pelt 0–1, chance ≈ 0.7" is encoded as `min 1, max 1, chance 0.7` (0 or 1 pelt, 70 %): with `min: 0` the effective
+rate would have dropped to 35 %, and a consumer that ignores `chance` still behaves sensibly.
+
+### Icons (`05-icons.js`)
+- New draw ids: the ten item ids above plus `village`, `quest`, `quest_hunt`, `quest_gather`, `quest_tame`, `buff_berserker`,
+  `buff_skald`, `npc_smith`, `npc_stable`, `npc_inn`, `npc_captain`, `alpha`, `treasure`, `voyage`, `rest`, `rumor`.
+- Families: buffs are bronze medallions like the skills (red bear / blue lyre); `village` and `voyage` share a dark badge with a
+  gold rim (helmet / compass rose); the three quest categories are a pinned parchment notice with the glyph; the four traders
+  are painted trade signs (charcoal anvil, green horseshoe, red tankard, blue longship); `quest` is the grey monolith with
+  golden runes (≠ `era1`, the mossy stone with blue runes); `treasure` is the open chest (≠ `chest`, the build piece).
+- Aliases (lower-case, only used when no draw id matches): `silver|coin|coins|money|wallet → hacksilver`, `gold → gold_coin`,
+  `smith`, `stable|stablemaster`, `inn|innkeeper|tavern`, `captain` → `npc_*` (so trader ids work directly), `berserker`, `skald`
+  → `buff_*`, `hunt`, `gather` → `quest_*`, `quests|queststone → quest`, `kattegat → village`, `travel → voyage`,
+  `rumour → rumor`, `treasure_chest → treasure`. `tame` keeps pointing at `beastmaster` (v1) — use `quest_tame`.
+- Checked on a contact sheet at 96 / 48 / 32 / 22 px on the panel colour and in the real inventory; pixel bounds of all new
+  icons stay inside 1.0 … 47.3 of the 48-unit box.
+
+### Things other modules have to handle (no exhaustive `switch` on item type exists; all are if-chains with a fall-through)
+- `90-ui.js` `UI_TYPE_LABEL` has no `currency` entry (falls back to „Gegenstand“) → „Währung“; tooltip rows for `buff` / `frost`.
+- `40-player.js` „Du bist satt.“ gate: items with `buff` must always count as useful (`berserker_mead` has hunger 0 / hp 0).
+- `60-combat.js`: `tool === 'axe'` gives both axes the woodcutting skill bonus on trees and the apple-tree special case; with
+  `woodMult: 0.5` that is intended. `frost` needs its consumer.
+- `30-models.js` `MDL_itemGeo` is a per-id switch with a leather-pouch default → needs cases for the two axes and three consumables.
+- `50-creatures.js` must honour `chance`; `_giveLoot` reports currency as fully added (add returns 0), which keeps "+N Hacksilber"
+  in the one aggregated loot line.
+- Money prices must never be cost objects (`G.inv.has({ hacksilver: n })` is always false with a wallet).

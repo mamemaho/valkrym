@@ -31,13 +31,19 @@ const LOOP_INIT_LABEL = {
   combat: 'Kampf', building: 'Bauen', minimap: 'Karte', ui: 'Oberfläche', audio: 'Ton', loop: 'Spielschleife', systems: 'Systeme'
 };
 
-// frame order (contract §3); crafting is pure logic and has no update()
-const LOOP_FRAME_ORDER = ['player', 'creatures', 'boats', 'combat', 'building', 'world', 'audio', 'ui', 'minimap'];
+// Frame order (contract §3 + §19.10). `craft` runs right after the player: its update() only ticks the buff timers and
+// re-checks the quests (v2 economy), so everything behind it — combat, UI, minimap — reads fresh values in the same step.
+// A system without an update() method is simply left out of the list (see init()).
+const LOOP_FRAME_ORDER = ['player', 'craft', 'creatures', 'boats', 'combat', 'building', 'world', 'audio', 'ui', 'minimap'];
 
 // save sections; 'inv' is the player inventory G.inv, everything else is G[key]
 const LOOP_SAVE_KEYS = ['player', 'inv', 'craft', 'world', 'creatures', 'building', 'boats', 'audio'];
 // Restore order: settings and world first, then the character sheet and bag, then everything the player stands on or
 // sits in (floors, hulls), then the player himself and finally the animals (the wild repopulates around his new position).
+// v2 wallet: `craft` MUST stay in front of every Inventory holder (inv, building = chests, creatures = packs).
+// craft.deserialize() sets the purse to the saved amount; a currency stack that an inventory still carries (a save
+// written without a wallet) is paid in on top by Inventory.deserialize (§19.2). The other way round the purse would be
+// overwritten after the sweep and that money would be lost.
 const LOOP_LOAD_ORDER = ['audio', 'world', 'craft', 'inv', 'building', 'boats', 'player', 'creatures'];
 
 const LOOP_SILENT = { silent: true };
@@ -100,6 +106,166 @@ function LOOP_storage() {
 
 function LOOP_system(key) { return key === 'inv' ? G.inv : G[key]; }
 
+// ── v2 – Kattegat-Außenposten (contract §19) ─────────────────────────────────────────────────
+// Everything here tolerates a build in which the village / the wallet does not exist (yet): no village → null.
+const LOOP_QUEST_CATS = ['hunt', 'gather', 'tame'];                       // quest slots 0..2 (§19.8)
+const LOOP_COMPASS = ['nördlich', 'nordöstlich', 'östlich', 'südöstlich', 'südlich', 'südwestlich', 'westlich', 'nordwestlich'];
+const LOOP_NPC_DIST = 1.8;                                                // G.debug.village: metres in front of an NPC
+const LOOP_NPC_TRY = [0, 0.7854, -0.7854, 1.5708, -1.5708, 2.3562, -2.3562, 3.1416];   // front first, then around him
+const LOOP_PIER_TRY = [0.5, 0.62, 0.38, 0.75, 0.25, 0.88];               // fractions along the deck (inner → outer end)
+const LOOP_SPOT = { x: 0, z: 0, tx: 0, tz: 0 };
+const LOOP_BLOCK_V = new THREE.Vector3();                               // scratch of LOOP_blocked                           // result of LOOP_villageSpot: stand at, look at
+
+function LOOP_fin(v) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity; }
+
+// A thing with a usable ground position ({ x, z }) or null.
+function LOOP_point(p) { return p && typeof p === 'object' && LOOP_fin(p.x) && LOOP_fin(p.z) ? p : null; }
+
+// G.world.village (§19.6) or null.
+function LOOP_village() {
+  const w = G.world;
+  return w ? LOOP_point(w.village) : null;
+}
+
+// Walkable height at (x, z) — terrain, pier deck, ship deck — or NaN.
+function LOOP_groundY(x, z) {
+  const w = G.world;
+  if (!w || typeof w.getHeight !== 'function') return NaN;
+  const h = w.getHeight(x, z);
+  return LOOP_fin(h) ? h : NaN;
+}
+
+// "westlich", "nordöstlich" … for an offset in world space (north = −Z, east = +X).
+function LOOP_compass(dx, dz) {
+  const k = Math.round(Math.atan2(dx, -dz) / (Math.PI / 4));
+  return LOOP_COMPASS[((k % 8) + 8) % 8];
+}
+
+// Hint filter: true (= drop the line) when this build has no village or the viking already stands in / right at it.
+function LOOP_villageKnown() {
+  const v = LOOP_village();
+  if (!v) return true;
+  const p = G.player, w = G.world;
+  if (!p || !p.pos) return false;
+  if (typeof w.inSafeZone === 'function' && w.inSafeZone(p.pos.x, p.pos.z)) return true;
+  const dx = v.x - p.pos.x, dz = v.z - p.pos.z, r = LOOP_num(v.radius, 32) + 20;
+  return dx * dx + dz * dz < r * r;
+}
+
+// Hint text with the live direction from where the viking stands right now (built when the line is shown).
+function LOOP_villageWay(lead) {
+  const v = LOOP_village(), p = G.player;
+  if (!v || !p || !p.pos) return lead + ' wartet auf dich – folge dem goldenen Symbol auf der Karte';
+  return lead + ' liegt ' + LOOP_compass(v.x - p.pos.x, v.z - p.pos.z) + ' von dir – folge dem goldenen Symbol auf der Karte';
+}
+function LOOP_villageWayShort() { return LOOP_villageWay('Kattegat'); }
+function LOOP_villageWayFull() { return LOOP_villageWay('Der Kattegat-Außenposten'); }
+
+// Where G.debug.village(spot) puts the player: fills LOOP_SPOT (stand position + point to face) or returns null for an
+// unknown spot / missing data. Pure geometry on G.world.village plus getHeight() for "same floor" checks.
+function LOOP_villageSpot(v, spot, index) {
+  const o = LOOP_SPOT;
+  const gates = Array.isArray(v.gates) ? v.gates : null;
+  const stone = LOOP_point(v.questStone);
+  // unit vector from the square towards the land gate — the trodden path, nothing stands on it (south without a gate)
+  let gx = 0, gz = 1;
+  const g0 = gates ? LOOP_point(gates[0]) : null;
+  if (g0) {
+    const from = stone || v, dx = g0.x - from.x, dz = g0.z - from.z, d = Math.sqrt(dx * dx + dz * dz);
+    if (d > 0.5) { gx = dx / d; gz = dz / d; }
+  }
+
+  if (spot === 'square') {
+    // the quest stone stands in the middle of the square: stand on the path a few steps in front of it
+    if (stone && Math.abs(stone.x - v.x) < 5 && Math.abs(stone.z - v.z) < 5) {
+      o.x = stone.x + gx * 6; o.z = stone.z + gz * 6; o.tx = stone.x; o.tz = stone.z;
+    } else {
+      o.x = v.x; o.z = v.z;
+      o.tx = stone ? stone.x : v.x - gx; o.tz = stone ? stone.z : v.z - gz;
+    }
+    return o;
+  }
+
+  if (spot === 'stone') {
+    if (!stone) return null;
+    o.x = stone.x + gx * 2.6; o.z = stone.z + gz * 2.6; o.tx = stone.x; o.tz = stone.z;
+    return o;
+  }
+
+  if (spot === 'gate') {
+    // just outside the opening, looking through it into the village
+    const n = gates ? gates.length : 0;
+    const g = n ? LOOP_point(gates[clamp(Math.floor(LOOP_num(+index, 0)), 0, n - 1)]) : null;
+    if (!g) return null;
+    let dx = g.x - v.x, dz = g.z - v.z;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d > 0.5) { dx /= d; dz /= d; } else { dx = 0; dz = 1; }
+    o.x = g.x + dx * 3.5; o.z = g.z + dz * 3.5; o.tx = v.x; o.tz = v.z;
+    return o;
+  }
+
+  if (spot === 'pier') {
+    const r = Array.isArray(v.pier) ? v.pier[0] : v.pier;
+    if (!r || !LOOP_fin(r.x0) || !LOOP_fin(r.x1) || !LOOP_fin(r.z0) || !LOOP_fin(r.z1)) return null;
+    const cx = (r.x0 + r.x1) * 0.5, cz = (r.z0 + r.z1) * 0.5;
+    // inner end (towards the village) → outer end (pier head), along the long side of the rectangle
+    let ax = cx, az = cz, bx = cx, bz = cz;
+    if (Math.abs(r.z1 - r.z0) >= Math.abs(r.x1 - r.x0)) {
+      const far = Math.abs(r.z0 - v.z) > Math.abs(r.z1 - v.z) ? r.z0 : r.z1;
+      bz = far; az = r.z0 + r.z1 - far;
+    } else {
+      const far = Math.abs(r.x0 - v.x) > Math.abs(r.x1 - v.x) ? r.x0 : r.x1;
+      bx = far; ax = r.x0 + r.x1 - far;
+    }
+    // the middle of the deck; if the planks are not there (a gap, a stair), the nearest stretch that carries
+    const deck = LOOP_num(r.deck, NaN);
+    o.x = cx; o.z = cz;
+    for (let i = 0; i < LOOP_PIER_TRY.length; i++) {
+      const f = LOOP_PIER_TRY[i], x = ax + (bx - ax) * f, z = az + (bz - az) * f;
+      if (deck === deck && LOOP_groundY(x, z) < deck - 0.4) continue;
+      o.x = x; o.z = z;
+      break;
+    }
+    o.tx = bx; o.tz = bz;
+    return o;
+  }
+
+  // an NPC by id ('smith' | 'stable' | 'inn' | 'captain'): LOOP_NPC_DIST in front of him, on the floor he stands on
+  // (the captain waits at the pier head — a step to the wrong side would be a jump into the fjord)
+  const npcs = Array.isArray(v.npcs) ? v.npcs : null;
+  let npc = null;
+  for (let i = 0; npcs && i < npcs.length; i++) {
+    if (npcs[i] && npcs[i].id === spot && LOOP_point(npcs[i])) { npc = npcs[i]; break; }
+  }
+  if (!npc) return null;
+  const yaw = LOOP_num(npc.yaw, 0);
+  const floor = LOOP_fin(npc.y) ? npc.y : LOOP_groundY(npc.x, npc.z);
+  o.x = npc.x + Math.sin(yaw) * LOOP_NPC_DIST;
+  o.z = npc.z + Math.cos(yaw) * LOOP_NPC_DIST;
+  for (let i = 0; i < LOOP_NPC_TRY.length; i++) {
+    const a = yaw + LOOP_NPC_TRY[i];
+    const x = npc.x + Math.sin(a) * LOOP_NPC_DIST, z = npc.z + Math.cos(a) * LOOP_NPC_DIST;
+    const h = LOOP_groundY(x, z);
+    if (h === h && floor === floor && Math.abs(h - floor) > 0.7) continue;
+    if (LOOP_blocked(x, h === h ? h : floor, z)) continue;          // a hearth, table or rail stands there
+    o.x = x; o.z = z;
+    break;
+  }
+  o.tx = npc.x; o.tz = npc.z;
+  return o;
+}
+
+// true when a player standing at (x, z) would be pushed away by world solids or built pieces (scratch vector, no allocation)
+function LOOP_blocked(x, y, z) {
+  const v = LOOP_BLOCK_V;
+  v.set(x, y, z);
+  const w = G.world, b = G.building;
+  if (w && typeof w.collide === 'function') w.collide(v, 0.4);
+  if (b && typeof b.collide === 'function') b.collide(v, 0.4);
+  const dx = v.x - x, dz = v.z - z;
+  return dx * dx + dz * dz > 0.01;
+}
+
 function LOOP_errText(err) {
   if (!err) return 'unbekannter Fehler';
   const m = err.message !== undefined ? String(err.message) : String(err);
@@ -117,6 +283,7 @@ class SaveSystem {
     this.lastError = null;
     this.persistent = true;               // false once the browser storage refused a write
     this.loading = false;                 // true while deserialize() calls are running
+    this.preV2 = false;                   // the saga loaded last was written before the Kattegat update (no wallet in it)
     this._timer = 0;
     this._mem = null;                     // last written JSON (session fallback when localStorage is unavailable)
     this._told = false;                   // "autosave is on" was announced
@@ -262,6 +429,8 @@ class SaveSystem {
       }
     }
     this.loading = false;
+    // `v` stays 1 (§19.10): a pre-village save is recognised by its craft section, which has no purse yet
+    this.preV2 = !(data.craft && typeof data.craft === 'object' && data.craft.silver !== undefined);
     this.playTime = Math.max(0, LOOP_num(data.play, 0));
     this._timer = 0;
     if (G.input && typeof G.input.reset === 'function' && G.state.started) G.input.reset();
@@ -578,7 +747,8 @@ class GameLoop {
     return true;
   }
 
-  // First-steps hints: a short, staggered timeline instead of a wall of text. Entries whose `skip()` is true are dropped.
+  // First-steps hints: a short, staggered timeline instead of a wall of text. Entries whose `skip()` is true are dropped;
+  // `text` may be a function (evaluated when the line is due).
   _queueWelcome(loaded, loadFailed) {
     const h = [];
     if (loaded) {
@@ -588,6 +758,14 @@ class GameLoop {
       h.push({ t: 0.5, sound: 'horn', volume: 0.5 });
       h.push({ t: 1.0, text: 'Willkommen zurück, Wikinger' + when, kind: 'level' });
       h.push({ t: 6.5, text: '[Tab] Inventar & Handwerk · [B] Bauen · [Esc] Pause & Speichern', kind: 'info' });
+      // Kattegat: news for a saga from before the village existed; a short reminder while it is still unexplored
+      const s = G.save, c = G.craft;
+      if (s && s.preV2) {
+        h.push({ t: 12.5, text: 'Kunde aus dem Südwesten: Händler haben den Kattegat-Außenposten errichtet', kind: 'info', skip: LOOP_villageKnown });
+        h.push({ t: 19.0, text: LOOP_villageWayShort, kind: 'info', skip: LOOP_villageKnown });
+      } else if (s && c && c.questsDone === 0 && s.playTime < 1200) {
+        h.push({ t: 12.5, text: LOOP_villageWayFull, kind: 'info', skip: LOOP_villageKnown });
+      }
     } else {
       if (loadFailed) h.push({ t: 0.3, text: 'Kein Spielstand gefunden – eine neue Saga beginnt', kind: 'warn' });
       h.push({ t: 0.6, sound: 'horn', volume: 0.6 });
@@ -602,6 +780,9 @@ class GameLoop {
       h.push({ t: 48.0, text: 'Betäube Tiere mit der Betäubungskeule und füttere sie, um sie zu zähmen', kind: 'info',
         skip: () => { const c = G.creatures; return !!(c && typeof c.tamedList === 'function' && c.tamedList().length > 0); } });
       h.push({ t: 62.0, text: 'Leuchtende Runensteine bergen altes Wissen – halte auf deinen Wegen Ausschau', kind: 'info' });
+      // Kattegat (the list must stay sorted by t: _tickHints stops at the first entry that is not due yet)
+      h.push({ t: 74.0, text: 'An der Südwestküste liegt der Kattegat-Außenposten: Händler, Taverne und Aufträge', kind: 'info', skip: LOOP_villageKnown });
+      h.push({ t: 80.5, text: LOOP_villageWayShort, kind: 'info', skip: LOOP_villageKnown });
     }
     this._hints = h;
     this._hintI = 0;
@@ -617,7 +798,9 @@ class GameLoop {
       if (e.skip) { try { skip = !!e.skip(); } catch (err) { skip = false; } }
       if (skip) continue;
       if (e.sound) LOOP_sound(e.sound, e.volume);
-      if (e.text) LOOP_notify(e.text, e.kind);
+      let text = e.text;
+      if (typeof text === 'function') { try { text = text(); } catch (err) { text = ''; } }
+      if (text) LOOP_notify(text, e.kind);
     }
     if (this._hintI >= h.length) this._hints = null;
   }
@@ -634,7 +817,8 @@ class GameLoop {
     console.error('[Loop] "' + name + '" failed during a frame (logged once, the loop keeps running):', err);
   }
 
-  // One simulation step without rendering: player → creatures → boats → combat → building → world → audio → ui → minimap.
+  // One simulation step without rendering: player → craft → creatures → boats → combat → building → world → audio → ui →
+  // minimap (LOOP_FRAME_ORDER).
   // While paused only the UI is updated. endFrame = true also clears the input edges (a standalone step is a whole frame).
   step(dt, endFrame = true) {
     const st = G.state;
@@ -855,7 +1039,72 @@ class GameLoop {
         return p.hp;
       },
 
+      // ── v2 – Kattegat (contract §19.10). All of them return null while the village / wallet is not there. ──
+      // Teleports next to a place of the trading village, facing it: 'square' (default) | 'stone' | 'pier' | 'gate'
+      // (index = which gate, 0 = land side) | an NPC id ('smith' | 'stable' | 'inn' | 'captain': ≈ 1.8 m in front of him,
+      // on the pier deck for the captain). Returns the new position.
+      village(spot = 'square', index = 0) {
+        const v = LOOP_village(), p = G.player;
+        if (!v || !p || !p.pos) return null;
+        const s = LOOP_villageSpot(v, spot, index);
+        if (!s) return null;
+        const at = G.debug.tp(s.x, s.z);
+        const dx = s.tx - p.pos.x, dz = s.tz - p.pos.z;
+        if (dx * dx + dz * dz > 1e-6) { const a = Math.atan2(dx, dz); p.yaw = a; p.camYaw = a; }
+        return at;
+      },
+
+      // Puts n Hacksilber into the purse (n < 0 takes it out, never below 0). Returns the new total.
+      silver(n = 100) {
+        const c = G.craft;
+        if (!c || typeof c.silver !== 'number') return null;
+        n = Math.trunc(LOOP_num(+n, 0));
+        if (n > 0 && typeof c.addSilver === 'function') c.addSilver(n, LOOP_SILENT);
+        else if (n < 0 && c.silver > 0 && typeof c.spendSilver === 'function') c.spendSilver(Math.min(-n, c.silver));
+        return c.silver;
+      },
+
+      // Fulfils the requirement of the quest in a slot (0 hunt, 1 gather, 2 tame — or the category name / the uid):
+      // hunt / tame counters jump to the goal, gather quests get the missing goods into the bag. Does not hand it in
+      // (that is the quest stone / G.craft.claimQuests()). Returns { slot, uid, cat, target, have, need, ready }.
+      quest(slot = 0) {
+        const c = G.craft;
+        if (!c || !Array.isArray(c.quests)) return null;
+        let i = -1;
+        if (typeof slot === 'string') {
+          i = LOOP_QUEST_CATS.indexOf(slot);
+          for (let k = 0; i < 0 && k < c.quests.length; k++) if (c.quests[k] && c.quests[k].uid === slot) i = k;
+        } else i = Math.floor(LOOP_num(+slot, -1));
+        const q = i >= 0 && i < c.quests.length ? c.quests[i] : null;
+        if (!q) return null;
+        if (typeof c.completeQuest === 'function') c.completeQuest(i);
+        else if (q.cat === 'gather') {
+          const miss = q.need - G.inv.count(q.target);
+          if (miss > 0 && ITEMS[q.target]) G.inv.add(q.target, miss);
+        } else {
+          q.have = q.need;
+          G.events.emit('questsChanged');
+        }
+        const pr = typeof c.questProgress === 'function' ? c.questProgress(q) : null;
+        return { slot: i, uid: q.uid, cat: q.cat, target: q.target, have: pr ? pr.have : q.have, need: pr ? pr.need : q.need,
+          ready: pr ? !!pr.ready : q.have >= q.need };
+      },
+
       // ── extras (not in the contract; handy for tests) ──────────────────────────────────────
+      // Starts a mead / stew buff ('berserker' | 'skald') for some seconds. Returns the seconds left (null: no buffs).
+      buff(id = 'berserker', seconds = 60) {
+        const c = G.craft;
+        if (!c || typeof c.applyBuff !== 'function') return null;
+        c.applyBuff(id, Math.max(1, LOOP_num(+seconds, 60)));
+        return typeof c.buffLeft === 'function' ? c.buffLeft(id) : null;
+      },
+
+      // Spawns a wild alpha beast near the player (a plain animal in a build without alphas). Returns the Creature.
+      alpha(species = 'wolf', dx = 8, dz = 0) {
+        const p = G.player.pos;
+        return G.creatures.spawn(species, p.x + LOOP_num(+dx, 8), p.z + LOOP_num(+dz, 0), { alpha: true });
+      },
+
       // Spawns a tamed (and, if rideable, saddled) companion near the player.
       tame(species, dx = 5, dz = 0) {
         const p = G.player.pos;
@@ -877,7 +1126,24 @@ class GameLoop {
             ground: w ? w.getHeight(x, z) : null, biome: w ? w.getBiome(x, z) : null, water: w ? w.isWater(x, z) : null
           };
         }
-        if (G.craft) out.level = G.craft.level;
+        const c = G.craft;
+        if (c) {
+          out.level = c.level;
+          if (typeof c.silver === 'number') out.silver = c.silver;
+          if (Array.isArray(c.quests)) {
+            out.quests = c.quests.map((q) => {
+              if (!q) return null;
+              const pr = typeof c.questProgress === 'function' ? c.questProgress(q) : null;
+              return { uid: q.uid, cat: q.cat, target: q.target, have: pr ? pr.have : q.have, need: q.need, ready: pr ? !!pr.ready : q.have >= q.need };
+            });
+          }
+          if (typeof c.buffLeft === 'function') out.buffs = { berserker: c.buffLeft('berserker'), skald: c.buffLeft('skald') };
+        }
+        const v = LOOP_village();
+        if (v) {
+          out.village = { x: v.x, z: v.z };
+          if (p && p.pos && typeof w.inSafeZone === 'function') out.village.safe = !!w.inSafeZone(p.pos.x, p.pos.z);
+        }
         if (G.creatures) { out.creatures = G.creatures.list.length; out.tamed = G.creatures.tamedList().length; }
         if (G.building) out.pieces = G.building.pieces.length;
         if (G.boats) out.boats = G.boats.list.length;

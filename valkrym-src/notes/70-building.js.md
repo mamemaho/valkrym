@@ -62,3 +62,31 @@ array and `pos`/`rotY`/`uid` keys), clears its own state first and leaves build 
 - Exactly 6 PointLights, created in `init()`, assigned every 0.25 s to the nearest lit fires (weaker fires yield to
   campfires), faded in/out, intensity × (0.25 + 0.75 · nightFactor). Flames = shared gradient meshes; smoke / sparks =
   two pooled `Points` objects (340 / 200 particles).
+
+## v2 – Kattegat (CONTRACT §19.10)
+- **No building in the village.** `_computePlacement()` asks `G.world.inSafeZone(pl.x, pl.z)` for the final (snapped)
+  placement point of every piece, the karve included → reason „Im Dorf darf nicht gebaut werden“ (red ghost, prompt,
+  build bar; `tryPlace()` returns false, notifies the reason, consumes nothing). Guarded with
+  `typeof G.world.inSafeZone === 'function'` (harness / world without the village: no restriction).
+  Deviation in detail: the village reason **outranks** all other reasons („Benötigt ein Fundament“, „Zu steil“,
+  „Noch nicht erlernt“, „Material fehlt“ …), so the message is the same everywhere in the village. Only the placement
+  point is tested, not the footprint (a piece may reach ≤ 3 m over the border of the safe zone) and not the player's
+  own position. Demolishing stays allowed everywhere. `deserialize` does not re-validate: a base that an old save has
+  inside the village footprint is kept (the player can tear it down).
+- **Village fires.** `G.world.village.fires` (`[{ x, y, z, kind }]`, y = flame base, always lit) are mirrored by
+  `_syncStatic()` into reusable records `_static[0.._staticN-1]` that are also entries of `_fires`
+  (`{ id: 'village_fire', _static: true, _fl: null, mesh: null, lit: true, pos, _fire, _lx.. }`). They therefore take
+  part in `_assignLights` (same scoring: 6 nearest within 180 m, sources with intensity < 40 yield),
+  `nearestFireDistance` and `isWarmAt` without special cases. `kind: 'torch_stand'` uses `BLD_FIRE.torch_stand`
+  (intensity 27, range 20 m, warm 3.5 m), every other kind `BLD_FIRE.campfire` (intensity 70, range 30 m, warm 8 m).
+  The light sits `light.y − flame.y` above the given flame base (campfire +0.74 m, torch +0.24 m).
+  They have no mesh, flames, smoke or sparks (`_updateFires` skips records without `_fl`; the world draws its own
+  flames), are never in `pieces` (not saved, no collision, no interaction, no station, not on the minimap) and are
+  re-pushed by `_clearAll()` (survive `deserialize`).
+- Sync: once in `init()` and again with every light-pool pass (0.25 s) via an allocation-free signature
+  (count + weighted coordinate sum), so a list that appears, changes or disappears later is followed; rebuilding
+  frees the pool lights held by the old records. At most `BLD_STATIC_MAX` = 16 entries are used; entries with
+  non-finite x / z or `lit === false` are skipped; a missing y falls back to terrain + 0.5 m.
+- Side effects by design (not handled here): village fires crackle through the audio ambience (< 24 m), keep the
+  player warm, and count as "firelight" for the wolves (`isWarmAt`). Fires built by the player near the village
+  compete with the village fires for the same 6 lights. No new lights, no new top-level names except `BLD_STATIC_MAX`.

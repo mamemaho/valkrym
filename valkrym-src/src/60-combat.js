@@ -1,6 +1,8 @@
 // VALKRYM — 60-combat.js
 // Melee with swing timing, harvesting through the world's node rules, bow + pooled arrow projectiles, mount attacks,
 // damage intake of the player (i-frames, shield, armor, knockback), pooled hit particles and floating numbers.
+// v2 (Kattegat, contract §19.10): berserker multiplier on melee hits, flat frost damage of rune weapons (`item.frost`),
+// arrows stopped by the village's static blockers (G.world.raycastStatic), alpha beasts (per-creature size, torpor immunity).
 // TAG for private top-level helpers: CMB_
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -32,6 +34,9 @@ const CMB_RECOVER_HIT = 0.4;            // chance that a normal arrow can be pul
 const CMB_DROP_WINDOW = 0.95;           // item notifications: merge everything that arrives within this window (s)
 const CMB_DROP_MAX_HOLD = 2.4;          // … but never hold a line back longer than this
 const CMB_ARMOR_CAP = 0.75;
+const CMB_BUFF_MAX = 4;                 // sanity cap for G.craft.meleeBuffMult() (berserker = 1.25)
+const CMB_FROST_TEXT = '#8fd8ff';       // floating frost damage: icy blue (damage is warm white, torpor purple)
+const CMB_IMMUNE_TEXT = '#a99bb8';
 const CMB_BLOCK_HALF = 1.3;             // shield covers ±75° in front
 
 // Per-species mount attacks. `reach` is measured beyond the mount's own radius, `arc` = half angle (rad),
@@ -59,6 +64,8 @@ const CMB_PAL_SPARK = [0xffc45a, 0xff9a2e, 0xffe6a0];
 const CMB_PAL_TORPOR = [0xb070ff, 0x8a4fd0, 0xd0a0ff];
 const CMB_PAL_DUST = [0xcfc4ae, 0xb8ad98, 0xe0d8c8];
 const CMB_PAL_SPRAY = [0xcfe4f0, 0xa8c8dc, 0xeaf4fa];
+const CMB_PAL_FROST = [0x7fd0ff, 0xc4ecff, 0x4faaff, 0x9fe0ff];        // glints of a rune blade (unlit sparks)
+const CMB_PAL_RIME = [0xa8d8ff, 0x86c2f6, 0xd2ecff];                   // cold mist + ice splinters
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // Scratch objects + tiny helpers (module private)
@@ -149,6 +156,17 @@ function CMB_offAngle(dx, dz, d, fx, fz, r) {
   dot = dot > 1 ? 1 : (dot < -1 ? -1 : dot);
   const a = Math.acos(dot) - Math.asin(r / d);
   return a > 0 ? a : 0;
+}
+
+// Body circle / height of THIS animal: creatures publish `rad` / `hgt` (an alpha beast is larger than its species def);
+// falls back to the def for anything that does not.
+function CMB_rad(c) {
+  const r = c.rad > 0 ? c.rad : c.def.radius;
+  return r > 0 ? r : 0.6;
+}
+function CMB_hgt(c, fallback) {
+  const h = c.hgt > 0 ? c.hgt : c.def.height;
+  return h > 0 ? h : fallback;
 }
 
 function CMB_isWoodNode(type) { return type === 'tree' || type === 'apple_tree'; }
@@ -308,7 +326,7 @@ class CombatSystem {
     this._dropAge = 0;
 
     // throttled hints: key → time of the last notification
-    this._hints = { axe: -100, pick: -100, full: -100, tired: -100, noammo: -100, swap: -100, mtired: -100, dodge: -100 };
+    this._hints = { axe: -100, pick: -100, full: -100, tired: -100, noammo: -100, swap: -100, mtired: -100, dodge: -100, alpha: -100 };
 
     // scratch buffers
     this._nodeBuf = [];
@@ -562,6 +580,14 @@ class CombatSystem {
     if (torpor) this._burstSparks(x, y, z, -dx, -dz, 5, CMB_PAL_TORPOR, 2.2);
   }
 
+  // Frost of a rune weapon biting into a body: ice-blue glints (unlit: they glow at night), a breath of cold mist and
+  // a few ice splinters that tinkle to the ground. (dx, dz) = unit direction of the blow.
+  _burstFrost(x, y, z, dx, dz, strength) {
+    this._burstSparks(x, y, z, -dx, -dz, 8 + (strength > 1 ? 2 : 0), CMB_PAL_FROST, 2.8);
+    this._burstPuffs(x, y, z, 2, CMB_PAL_RIME, 0.15, 0.3);
+    this._burstChips(x, y, z, -dx, -dz, 3, CMB_PAL_RIME, 1.5, 0.04);
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   // target selection
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -585,13 +611,13 @@ class CombatSystem {
       if (c.tamed && !withTamed) continue;
       const ko = c.state === 'unconscious';
       if (ko && !withKO) continue;
-      const r = c.def.radius > 0 ? c.def.radius : 0.6;
+      const r = CMB_rad(c);
       const dx = c.pos.x - px, dz = c.pos.z - pz;
       const d = Math.sqrt(dx * dx + dz * dz);
       const edge = d > r ? d - r : 0;
       if (edge > range) continue;
       const dy = c.pos.y - py;
-      if (dy > 2.4 || dy < -((c.def.height || 1.5) + 1.6)) continue;
+      if (dy > 2.4 || dy < -(CMB_hgt(c, 1.5) + 1.6)) continue;
       const ang = CMB_offAngle(dx, dz, d, fx, fz, r);
       if (edge > 0.3 && ang > (ko ? Math.min(halfArc, 0.45) : halfArc)) continue;
       if (ko && aim) {
@@ -702,46 +728,65 @@ class CombatSystem {
     if (n) this._strikeNode(n, item, p, fx, fz);
   }
 
+  // Berserker rage and the like: factor on the player's melee damage against creatures (G.craft.meleeBuffMult, §19.8).
+  // Tolerates a crafting system without buffs (isolated harness, older build) and nonsense values.
+  _meleeBuff() {
+    const cr = G.craft;
+    const m = cr && typeof cr.meleeBuffMult === 'function' ? cr.meleeBuffMult() : 1;
+    return m > 0 && m <= CMB_BUFF_MAX ? m : 1;
+  }
+
   _strikeCreature(c, item, p, fx, fz) {
-    const def = c.def, r = def.radius > 0 ? def.radius : 0.6;
+    const def = c.def, r = CMB_rad(c);
     let dx = c.pos.x - p.pos.x, dz = c.pos.z - p.pos.z;
     const d = Math.sqrt(dx * dx + dz * dz);
     if (d > 1e-4) { dx /= d; dz /= d; } else { dx = fx; dz = fz; }
     const bonus = CMB_num(G.craft.skillBonus('weapons'), 1);
-    let dmg = CMB_num(item.dmg, 0) * CMB_num(p.attr && p.attr.melee, 1) * bonus * (0.94 + Math.random() * 0.12);
+    let dmg = CMB_num(item.dmg, 0) * CMB_num(p.attr && p.attr.melee, 1) * bonus * this._meleeBuff() * (0.94 + Math.random() * 0.12);
     const crit = item !== CMB_FIST && Math.random() < CMB_CRIT_CHANCE;
     if (crit) dmg *= CMB_CRIT_MULT;
+    // rune weapons: flat frost damage on top (not scaled by attribute, skill, buff or crit — the tooltip number is what bites)
+    const frost = item.frost > 0 ? CMB_num(item.frost, 0) : 0;
+    const total = dmg + frost;
     const torpor = item.torpor > 0 ? item.torpor * bonus : 0;
     const ko = c.state === 'unconscious';
-    const res = G.creatures.damage(c, dmg, { torpor, source: 'player', knockback: CMB_num(item.knockback, 0), dirX: dx, dirZ: dz });
+    const res = G.creatures.damage(c, total, { torpor, source: 'player', knockback: CMB_num(item.knockback, 0), dirX: dx, dirZ: dz });
 
     const hx = c.pos.x - dx * r * 0.7, hz = c.pos.z - dz * r * 0.7;
-    const hy = c.pos.y + (ko ? r * 0.7 : (def.height || 1.4) * 0.6);
-    const strength = clamp(dmg / 25, 0.3, 2);
+    const hy = c.pos.y + (ko ? r * 0.7 : CMB_hgt(c, 1.4) * 0.6);
+    const strength = clamp(total / 25, 0.3, 2);
     CMB_sfx('hit', 0.9, clamp(1.2 - r * 0.22, 0.6, 1.15) * (0.94 + Math.random() * 0.12), hx, hy, hz);
     this._burstHit(hx, hy, hz, dx, dz, def, torpor > 0, strength);
     if (item.tool === 'torch') this._burstSparks(hx, hy, hz, -dx, -dz, 6, CMB_PAL_SPARK, 2.6);   // embers fly off the torch
-    this._floatDamage(c, dmg, torpor, crit, res);
-    CMB_shake(0.1 + Math.min(0.22, dmg / 170) + (crit ? 0.1 : 0));
+    if (frost > 0) this._burstFrost(hx, hy, hz, dx, dz, strength);
+    this._floatDamage(c, dmg, torpor, crit, res, frost);
+    CMB_shake(0.1 + Math.min(0.22, total / 170) + (crit ? 0.1 : 0));
     const killed = !!(res && res.killed);
-    G.craft.addSkillXP('weapons', 3 + dmg * 0.06 + (killed ? (def.xp || 0) * 0.2 : 0));
+    G.craft.addSkillXP('weapons', 3 + total * 0.06 + (killed ? (def.xp || 0) * 0.2 : 0));
     this.lastHit = killed ? null : c;
     this.lastHitTime = this.time;
   }
 
-  // Floating numbers above a creature: damage in warm white (crit: gold), torpor in purple.
-  _floatDamage(c, dmg, torpor, crit, res) {
+  // Floating numbers above a creature, stacked upwards in 0.42 m slots: damage in warm white (crit: gold), frost of a
+  // rune weapon in icy blue, torpor in purple (grey "Immun" for animals that shrug the drug off), knock-out on top.
+  _floatDamage(c, dmg, torpor, crit, res, frost = 0) {
     const def = c.def;
     const x = c.pos.x + (Math.random() - 0.5) * 0.4, z = c.pos.z + (Math.random() - 0.5) * 0.4;
-    const y = c.pos.y + (c.state === 'unconscious' ? (def.radius || 0.6) * 1.4 : (def.height || 1.4)) + 0.25;
+    const y = c.pos.y + (c.state === 'unconscious' ? CMB_rad(c) * 1.4 : CMB_hgt(c, 1.4)) + 0.25;
+    let slot = 1;
     const shown = Math.round(dmg);
     if (shown >= 1) CMB_float(x, y, z, crit ? shown + '!' : String(shown), crit ? '#ffb648' : '#ffe6c4');
+    if (frost > 0) CMB_float(x, y + 0.42 * slot++, z, '+' + Math.max(1, Math.round(frost)) + ' Frost', CMB_FROST_TEXT);
     if (torpor > 0) {
-      // animals that cannot be tamed shrug the poison off
-      if (def.tameable === false) CMB_float(x, y + 0.42, z, 'Immun', '#a99bb8');
-      else CMB_float(x, y + 0.42, z, '+' + Math.max(1, Math.round(torpor)) + ' Betäubung', '#c792ff');
+      const ty = y + 0.42 * slot++;
+      // animals that cannot be tamed shrug the poison off — and so does every alpha beast, whatever its kind
+      if (def.tameable === false) CMB_float(x, ty, z, 'Immun', CMB_IMMUNE_TEXT);
+      else if (c.alpha) {
+        CMB_float(x, ty, z, 'Immun', CMB_IMMUNE_TEXT);
+        this._hint('alpha', 'Alpha-Bestien trotzen jedem Betäubungsgift', 'warn', 20);
+      } else CMB_float(x, ty, z, '+' + Math.max(1, Math.round(torpor)) + ' Betäubung', '#c792ff');
     }
-    if (res && res.knockedOut) CMB_float(x, y + 0.84, z, 'Bewusstlos!', '#c792ff');
+    if (res && res.knockedOut) CMB_float(x, y + 0.42 * (slot > 2 ? slot : 2), z, 'Bewusstlos!', '#c792ff');
   }
 
   _strikeNode(n, item, p, fx, fz) {
@@ -763,8 +808,14 @@ class CombatSystem {
 
     // Holzfällen also bites deeper: half of the yield bonus (+3 % per skill level) goes into the axe damage, so trees
     // fall faster. The world pays wood per hit point removed, so this changes the time per tree, not its yield.
+    // Battle axes (woodMult below 1: war_axe, frostbite_axe) are forged for flesh, not for timber: their blade glances
+    // off the grain, so the tree takes only woodMult of the weapon damage (and yields woodMult of the wood). Without
+    // this a 36-dmg rune axe would fell faster than the iron wood axe (24 dmg).
     let dmg = CMB_num(item.dmg, 0);
-    if (wood && item.tool === 'axe') dmg *= 1 + 0.5 * (CMB_num(G.craft.skillBonus('woodcutting'), 1) - 1);
+    if (wood && item.tool === 'axe') {
+      dmg *= 1 + 0.5 * (CMB_num(G.craft.skillBonus('woodcutting'), 1) - 1);
+      if (item.woodMult > 0 && item.woodMult < 1) dmg *= item.woodMult;
+    }
     const res = G.world.damageNode(n, dmg, item.tool, mult > 0 ? mult : 1);
     if (!res || !res.effective) {
       // wrong tool: dull thud, a little dust, and a hint once in a while
@@ -949,21 +1000,24 @@ class CombatSystem {
       }
       prev = s;
     }
+    // houses, palisade and ships of the village: the arrow converges on the wall the crosshair rests on
+    if (typeof w.raycastStatic === 'function' && best > s0) {
+      const t = w.raycastStatic(ox + dx * s0, oy + dy * s0, oz + dz * s0, dx, dy, dz, best - s0);
+      if (t >= 0 && s0 + t < best) best = s0 + t;
+    }
     return out.set(ox + dx * best, oy + dy * best, oz + dz * best);
   }
 
   // Bounding sphere used for projectile hits (generous: arrows are hard enough to land).
   _bodyRadius(c) {
-    const def = c.def, r = def.radius > 0 ? def.radius : 0.6;
+    const r = CMB_rad(c);
     if (c.state === 'unconscious') return r * 1.05;
-    const h = def.height > 0 ? def.height : 1.4;
-    return Math.max(r * 1.05, h * 0.5);
+    return Math.max(r * 1.05, CMB_hgt(c, 1.4) * 0.5);
   }
 
   _bodyCenter(c) {
-    const def = c.def;
-    if (c.state === 'unconscious') return (def.radius > 0 ? def.radius : 0.6) * 0.7;
-    return (def.height > 0 ? def.height : 1.4) * 0.55;
+    if (c.state === 'unconscious') return CMB_rad(c) * 0.7;
+    return CMB_hgt(c, 1.4) * 0.55;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -1139,12 +1193,22 @@ class CombatSystem {
 
     // 5) walls, palisades, closed doors, roofs, furniture: the whole step is tested as a segment, so a fast arrow
     //    cannot skip a 0.24 m wall between two frames
+    //    The village's houses, palisade and ship hulls (G.world.raycastStatic, §19.6) stop it by the same rule.
     const b = G.building;
-    if (b && b.pieces && b.pieces.length) {
+    const hasPieces = !!(b && b.pieces && b.pieces.length && typeof b.raycast === 'function');
+    const hasStatic = typeof w.raycastStatic === 'function';
+    if (hasPieces || hasStatic) {
       const segLen = Math.sqrt(sx * sx + sy * sy + sz * sz);
       if (segLen > 1e-6) {
-        const t = b.raycast(ox, oy, oz, sx / segLen, sy / segLen, sz / segLen, segLen, 0.03, 0) / segLen;
-        if (t < tHit) { tHit = t; kind = 5; }
+        const ux = sx / segLen, uy = sy / segLen, uz = sz / segLen;
+        if (hasPieces) {
+          const t = b.raycast(ox, oy, oz, ux, uy, uz, segLen, 0.03, 0) / segLen;
+          if (t < tHit) { tHit = t; kind = 5; }
+        }
+        if (hasStatic) {
+          const t = w.raycastStatic(ox, oy, oz, ux, uy, uz, segLen) / segLen;
+          if (t >= 0 && t < tHit) { tHit = t; kind = 5; }
+        }
       }
     }
 
@@ -1297,13 +1361,13 @@ class CombatSystem {
       for (let i = 0; i < list.length && buf.length < score.length; i++) {
         const c = list[i];
         if (!c || c === m || c.tamed || c.alive === false || c.state === 'dead' || c.state === 'unconscious' || !c.pos || !c.def) continue;
-        const r = c.def.radius > 0 ? c.def.radius : 0.6;
+        const r = CMB_rad(c);
         const dx = c.pos.x - mx, dz = c.pos.z - mz;
         const d = Math.sqrt(dx * dx + dz * dz);
         const edge = d > r ? d - r : 0;
         if (edge > range) continue;
         const dy = c.pos.y - my;
-        if (dy > (def.height || 2) + 1 || dy < -((c.def.height || 1.5) + 2)) continue;
+        if (dy > (def.height || 2) + 1 || dy < -(CMB_hgt(c, 1.5) + 2)) continue;
         const ang = CMB_offAngle(dx, dz, d, fx, fz, r);
         if (ang > cfg.arc && edge > mr + 0.2) continue;
         if (typeof G.creatures.structureBetween === 'function' && G.creatures.structureBetween(m, c)) continue;   // not through walls
@@ -1321,8 +1385,8 @@ class CombatSystem {
       const d = Math.sqrt(dx * dx + dz * dz);
       if (d > 1e-4) { dx /= d; dz /= d; } else { dx = fx; dz = fz; }
       const dmg = base * (0.92 + Math.random() * 0.16);
-      const r = c.def.radius > 0 ? c.def.radius : 0.6;
-      const hx = c.pos.x - dx * r * 0.7, hy = c.pos.y + (c.def.height || 1.4) * 0.55, hz = c.pos.z - dz * r * 0.7;
+      const r = CMB_rad(c);
+      const hx = c.pos.x - dx * r * 0.7, hy = c.pos.y + CMB_hgt(c, 1.4) * 0.55, hz = c.pos.z - dz * r * 0.7;
       const res = G.creatures.damage(c, dmg, { torpor: 0, source: m, knockback: cfg.knock, dirX: dx, dirZ: dz });
       CMB_sfx('hit', 1, clamp(1.05 - mr * 0.2, 0.55, 1) * (0.94 + Math.random() * 0.12), hx, hy, hz);
       this._burstHit(hx, hy, hz, dx, dz, c.def, false, clamp(dmg / 25, 0.5, 2));

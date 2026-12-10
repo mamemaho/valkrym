@@ -81,7 +81,7 @@ Tools (run from anywhere):
 
 | File | TAG | Top-level names it declares |
 |---|---|---|
-| `00-core.js` | `CORE_` | `WORLD_SIZE, WORLD_RADIUS, WATER_LEVEL, DAY_LENGTH, SAVE_KEY, G, clamp, lerp, smoothstep, damp, angleLerp, angleDiff, rand, randInt, pick, SeededRNG, hash2, valueNoise2, fbm2, EventBus, Inventory, InputManager, makeCanvasTexture, Mats, ITEMS, RECIPES, ENGRAMS, ERAS, SKILLS, CREATURE_DEFS, TAME_FOOD, BUILD_PIECES, itemName, formatCost` |
+| `00-core.js` | `CORE_` | `WORLD_SIZE, WORLD_RADIUS, WATER_LEVEL, DAY_LENGTH, SAVE_KEY, G, clamp, lerp, smoothstep, damp, angleLerp, angleDiff, rand, randInt, pick, SeededRNG, hash2, valueNoise2, fbm2, EventBus, Inventory, InputManager, makeCanvasTexture, Mats, ITEMS, RECIPES, ENGRAMS, ERAS, SKILLS, CREATURE_DEFS, TAME_FOOD, BUILD_PIECES, itemName, formatCost, formatMoney` |
 | `05-icons.js` | `ICO_` | `iconSVG` |
 | `10-audio.js` | `AUD_` | `AudioEngine` |
 | `20-world.js` | `WLD_` | `WorldGenerator` |
@@ -590,3 +590,251 @@ Methods:
 ## 18. Notes file
 If you had to make an assumption, deviate from this contract, or need something from another module that the contract does not
 grant, write it (briefly) to `/home/user/valkrym-src/notes/<your-file>.md`. Do not edit other modules' files.
+
+---------------------------------------------------------------------------------------------------
+
+## 19. Kattegat-Außenposten (v2 extension: trading village, currency, quests) — BINDING
+
+Friendly Viking trading village on the south-west coast, a wallet currency, traders, tavern, sea captain, quest stone,
+loot drops, alpha beasts. All rules of §0 stay in force (German in-game text, no new lights, no new top-level names
+except the ones listed here, nothing may throw or warn). Paths in §1/§18 are historic: everything is repo-relative now
+(`node build.mjs`, `node tools/check.mjs src/<file>`, `node tools/harness.cjs …`, `node tests/local.cjs <scenario…>`).
+
+### 19.1 Ownership
+
+| File | Adds |
+|---|---|
+| `00-core.js` | new `ITEMS`, `CREATURE_DEFS[..].drops`, currency redirect in `Inventory`, new shared top-level function `formatMoney` |
+| `05-icons.js` | icons for all new ids / keys (19.3) |
+| `10-audio.js` | sounds `coin`, `anvil`, `chest` |
+| `20-world.js` | terrain plateau + bay, village placement (`G.world.village`), pier + walkable ship decks, NPC instances, quest stone, treasure chests, safe-zone query, static raycast, interactions, animation, save of opened chests |
+| `30-models.js` | `Models.createVillageProp`, `Models.createLongship`, `Models.createVillager`, held-item models of the new weapons / consumables |
+| `40-player.js` | buff consumption, survival-drain multiplier, camera vs. village blockers |
+| `50-creatures.js` | drop `chance`, `'creatureKilled'`, safe zone (spawn + AI), alpha beasts, rumour target |
+| `60-combat.js` | berserker multiplier, frost bonus damage, alpha handling |
+| `70-building.js` | no building inside the village, village fires in light pool / warmth / fire distance |
+| `80-crafting.js` | wallet, trader tables + buy/sell, tavern services, buffs, quests, voyages, `update(dt)`, save |
+| `85-minimap.js` | golden village icon, pier/ship ink, rumour marker, treasure markers |
+| `90-ui.js`, `ui.html`, `ui.css` | trader / tavern / captain / quest-stone modals, wallet display, quest tracker, buff badges |
+| `99-loop.js` | `craft` in the frame order, debug helpers, hints |
+
+### 19.2 Items (core)
+
+New `type: 'currency'` (never occupies an inventory slot in normal play; `weight: 0`, `stack: 9999`, field `value` in Hacksilber):
+`hacksilver` „Hacksilber“ (`value: 1`), `gold_coin` „Goldmünze“ (`value: 100`).
+Resources: `wolf_pelt` „Wolfsfell“, `bear_pelt` „Bärenpelz“, `mammoth_tusk` „Mammut-Stoßzahn“ (heavy).
+Consumables are `type: 'food'` with an optional field `buff: { id, duration }` (seconds):
+`heal_mead` „Heil-Met“ (hp +60, thirst +15, no buff), `berserker_mead` „Berserker-Met“ (`buff: { id: 'berserker', duration: 300 }`, thirst +10),
+`skald_stew` „Skalden-Eintopf“ (hunger +55, thirst +20, `buff: { id: 'skald', duration: 600 }`).
+Weapons (`type: 'weapon'`, `tool: 'axe'`, `anim: 'chop'`, `woodMult: 0.5`, `stoneMult: 0`): `war_axe` „Kriegsaxt“ (between spear and
+iron_sword in dmg, more knockback), `frostbite_axe` „Frostbiss-Axt“ (rune weapon: dmg ≥ iron_sword, plus field `frost: 10` = flat bonus
+frost damage against creatures). Item names must be unique. `CORE_TYPE_ORDER.currency = 9`.
+
+**Currency redirect** (core, every `Inventory` instance): `add(id, n)` of a `currency` item calls `G.craft.addCurrency(id, n)` and returns 0
+(no slot used, no `invChanged`) when `G.craft && typeof G.craft.addCurrency === 'function'`; otherwise it falls through to normal
+stacking. `spaceFor`/`canAdd` report unlimited room for currency. `Inventory.deserialize` on any inventory moves saved currency
+stacks into the wallet the same way when possible. `count/has/consume/remove` do NOT see the wallet — prices are never cost objects;
+all money goes through the `G.craft` wallet API.
+`formatMoney(silver)` → German plain text: `"3 Goldmünzen 45 Hacksilber"`, `"1 Goldmünze"`, `"45 Hacksilber"`, `"0 Hacksilber"`.
+
+**Drops** (`CREATURE_DEFS[..].drops` entries may carry an optional `chance` 0..1, default 1; existing entries keep their order and values —
+tests pin them): wolf + `wolf_pelt` (0–1, chance ≈ 0.7) + `hacksilver` 3–8; bear + `bear_pelt` 1 + `hacksilver` 10–20; mammoth + `mammoth_tusk` 1–2 +
+`hacksilver` 25–45; boar + `hacksilver` 1–4 (chance 0.5); deer: nothing new.
+
+### 19.3 Icons
+`iconSVG` must cover: every new item id, and the keys `village` (golden Viking helmet / longship emblem), `quest`, `quest_hunt`,
+`quest_gather`, `quest_tame`, `buff_berserker`, `buff_skald`, `npc_smith`, `npc_stable`, `npc_inn`, `npc_captain`, `alpha`, `treasure`,
+`voyage` (compass/longship), `rest` (bed + bowl), `rumor`.
+
+### 19.4 Audio
+`coin` (short bright clink of several coins), `anvil` (hammer on anvil, metallic ring), `chest` (wooden creak + lid thump). `horn` (existing) is the quest fanfare.
+
+### 19.5 Events (additions to §3)
+`'walletChanged'` (payload: total silver) · `'questsChanged'` · `'buffsChanged'` (a buff started / ended; NOT per tick) ·
+`'creatureKilled'` (payload `{ creature, species, alpha: bool, byPlayer: true }` — emitted by creatures exactly where loot/XP are granted,
+i.e. only for kills by the player or the player's tamed animals of untamed creatures).
+
+### 19.6 `G.world.village` (world; filled in the constructor / `_layout()` — pure math, available before any `init()`)
+```js
+G.world.village = {
+  x, z, y,                 // centre of the village square and the plateau height
+  radius,                  // palisade radius (≈ 30–36 m)
+  safeRadius,              // safe zone (≈ radius + 14); covers the whole pier and the ships as well (see inSafeZone)
+  name: 'Kattegat-Außenposten',
+  npcs: [ { id: 'smith'|'stable'|'inn'|'captain', name, title, x, y, z, yaw } ],     // exactly these four ids
+  questStone: { x, y, z },
+  pier: { x0, x1, z0, z1, deck },          // axis-aligned walkable deck rectangle(s) of the main pier (minimap ink)
+  ships: [ { x, z, yaw, length, beam } ],  // two moored longships
+  fires: [ { x, y, z, kind: 'campfire'|'torch_stand' } ],   // y = flame base; always lit; ≤ 10 entries
+  gates: [ { x, z } ]                      // openings in the palisade
+};
+G.world.inSafeZone(x, z) -> bool           // inside safeRadius OR on/near the pier and ships (≤ 12 m from the pier rectangle)
+G.world.treasures = [ { id, pos: Vector3, opened: bool } ]   // one chest next to every runestone
+G.world.raycastStatic(ox, oy, oz, dx, dy, dz, maxDist) -> distance | Infinity
+        // nearest hit of the (normalised) ray against the village's solid blockers (walls/roofs of tavern, smithy, stable,
+        // palisade, ship hulls/sails are optional). Cheap analytic OBB tests, no allocation. Used by the camera and by arrows.
+```
+Location: flat coastal meadow around (−100, 372), ≈ 110 m west of the spawn beach; the plateau is blended analytically into
+`WLD_terrain` (so mesh, physics, minimap and creatures agree) and a sheltered bay is carved south of it so that the water under
+the ships is ≥ 1.6 m deep. `getBiome` returns `'meadow'` on the plateau. No resource nodes, decor rocks or tall grass inside the
+palisade or on the paths; **node ids outside the village must stay identical to v1** (old saves reference node ids; the baseline table
+is in the scratchpad file named in your brief) — nodes that fall inside the village footprint are permanently removed (never alive,
+never respawn, invisible) instead of renumbering.
+Contents (all procedural, detailed, dark-Nordic but warm and inviting): palisade ring with two gates (land side towards the spawn
+beach = east/north-east, harbour side = south), burning braziers/torches (flames are emissive meshes animated by the world; the real
+light comes from the building light pool, 19.10), smithy with glowing anvil + forge (smith), animal pen with fence, trough, hay and a
+shelter (stablemaster), a large longhouse tavern with an open gable front and a hearth inside (innkeeper next to the hearth,
+reachable and visible from the entrance), the big glowing rune quest stone in the middle of the square, market details (barrels,
+crates, benches, shields, banners, drying racks). A long, wide pier (≥ 45 m long, ≈ 5 m wide, deck ≈ 1.3 m above the water, walkable via
+`getHeight` like the old dock, reached from the village by a ramp without height steps > 0.6 m, and with one low landing / stair
+where a swimmer can climb out) runs south into the fjord. Two large longships (≈ 22–26 m, dragon-head prow, round shields along
+both gunwales, mast with a big striped sail — different stripe colours per ship) are moored left and right of the outer pier half;
+their decks are walkable via a gangplank where robust, otherwise solid. The captain stands at the pier head.
+Ships gently bob/roll with `waveHeight`, sails and banners sway, flames flicker, the quest stone pulses (brighter when a quest is ready
+to hand in: `G.craft.questsReady() > 0`), the anvil glows; the smith periodically hammers (sound `anvil` with `pos`, only when the
+player is within 40 m). NPCs turn towards the player within 7 m. Everything is distance-culled (group hidden beyond ≈ 330 m; no
+animation updates beyond ≈ 150 m). Budget: the whole village adds ≤ ≈ 140 draw calls incl. the shadow pass (merge static geometry per
+material; only large shapes cast shadows).
+Solids: palisade, building walls, posts, quest stone, barrels, ship hulls (chains of circles with r ≤ 2.4 via `_addSolid`).
+NPCs are solid (r ≈ 0.45). NPCs are NOT creatures and the ships are NOT in `G.boats.list`.
+
+**Interactions** (through `G.world.getInteractable`, same allocation-free pattern and distance convention; labels start with `[E]`):
+- smith → label `"[E] <name> – Waffenschmied"` → `G.ui.openTrader('smith')`; stablemaster → `"[E] <name> – Stallmeister"` → `G.ui.openTrader('stable')`;
+  innkeeper → `"[E] <name> – Tavernenwirt"` → `G.ui.openTavern()`; captain → `"[E] <name> – Kapitän"` → `G.ui.openCaptain()`.
+  NPCs within 2.6 m win against water/sea prompts.
+- quest stone → `"[E] Queststein"` (or `"[E] Queststein – Belohnung abholen"` when `G.craft.questsReady() > 0`) → `G.craft.claimQuests()` then `G.ui.openQuests()`.
+- unopened treasure chest → `"[E] Schatztruhe öffnen"` → the world rolls the loot itself (Hacksilber 25–70 always; chance for pelts,
+  iron ingots, a mead, rarely 1 `gold_coin`) via `G.inv.add`, one aggregated notification, sound `chest`, XP 20, lid animates open, `opened = true`.
+- `serialize()` additionally stores `treasures: [ids opened]`; `deserialize` restores (missing field = all closed).
+
+### 19.7 Models (pure factories, §8 rules; merged geometry per material; nothing touches `G`)
+```js
+Models.createVillageProp(kind, opts = {}) -> {
+  group,                          // origin = footprint centre on the ground, entrance / front faces +Z
+  size: { x, y, z },              // footprint and height
+  solids:   [ { x, z, r } ],      // local collision circles (r ≤ 2.4)
+  blockers: [ { x, y, z, hx, hy, hz, ry } ],   // local oriented boxes (centre, half sizes, yaw) for camera/arrow raycasts; may be empty
+  anchors:  { [name]: { x, y, z, ry } },       // local points: e.g. tavern: npc, hearth, door; smithy: npc, anvil, forge; stable: npc; brazier: flame
+  flames:   [ Object3D ],         // flame meshes to flicker (scale/opacity) — may be empty
+  update(dt, t, state)            // optional cheap animation (banners, glow pulse, lid); state = { ready: bool (quest stone), open: bool (chest) }
+}
+// kinds: 'tavern' (longhouse ≈ 9 × 16 m, open gable front, carved dragon gables, turf/shingle roof, hearth with emissive fire, tables, benches, barrels)
+//        'smithy' (open shed ≈ 6 × 6 m, stone forge with glowing coals, anvil with glowing iron, tools, weapon rack, quench barrel)
+//        'stable' (shelter ≈ 6 × 5 m + fenced pen ≈ 9 × 8 m with gate posts, hay, trough, saddle rack)
+//        'palisade' (opts.length: straight run of sharpened logs, height ≈ 3.4 m), 'gate' (two towers/posts + lintel + open leaves, ≈ 5 m clear width, banners)
+//        'brazier' (iron fire bowl on a tripod/stone pillar, flame), 'torch' (pole torch, flame)
+//        'questStone' (≈ 3.2 m tall rune monolith on a stepped stone base with a ring of small stones, emissive runes, update → pulse)
+//        'treasureChest' (iron-bound chest ≈ 1 m, hinged lid: update(dt, t, { open }) animates), 'stall' (market stand with awning and goods)
+//        'barrels', 'crates', 'bench', 'banner', 'rack' (drying rack with pelts/fish), 'well' — small dressing props
+//        'pier' (opts.length, opts.width: deck planks, stringers, posts into the water, mooring bollards, rope coils, lantern posts; origin at the
+//                land end centre, deck top at y = 0, runs along +Z), 'gangplank' (opts.length)
+Models.createLongship(opts = { sail: [hexA, hexB], shields: [hex…] }) -> {
+  group, length, beam, deckY,     // origin at the waterline amidships, bow towards +Z; deckY = walkable deck height above the origin
+  solids, blockers,               // local, as above (hull as a chain of circles)
+  update(dt, t)                   // sail billow, pennant, rigging sway (the WORLD applies bobbing/roll to group itself)
+}
+Models.createVillager(role) -> { group, height, update(dt, state) }   // role: 'smith' | 'stable' | 'inn' | 'captain'; state = { talk: bool, hammer: 0..1 phase or 0 }
+        // distinct, friendly silhouettes: smith (leather apron, bare arms, hammer in hand, soot), stablemaster (fur vest, hood/cap, rope/pitchfork),
+        // innkeeper (stout, apron, mug or ladle), captain (long cloak, fur collar, helmet or headband, sword at the belt). Idle breathing, small gestures.
+```
+Held items: `Models.createHeldItem` gets proper models for `war_axe` (bearded battle axe), `frostbite_axe` (rune axe with icy-blue emissive
+edge/runes), `heal_mead`, `berserker_mead` (horn / mug), `skald_stew` (bowl).
+
+### 19.8 Crafting / economy (`G.craft`) — API used by UI, world, player, combat, creatures, loop
+```js
+// wallet
+silver                                   // int ≥ 0, total in Hacksilber
+addSilver(n, { silent = false } = {})    // emits 'walletChanged'; non-silent: notify '+12 Hacksilber' kind 'item' is NOT done here (callers / loot text do it)
+addCurrency(itemId, count)               // used by the Inventory redirect: silver += ITEMS[itemId].value * count; emits 'walletChanged'
+canAfford(n) -> bool ; spendSilver(n) -> bool
+// traders
+traders: { smith, stable, inn }          // each { id, name, title, greeting, buys: { [itemId]: priceEach }, offers: [ { id, name, desc, icon, price, give: { [itemId]: n }, needs?: { [itemId]: n } } ] }
+                                         // needs = materials the trader additionally consumes from G.inv ("forged to order", e.g. frostbite_axe needs iron_ingot ×6)
+canBuy(traderId, offerId) -> { ok, reason }   // pure check (money, materials, space)
+buy(traderId, offerId) -> { ok, reason } // pays price (+ needs), adds give-items (refuses with reason 'Inventar voll' / 'Nicht genug Silber' / 'Es fehlt: …' BEFORE taking anything), sound 'coin', emits walletChanged
+sell(traderId, itemId, count = 1) -> { ok, reason, gained }   // count clamps to what the player owns; sound 'coin'
+// tavern
+tavern: { restPrice, sleepPrice, rumorPrice }
+rest({ sleep = false } = {}) -> { ok, reason }      // hp/stamina/hunger/thirst to max; sleep additionally G.world.skipToMorning(); notify; sound
+buyRumor() -> { ok, reason, text }                  // pays, calls G.creatures.revealAlpha(300); text = German rumour line incl. species + rough direction/region
+// buffs
+applyBuff(id, duration)                  // 'berserker' | 'skald'; refreshes (max of remaining and new); notify; emits 'buffsChanged'
+buffLeft(id) -> seconds (0 = inactive)
+activeBuffs() -> [ { id, name, icon, left, total, desc } ]
+meleeBuffMult() -> 1.25 while berserker is active, else 1
+survivalDrainMult() -> 0.5 while skald is active, else 1
+// quests — always exactly 3: slot 0 hunt, slot 1 gather, slot 2 tame
+quests: [ { uid, cat: 'hunt'|'gather'|'tame', target /*species or item id*/, need, have, title, desc, icon, reward: { xp, silver } } ]
+questProgress(q) -> { have, need, ready }           // gather: live G.inv.count(target) clamped to need; hunt/tame: counted events
+questsReady() -> number
+claimQuests() -> number claimed                      // for every ready quest: gather consumes the items, rewards XP + silver, notify kind 'quest',
+                                                     // then a NEW quest of the same category replaces it; if ≥ 1 claimed: sound 'horn'; emits 'questsChanged'
+// voyages (future sea travel; data-driven, structured for later map extensions)
+voyages: [ { id: 'mist_isles'|'ice_fjords'|'asgard_coast', name, desc, priceGold, days, danger, status: 'prep', note } ]
+travel(voyageId) -> { ok: false, reason: 'In Vorbereitung – Schiffe werden für die große Überfahrt ausgerüstet' }
+update(dt)                               // buff timers (only when G.state.started); cheap
+serialize()/deserialize(d)               // additionally: silver, buffs, quests (+ counters); tolerant of old saves (silver 0, fresh quests)
+```
+Hunt quests count `'creatureKilled'` of the target species; tame quests count `'tamed'`. When a quest becomes ready: one notify
+(kind `'quest'`): `"Auftrag erfüllt: <title> – kehre zum Queststein zurück"`. Quest pools scale mildly with the player level and avoid
+repeating the same target twice in a row. Reward guide: easy 40–80 silver, medium 100–180, hard (bear, mammoth, mammoth taming)
+250–500 (i.e. several Goldmünzen) plus XP 60–400.
+Trader guide (prices in Hacksilber; anything ≥ 100 is shown in Goldmünzen by the UI): smith buys iron_ore 3, iron_ingot 10, hide 3, fur 4,
+wolf_pelt 14, bear_pelt 40; sells iron_sword, war_axe, spear, round_shield, iron_armor, iron_helmet, iron_axe, iron_pick and the rune weapon
+frostbite_axe (≈ 6–8 gold). Stablemaster buys raw_meat 2, cooked_meat 4, berries 1, apple 2, mammoth_tusk 60; sells horse_saddle,
+bear_saddle, mammoth_saddle, a narco-berry bundle (×15), wood bundle (×40), stone bundle (×40), fiber bundle (×30).
+Innkeeper (offers shown inside the tavern menu): heal_mead, berserker_mead, skald_stew, cooked_meat, waterskin_full.
+Trading ignores engram locks (bought gear is usable). Stock is unlimited.
+
+### 19.9 Creatures
+- Safe zone: no wild spawn/respawn/pack home inside `G.world.inSafeZone`; wild animals never path into it (analytic border test — colliders do
+  not run far from the player), hostile animals drop targets that are inside it and return to their home; `_nightHunt` never leads a pack into it.
+  Tamed animals may enter freely.
+- Alpha beasts: `spawn(species, x, z, { alpha: true })` → per-creature flag `alpha` (never mutate `def`): ≈ 2.4× hp, 1.5× dmg, model scale ≈ 1.25
+  (kept through death animation), display name `"Alpha-<Name>"` with an always-visible tag when within range, immune to torpor (not tameable),
+  3× XP, extra loot (guaranteed pelt/tusk ×2 and 60–140 Hacksilber).
+- `revealAlpha(duration = 300) -> { creature, species, name, x, z } | null`: reuses a living alpha or spawns one (wolf / bear / mammoth, valid biome,
+  ≥ 140 m from the village and ≥ 90 m from the player); starts the rumour timer. `rumorTarget() -> Creature | null` (alive alpha while the timer
+  runs; the timer ticks in `update`, ends on death → null). Alphas and the rumour (remaining time) survive save/load.
+- `'creatureKilled'` as in 19.5. Loot text stays ONE aggregated notification per kill (existing tests pin `'Rohes Fleisch'` + `'Leder'` in one line).
+
+### 19.10 Other modules
+- **Player**: hunger/thirst drain × `G.craft.survivalDrainMult()`; eating an item with `buff` calls `G.craft.applyBuff(id, duration)` and such an
+  item is always "useful" (never refused with „Du bist satt.“); camera boom additionally clipped by `G.world.raycastStatic` (guard: method may be missing in harness).
+- **Combat**: melee damage on creatures × `G.craft.meleeBuffMult()`; `item.frost` adds flat frost damage vs creatures, shown as a second icy-blue
+  float text and a small blue particle burst; arrows are stopped by `G.world.raycastStatic`; alpha: torpor attempts show „Immun“.
+- **Building**: placing any piece (also `karve`) inside `G.world.inSafeZone` is invalid with the ghost reason „Im Dorf darf nicht gebaut werden“;
+  `G.world.village.fires` take part in the 6-light pool selection, in `nearestFireDistance` and `isWarmAt` (survive `deserialize`; no particles needed —
+  the world draws its own flames).
+- **Minimap**: golden village emblem (clearly different from the home icon, larger, dark round badge with gold rim + helmet/longship glyph) at
+  `village.x/z`, clamped to the inner rim when out of range; explicit plank ink for `village.pier` and hull glyphs for `village.ships` on the base
+  chart, palisade ring outline; pulsing red-gold marker for `G.creatures.rumorTarget()` (live position, clamped to the rim); small chest glyphs for
+  unopened `G.world.treasures` within range.
+- **UI**: `openTrader(traderId)`, `openTavern()`, `openCaptain()`, `openQuests()` — modal kinds on the existing panel chrome (menuOpen, pointer lock
+  released on open and re-requested by `closeMenus()`, Escape / close button closes, live refresh on `walletChanged` / `invChanged` / `questsChanged` /
+  `buffsChanged`). Every action is a real `<button data-act=…>` (testable with `el.click()`):
+  `#view-trader`: wallet display `.wallet`, sell rows `button[data-act="sell"][data-item="<id>"]` (sells 1; shift-click or a second button
+  `data-act="sell-all"` sells the stack), buy rows `button[data-act="buy"][data-offer="<offerId>"]` (disabled when unaffordable);
+  `#view-tavern`: `button[data-act="tavern-rest"]`, `button[data-act="tavern-sleep"]`, `button[data-act="tavern-rumor"]`, drinks/food via `data-act="buy"` (trader id `inn`);
+  `#view-captain`: stylish sea-travel menu: captain's talk about the far lands, one card per voyage `.voyage[data-voyage="<id>"]` with name, description,
+  price in Goldmünzen, days, danger and the note „In Vorbereitung – Schiffe werden für die große Überfahrt ausgerüstet“, `button[data-act="voyage"][data-voyage]`
+  (shows the reason as a notification; never travels yet);
+  `#view-quests`: three quest cards `.quest[data-quest="<uid>"]` with category, title, progress bar, reward; `button[data-act="quest-claim"]` when ready.
+  HUD: quest tracker `#hud-quests` at the left screen edge (3 compact lines with icon, title, `have/need`, ready state highlighted; hidden before start
+  and while a modal is open), buff badges `#hud-buffs` (icon, name, mm:ss, all information as visible text), wallet `.wallet` in the inventory tab
+  (Goldmünzen + Hacksilber with icons). Notify kind `'quest'`. Tooltips: buff row for consumables, frost row for rune weapons, label „Währung“.
+- **Loop**: `craft.update(dt)` in the frame/step order (after `player`); `G.debug.village(spot = 'square')` teleports next to
+  `'square'|'smith'|'stable'|'inn'|'captain'|'stone'|'pier'|'gate'` (facing the target, ≈ 1.8 m in front of an NPC) and returns the position;
+  `G.debug.silver(n)`; `G.debug.quest(slot)` completes that quest's requirement (counters / gives the items); a first-steps hint that mentions the
+  village and its golden map symbol.
+- **Save**: everything above rides on the existing `craft` / `world` / `creatures` serialisation (no new save keys, `v` stays 1).
+
+### 19.11 As built (amendments to §3, §4.7, §5, §17)
+- Frame / step order: `player → craft → creatures → boats → combat → building → world → audio → ui → minimap`. Systems without an `update()` are skipped.
+  `craft.update` ticks only while `G.state.started`; buff timers run in modal menus and stop while paused.
+- `ITEMS` type enum adds `'currency'` (§4.7). Icon coverage (§5) adds every key of §19.3; aliases are listed in notes/00-core.js.md.
+- `G.debug` adds `village(spot, index)`, `silver(n)`, `quest(slot)`, `buff(id, s)`, `alpha(species, dx, dz)`, `tame(species, dx, dz)` and `state()`.
+- Wallet persistence: `craft.silver` in the craft section. The load order restores `craft` before `inv`, and the currency sweep in `Inventory.deserialize` adds on top of the purse.
+- NPC names come from `G.world.village.npcs` (Brokk Eisenhand, Hjalti Rossbändiger, Gunnar Metbrauer, Leif Sturmfahrer). `G.craft` copies them into its trader sheets in `init()`.
+- Tests: `node tests/local.cjs <names…>` (portable runner). Village scenarios are `tests/village/v1.js` (NPCs and menus by E and mouse click, pointer lock) and `v2.js` (routes, collision, pier, safe zone, build ban, loot, chests, save/load).
+  Test spots (`flatSpot` in tests/prelude.js) stay 25 m outside the safe zone.

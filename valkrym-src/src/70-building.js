@@ -30,6 +30,7 @@ const BLD_HPI = Math.PI / 2;
 const BLD_HASH = 8;                      // spatial hash cell (m)
 const BLD_HASH_MARGIN = 3.4;
 const BLD_LIGHTS = 6;
+const BLD_STATIC_MAX = 16;               // village fires taken from G.world.village.fires (the contract promises ≤ 10)
 const BLD_BODY_H = 1.85;                 // height of a walking body for vertical collision tests
 
 // Per-material texture tile size in metres (default 1.3)
@@ -1041,6 +1042,9 @@ class BuildingSystem {
     this._nearD = new Float64Array(BLD_LIGHTS);
     this._nearN = 0;
     this._lightTimer = 0;
+    this._static = [];                   // village fires (CONTRACT §19.10): light / warmth sources without a piece
+    this._staticN = 0;                   // … how many of them are in use
+    this._staticSig = 0;                 // … signature of the world's list the records were built from
     this._smoke = null;
     this._sparks = null;
     this._pops = [];
@@ -1104,6 +1108,7 @@ class BuildingSystem {
     this._sparks = new BLD_Particles(200, true);
     root.add(this._smoke.points);
     root.add(this._sparks.points);
+    this._syncStatic();
     this._ready = true;
   }
 
@@ -1292,6 +1297,68 @@ class BuildingSystem {
     }
   }
 
+  // ── village fires (CONTRACT §19.10) ───────────────────────────────────────────────────────────
+  // `G.world.village.fires` ([{ x, y, z, kind }], y = flame base, always lit) join `_fires` as records that carry only
+  // what the light pool, `nearestFireDistance` and `isWarmAt` read: no mesh, no flames, no particles (the world draws
+  // them), never in `pieces` (not saved, not demolishable, no collision). The list is fixed world layout; it is read in
+  // init() and re-checked with the light pool (allocation-free signature), so a list that appears or changes later is
+  // picked up as well. Records are reused, nothing is allocated after the first build.
+  _syncStatic() {
+    const w = G.world, vil = w ? w.village : null;
+    const src = vil && Array.isArray(vil.fires) ? vil.fires : null;
+    let n = 0, sig = 0;
+    if (src) {
+      const len = src.length;
+      for (let i = 0; i < len && n < BLD_STATIC_MAX; i++) {
+        const e = src[i];
+        if (!e || typeof e !== 'object' || e.lit === false) continue;
+        const x = BLD_num(e.x, NaN), z = BLD_num(e.z, NaN);
+        if (!(x === x) || !(z === z)) continue;
+        n++;
+        sig += (x * 1.31 + BLD_num(e.y, 0.5) * 2.17 + z * 3.73 + (e.kind === 'torch_stand' ? 7.9 : 0)) * (1 + i * 0.37) + 11.3;
+      }
+    }
+    if (n === this._staticN && sig === this._staticSig) return;
+
+    // rebuild: drop the old records from the fire list and free the lights they hold
+    const fires = this._fires, st = this._static;
+    for (let i = fires.length - 1; i >= 0; i--) if (fires[i]._static) fires.splice(i, 1);
+    for (let i = 0; i < this._slots.length; i++) {
+      const sl = this._slots[i];
+      if (sl.piece && sl.piece._static) { sl.piece = null; sl.k = 0; sl.keep = false; this._lights[i].intensity = 0; }
+    }
+    let k = 0;
+    if (src) {
+      const len = src.length;
+      for (let i = 0; i < len && k < n; i++) {
+        const e = src[i];
+        if (!e || typeof e !== 'object' || e.lit === false) continue;
+        const x = BLD_num(e.x, NaN), z = BLD_num(e.z, NaN);
+        if (!(x === x) || !(z === z)) continue;
+        const f = e.kind === 'torch_stand' ? BLD_FIRE.torch_stand : BLD_FIRE.campfire;
+        const y = BLD_num(e.y, NaN) === e.y ? e.y : BLD_terrain(x, z) + 0.5;
+        let p = st[k];
+        if (!p) {
+          p = st[k] = { uid: 0, id: 'village_fire', pos: { x: 0, y: 0, z: 0 }, rotY: 0, mesh: null, lit: true,
+            _static: true, _dead: false, _fire: f, _fl: null, _seed: 0, _emS: 0, _emP: 0,
+            _lx: 0, _ly: 0, _lz: 0, _sx: 0, _sy: 0, _sz: 0, _px: 0, _py: 0, _pz: 0 };
+        }
+        p.pos.x = x; p.pos.y = y; p.pos.z = z;
+        p._fire = f;
+        p._seed = (k * 2.399 + 0.71) % 6.283;
+        // y is the flame base: the light sits as far above it as above the flame of a built fire of that kind
+        p._lx = x; p._ly = y + (f.light[1] - f.flame[1]); p._lz = z;
+        p._sx = x; p._sy = y + (f.smoke[1] - f.flame[1]); p._sz = z;
+        p._px = x; p._py = y + (f.spark[1] - f.flame[1]); p._pz = z;
+        fires.push(p);
+        k++;
+      }
+    }
+    this._staticN = k;
+    this._staticSig = sig;
+    this._lightTimer = 0;
+  }
+
   _rebuildBeds() {
     this._beds.length = 0;
     for (let i = 0; i < this.pieces.length; i++) {
@@ -1310,6 +1377,7 @@ class BuildingSystem {
     }
     this.pieces.length = 0;
     this._found.length = 0; this._walls.length = 0; this._roofs.length = 0; this._fires.length = 0;
+    for (let i = 0; i < this._staticN; i++) this._fires.push(this._static[i]);      // the village fires are not ours to clear
     this._inters.length = 0; this._stations.length = 0; this._anims.length = 0; this._pops.length = 0; this._beds.length = 0;
     this._hash.clear();
     this.aimed = null;
@@ -1569,6 +1637,10 @@ class BuildingSystem {
       case 'ship': reason = this._placeShip(pl, a); break;
       default: reason = this._placeFree(pl, a, id, def); break;
     }
+    // Kattegat (CONTRACT §19.10): nothing is built inside the village's safe zone, the karve included. This outranks
+    // every other reason, so the ghost says the same thing everywhere in the village (pl.x / pl.z are always set above).
+    const w = G.world;
+    if (w && typeof w.inSafeZone === 'function' && w.inSafeZone(pl.x, pl.z)) reason = 'Im Dorf darf nicht gebaut werden';
     if (!reason && !G.craft.isPieceUnlocked(id)) reason = 'Noch nicht erlernt';
     if (!reason && bp.needsWorkbench && !this._workbenchNear(pl.x, pl.z)) reason = 'Benötigt Werkbank in der Nähe';
     if (!reason && !G.inv.has(bp.cost)) reason = 'Material fehlt';
@@ -2178,12 +2250,14 @@ class BuildingSystem {
     // which fires get one of the 6 lights? (re-evaluated a few times per second, with fades)
     this._lightTimer -= dt;
     if (this._lightTimer <= 0) {
+      this._syncStatic();
       this._lightTimer = 0.25;
       this._assignLights(ref);
     }
 
     for (let i = 0; i < fires.length; i++) {
       const p = fires[i], fl = p._fl;
+      if (!fl) continue;                       // village fire: light and warmth only, the world draws its flames
       if (!p.lit) { if (fl.visible) fl.visible = false; continue; }
       const dx = p._lx - ref.x, dz = p._lz - ref.z, d2 = dx * dx + dz * dz;
       if (d2 > 22500) { if (fl.visible) fl.visible = false; continue; }      // beyond the fog
@@ -2452,6 +2526,7 @@ class BuildingSystem {
     return set;
   }
 
+  // Distance to the nearest lit fire (built or village fire), Infinity if there is none.
   nearestFireDistance(pos) {
     if (!pos) return Infinity;
     const fires = this._fires;
@@ -2466,7 +2541,8 @@ class BuildingSystem {
     return best === Infinity ? Infinity : Math.sqrt(best);
   }
 
-  // A lit fire close enough to keep the cold away (campfire 8 m, furnace 6 m, torch stand 3.5 m).
+  // A lit fire close enough to keep the cold away (campfire 8 m, furnace 6 m, torch stand 3.5 m). The village fires
+  // count like built ones of their kind (pos = flame base).
   isWarmAt(pos) {
     if (!pos) return false;
     const fires = this._fires;
@@ -2588,6 +2664,8 @@ class BuildingSystem {
     this._clearAll();
     this._uid = 1;
     const arr = data && Array.isArray(data.pieces) ? data.pieces : (Array.isArray(data) ? data : null);
+    const w = G.world, zone = w && typeof w.inSafeZone === 'function' ? w : null;
+    let refund = null;                                     // v1 saves: pieces standing where the village is now
     if (arr) {
       for (let i = 0; i < arr.length; i++) {
         const e = arr[i];
@@ -2595,6 +2673,7 @@ class BuildingSystem {
         const src = e.pos && typeof e.pos === 'object' ? e.pos : e;
         const x = BLD_num(src.x, NaN), y = BLD_num(src.y, NaN), z = BLD_num(src.z, NaN);
         if (!(x === x) || !(z === z)) continue;
+        if (zone && zone.inSafeZone(x, z)) { refund = this._refundPiece(e, refund); continue; }
         const yy = y === y ? y : BLD_terrain(x, z);
         const p = this._addPiece(e.id, x, yy, z, BLD_num(e.r !== undefined ? e.r : e.rotY, 0),
           { uid: BLD_num(e.u !== undefined ? e.u : e.uid, 0), hp: e.hp, open: e.open, dd: e.dd, lit: e.lit });
@@ -2603,8 +2682,57 @@ class BuildingSystem {
     }
     const next = data ? BLD_num(data.uid, 0) : 0;
     if (next > this._uid) this._uid = Math.floor(next);
+    if (refund) this._payRefund(refund);
     this._refreshRoofs();
     this._lightTimer = 0;
     G.events.emit('structuresChanged', this);
+  }
+
+  // A saved piece that stands inside the Kattegat outpost (a base built there before the village existed) is not rebuilt:
+  // its full building cost and its chest contents are collected into `acc` ({ id: count }) and paid out after loading.
+  _refundPiece(e, acc) {
+    acc = acc || {};
+    const cost = BUILD_PIECES[e.id] && BUILD_PIECES[e.id].cost;
+    if (cost) for (const id in cost) if (ITEMS[id]) acc[id] = (acc[id] || 0) + Math.max(0, Math.floor(cost[id]));
+    if (Array.isArray(e.inv)) {
+      for (let i = 0; i < e.inv.length; i++) {
+        const s = e.inv[i];
+        if (s && ITEMS[s.id] && s.count > 0) acc[s.id] = (acc[s.id] || 0) + Math.floor(s.count);
+      }
+    }
+    acc.__n = (acc.__n || 0) + 1;
+    return acc;
+  }
+
+  // Refund into the bag; what does not fit goes into storage chests just outside the land gate (outside the safe zone).
+  _payRefund(acc) {
+    const n = acc.__n || 0;
+    delete acc.__n;
+    let chest = null, chests = 0, lost = false;
+    const v = G.world && G.world.village, g = v && Array.isArray(v.gates) && v.gates[0];
+    const newChest = () => {
+      if (!g || chests >= 6) return null;
+      const dx = g.x - v.x, dz = g.z - v.z, d = Math.hypot(dx, dz) || 1;
+      const off = (v.safeRadius || 46) - (v.radius || 32) + 7 + chests * 1.6;
+      const cx = g.x + dx / d * off, cz = g.z + dz / d * off + (chests % 2 ? 1.2 : -1.2);
+      chests++;
+      const p = this._addPiece('chest', cx, BLD_terrain(cx, cz), cz, Math.atan2(-dx, -dz), {});
+      return p && p.inv ? p : null;
+    };
+    for (const id in acc) {
+      let left = G.inv ? G.inv.add(id, acc[id]) : acc[id];
+      while (left > 0) {
+        const fresh = !chest;
+        if (fresh) chest = newChest();
+        if (!chest) break;
+        const before = left;
+        left = chest.inv.add(id, left);
+        if (left === before) { chest = null; if (fresh) break; }     // full → the next chest (a fresh one refusing: give up)
+      }
+      if (left > 0) lost = true;
+    }
+    BLD_notify((n === 1 ? 'Ein Bauteil deines alten Lagers stand' : n + ' Bauteile deines alten Lagers standen') + ' auf dem Grund des Kattegat-Außenpostens. ' +
+      'Die Dorfleute haben ' + (n === 1 ? 'es' : 'sie') + ' abgetragen – die Baustoffe ' +
+      (chests ? 'liegen in deinem Gepäck und in einer Truhe vor dem Landtor.' : 'liegen in deinem Gepäck.') + (lost ? ' Nicht alles fand Platz.' : ''), lost ? 'warn' : 'info');
   }
 }

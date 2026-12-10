@@ -1,4 +1,4 @@
-// VALKRYM build: concatenates src fragments into /home/user/index.html (single file).
+// VALKRYM build: concatenates src fragments into ../index.html (single file).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(ROOT, 'src');
-const OUT = path.resolve(ROOT, '..', 'index.html');
-const BUILD = path.join(ROOT, 'build');
+// VALKRYM_OUT / VALKRYM_BUILD: private output (parallel work): VALKRYM_OUT=/abs/index.html VALKRYM_BUILD=/abs/dir node build.mjs
+const OUT = process.env.VALKRYM_OUT ? path.resolve(process.env.VALKRYM_OUT) : path.resolve(ROOT, '..', 'index.html');
+const BUILD = process.env.VALKRYM_BUILD ? path.resolve(process.env.VALKRYM_BUILD) : path.join(ROOT, 'build');
 fs.mkdirSync(BUILD, { recursive: true });
 
 const read = (f) => (fs.existsSync(path.join(SRC, f)) ? fs.readFileSync(path.join(SRC, f), 'utf8') : '');

@@ -1,5 +1,6 @@
 // VALKRYM — 30-models.js
 // Procedural low-poly models: the Viking, the six creatures, the karve, held items, arrows.
+// v2 (CONTRACT §19.7): the Kattegat outpost — village props (createVillageProp), longships, villagers, five more held items.
 // Pure factories (no scene / G access). Every model: forward = +Z, up = +Y, ground contact at y = 0.
 // Static primitives of one rigid part are merged per material into ONE multi-material mesh; the merged geometries are
 // cached at module level (keyed by model + part) and shared between all instances.
@@ -165,6 +166,7 @@ class MDL_Builder {
     this.ox = 0; this.oy = 0; this.oz = 0;
     this.uvk = 1;
     this.px = null;
+    this.stack = [];
     this._sx = 1; this._sy = 1; this._sz = 1;
   }
 
@@ -185,16 +187,19 @@ class MDL_Builder {
   // Non-uniform scale for the NEXT primitive only.
   sc(x, y, z) { this._sx = x; this._sy = y === undefined ? x : y; this._sz = z === undefined ? x : z; return this; }
 
-  // Parent transform for the following primitives (one level; pop() clears it).
+  // Parent transform for the following primitives. Nests: an inner push() is relative to the outer one, pop() restores it.
   push(x, y, z, rx, ry, rz, s) {
     MDL_eu.set(rx || 0, ry || 0, rz || 0, 'XYZ');
     MDL_q.setFromEuler(MDL_eu);
     const k = s || 1;
-    this.px = new THREE.Matrix4().compose(MDL_p.set(x, y, z), MDL_q, MDL_sc.set(k, k, k));
+    const m = new THREE.Matrix4().compose(MDL_p.set(x, y, z), MDL_q, MDL_sc.set(k, k, k));
+    if (this.px) m.premultiply(this.px);
+    this.stack.push(this.px);
+    this.px = m;
     return this;
   }
 
-  pop() { this.px = null; return this; }
+  pop() { this.px = this.stack.length ? this.stack.pop() : null; return this; }
 
   _fin(g) {
     if (this.px) MDL_m4.premultiply(this.px);
@@ -334,8 +339,8 @@ class MDL_Builder {
     return this._add(g, x, y, z, rx, ry, rz);
   }
 
-  // Parametric surface: fn(u, v, outVector3) for u, v in 0..1 (nu × nv quads).
-  sheet(nu, nv, fn, su = 1, sv = 1) {
+  // Parametric surface: fn(u, v, outVector3) for u, v in 0..1 (nu × nv quads); ou / ov shift the texture (in tiles).
+  sheet(nu, nv, fn, su = 1, sv = 1, ou = 0, ov = 0) {
     const cols = nu + 1, rows = nv + 1;
     const pos = new Float32Array(cols * rows * 3), uv = new Float32Array(cols * rows * 2), idx = [];
     for (let j = 0; j < rows; j++) {
@@ -343,7 +348,7 @@ class MDL_Builder {
         const u = i / nu, v = j / nv, o = j * cols + i;
         fn(u, v, MDL_c);
         pos[o * 3] = MDL_c.x; pos[o * 3 + 1] = MDL_c.y; pos[o * 3 + 2] = MDL_c.z;
-        uv[o * 2] = u * su * this.uvk; uv[o * 2 + 1] = v * sv * this.uvk;
+        uv[o * 2] = (u * su + ou) * this.uvk; uv[o * 2 + 1] = (v * sv + ov) * this.uvk;
         if (i < nu && j < nv) idx.push(o, o + 1, o + cols, o + 1, o + cols + 1, o + cols);
       }
     }
@@ -638,6 +643,109 @@ function MDL_itemGeo(id) {
       b.m('leather').box(0.012, 0.2, 0.004, 0.05, -0.06, 0, 0, 0, 0.25);
       break;
     }
+    case 'war_axe': {
+      // long-hafted bearded battle axe: back spike, langets, red wrapping, bronze pommel
+      b.m('woodDark').cyl(0.02, 0.027, 1.1, 0, 0.35, 0, 0, 0, 0, 6);
+      b.m('leather').cyl(0.028, 0.029, 0.2, 0, 0.0, 0, 0, 0, 0, 6);
+      b.ring(0.029, 0.006, 0, -0.09, 0, 0, 0, 0, 8, 4);
+      b.ring(0.028, 0.006, 0, 0.11, 0, 0, 0, 0, 8, 4);
+      b.m('clothRed').cyl(0.0255, 0.027, 0.13, 0, 0.49, 0, 0, 0, 0, 6);
+      b.box(0.004, 0.13, 0.03, 0.012, 0.39, -0.03, 0.3, 0, 0);
+      b.m('iron').plate([-0.04, 0.83, 0.06, 0.835, 0.2, 0.895, 0.285, 0.955, 0.312, 0.82, 0.3, 0.65, 0.262, 0.47, 0.205, 0.535, 0.095, 0.69, -0.04, 0.705], 0.042, 0.11, 0.312, 0, 0, 0);
+      b.sc(0.45, 1, 1).cone(0.04, 0.15, 0, 0.768, -0.1, -MDL_HPI, 0, 0, 4);
+      b.m('ironDark').box(0.054, 0.16, 0.062, 0, 0.768, 0);
+      b.box(0.034, 0.2, 0.008, 0, 0.61, 0.024);
+      b.box(0.034, 0.2, 0.008, 0, 0.61, -0.024);
+      b.beam(0, 0.8, 0.06, 0, 0.86, 0.19, 0.048, 0.012);
+      b.cyl(0.024, 0.021, 0.03, 0, 0.905, 0, 0, 0, 0, 6);
+      b.m('bronze').sc(1, 0.8, 1).sph(0.036, 0, -0.205, 0, 0, 0, 0, 6, 4);
+      for (const s of [-1, 1]) { b.sph(0.011, s * 0.028, 0.81, 0, 0, 0, 0, 5, 3); b.sph(0.011, s * 0.028, 0.725, 0, 0, 0, 0, 5, 3); b.sph(0.009, s * 0.018, 0.54, 0.024, 0, 0, 0, 5, 3); }
+      break;
+    }
+    case 'frostbite_axe': {
+      // rune axe: steel crescent with a glowing ice-blue edge, runes on both cheeks, icicle beard, crystal poll and pommel
+      const ICE = Mats.color(0x9ad8ff, { emissive: 0x2a8cff, emissiveIntensity: 0.8 });
+      b.m('woodDark').cyl(0.02, 0.026, 1.06, 0, 0.33, 0, 0, 0, 0, 6);
+      b.m('leather').cyl(0.028, 0.029, 0.2, 0, 0.0, 0, 0, 0, 0, 6);
+      b.m('iron');
+      b.cyl(0.03, 0.03, 0.03, 0, 0.125, 0, 0, 0, 0, 6);
+      b.cyl(0.028, 0.028, 0.03, 0, 0.38, 0, 0, 0, 0, 6);
+      b.cyl(0.027, 0.027, 0.03, 0, 0.56, 0, 0, 0, 0, 6);
+      b.cyl(0.031, 0.031, 0.03, 0, -0.115, 0, 0, 0, 0, 6);
+      b.plate([-0.04, 0.81, 0.05, 0.815, 0.16, 0.875, 0.245, 0.955, 0.268, 0.81, 0.262, 0.67, 0.232, 0.5, 0.16, 0.6, 0.07, 0.68, -0.04, 0.69], 0.04, 0.17, 0.268, 0, 0, 0);
+      b.m('ironDark').box(0.052, 0.15, 0.06, 0, 0.75, 0);
+      b.cyl(0.023, 0.021, 0.03, 0, 0.865, 0, 0, 0, 0, 6);
+      b.m(ICE);
+      b.plate([0.236, 0.94, 0.258, 0.81, 0.252, 0.67, 0.224, 0.515, 0.245, 0.45, 0.298, 0.655, 0.305, 0.81, 0.262, 0.995], 0.03, 0.25, 0.305, 0, 0, 0);
+      b.sc(0.35, 1, 1).cone(0.02, 0.085, 0, 0.51, 0.2, Math.PI, 0, 0, 4);                    // icicles under the beard
+      b.sc(0.35, 1, 1).cone(0.016, 0.06, 0, 0.585, 0.15, Math.PI, 0, 0, 4);
+      b.sc(0.5, 1, 1).cone(0.03, 0.13, 0, 0.75, -0.09, -MDL_HPI, 0, 0, 4);                      // crystal poll
+      b.sc(0.5, 1, 1).cone(0.02, 0.08, 0, 0.8, -0.06, -1.0, 0, 0, 4);
+      b.sc(0.5, 1, 1).cone(0.018, 0.07, 0, 0.7, -0.06, -2.1, 0, 0, 4);
+      b.cone(0.027, 0.05, 0, -0.155, 0, Math.PI, 0, 0, 4);                                       // crystal pommel
+      b.cone(0.027, 0.03, 0, -0.195, 0, 0, 0, 0, 4);
+      b.cone(0.02, 0.05, 0, 0.905, 0, 0, 0, 0, 4);
+      b.push(0, 0, 0, 0, MDL_HPI, 0);                                                            // runes (drawn in the blade plane)
+      for (const s of [-1, 1]) {
+        MDL_vpRune(b, 6, -0.075, 0.7, s * 0.0215, 0.085, 0.011, 0.005);
+        MDL_vpRune(b, 2, -0.125, 0.69, s * 0.0215, 0.1, 0.011, 0.005);
+        MDL_vpRune(b, 4, -0.17, 0.72, s * 0.017, 0.085, 0.01, 0.005);
+      }
+      b.pop();
+      break;
+    }
+    case 'heal_mead': {
+      // wooden tankard, golden mead with foam, a sprig of healing herbs; the hand closes around the handle
+      b.m('wood');
+      b.cyl(0.05, 0.044, 0.135, 0, 0.03, 0.072, 0, 0, 0, 8);
+      b.ring(0.03, 0.0085, 0, 0.03, 0.012, 0, 0, MDL_HPI, 8, 4);
+      b.m('ironDark');
+      b.ring(0.05, 0.006, 0, 0.078, 0.072, 0, 0, 0, 8, 3);
+      b.ring(0.046, 0.006, 0, -0.018, 0.072, 0, 0, 0, 8, 3);
+      b.m(0xe0a23a).cyl(0.045, 0.045, 0.006, 0, 0.097, 0.072, 0, 0, 0, 8);
+      b.m(0xf3e8c8);
+      b.sc(1, 0.55, 1).sph(0.022, 0.016, 0.102, 0.06, 0, 0, 0, 5, 3);
+      b.sc(1, 0.55, 1).sph(0.019, -0.016, 0.102, 0.082, 0, 0, 0, 5, 3);
+      b.sc(1, 0.5, 1).sph(0.015, 0.012, 0.101, 0.096, 0, 0, 0, 5, 3);
+      b.m('leaf');
+      b.limb(-0.02, 0.095, 0.1, -0.035, 0.17, 0.115, 0.004, 0.003, 4);
+      b.box(0.034, 0.004, 0.018, -0.045, 0.165, 0.108, 0.3, 0.4, 0.5);
+      b.box(0.03, 0.004, 0.016, -0.02, 0.15, 0.122, -0.3, -0.5, -0.4);
+      b.box(0.026, 0.004, 0.014, -0.04, 0.185, 0.12, 0.2, 1.2, 0.3);
+      break;
+    }
+    case 'berserker_mead': {
+      // drinking horn with bronze fittings, filled with blood-red mead; held just below the rim
+      b.m('bone').tube([0, 0.115, 0.04, 0.047, 0, 0.05, 0.022, 0.04, 0, -0.03, 0.0, 0.03, 0, -0.1, -0.045, 0.02, 0, -0.15, -0.11, 0.011, 0, -0.165, -0.175, 0.005], 7, 2, true);
+      b.m('bronze');
+      b.ring(0.047, 0.007, 0, 0.115, 0.04, 0.27, 0, 0, 9, 4);
+      b.cyl(0.0475, 0.045, 0.03, 0, 0.096, 0.035, 0.27, 0, 0, 8, true);
+      b.sph(0.011, 0, -0.166, -0.186, 0, 0, 0, 5, 4);
+      b.cyl(0.0125, 0.017, 0.03, 0, -0.135, -0.085, -2.2, 0, 0, 6);
+      b.m(Mats.color(0xb02a22, { emissive: 0x5a0c08, emissiveIntensity: 0.5 })).cyl(0.0415, 0.0415, 0.005, 0, 0.1185, 0.041, 0.27, 0, 0, 8);
+      b.m('leather');
+      b.ring(0.034, 0.006, 0, 0.0, 0.008, 0.3, 0, 0, 8, 3);
+      b.box(0.01, 0.11, 0.004, 0.034, -0.05, -0.02, -0.55, 0, 0);
+      break;
+    }
+    case 'skald_stew': {
+      // steaming wooden bowl resting on the palm, with a spoon
+      b.m('wood');
+      b.lathe([0.03, 0.0, 0.05, 0.004, 0.078, 0.03, 0.092, 0.065, 0.086, 0.066, 0.07, 0.03, 0.03, 0.018], 9, 0, 0.012, 0.06, 0, 0, 0);
+      b.cyl(0.03, 0.034, 0.012, 0, 0.012, 0.06, 0, 0, 0, 8);
+      b.limb(0.03, 0.07, 0.085, 0.085, 0.16, 0.13, 0.006, 0.005, 4);
+      b.sc(1, 0.5, 1.3).sph(0.015, 0.024, 0.062, 0.08, 0, 0, 0, 5, 3);
+      b.m(0xb47a3c).cyl(0.08, 0.08, 0.006, 0, 0.066, 0.06, 0, 0, 0, 9);
+      b.m(0xd89a50);
+      b.sc(1, 0.6, 1).sph(0.018, -0.03, 0.07, 0.045, 0, 0, 0, 5, 3);
+      b.sc(1, 0.6, 1).sph(0.015, 0.02, 0.07, 0.03, 0, 0, 0, 5, 3);
+      b.box(0.026, 0.014, 0.022, -0.012, 0.072, 0.09, 0, 0.5, 0);
+      b.m('leaf');
+      b.sc(1, 0.6, 1).sph(0.012, 0.036, 0.071, 0.07, 0, 0, 0, 5, 3);
+      b.sc(1, 0.6, 1).sph(0.011, -0.045, 0.071, 0.08, 0, 0, 0, 5, 3);
+      b.box(0.022, 0.004, 0.008, 0.0, 0.074, 0.05, 0, 0.8, 0);
+      break;
+    }
     default: {
       b.m('leather').sc(1, 0.9, 0.8).sph(0.065, 0, -0.03, 0, 0, 0, 0, 7, 5);
       b.cyl(0.02, 0.034, 0.05, 0, 0.035, 0, 0, 0, 0, 6);
@@ -651,17 +759,24 @@ function MDL_itemGeo(id) {
   return e;
 }
 
+// Items carried upright (drinks, bowls) instead of pointing forward like a tool: userData.hold = 'cup' (see MDL_HOLD).
+const MDL_UPRIGHT = { heal_mead: 1, berserker_mead: 1, skald_stew: 1 };
+// Models that exist even when ITEMS has no entry for the id (the v2 items; the tool type is the fallback for the hold pose).
+const MDL_ITEM_TOOL = { war_axe: 'axe', frostbite_axe: 'axe', heal_mead: null, berserker_mead: null, skald_stew: null };
+
 function MDL_makeHeldItem(itemId) {
   const def = ITEMS[itemId] || null;
-  const gid = def ? itemId : '_pouch';
+  const known = !def && Object.prototype.hasOwnProperty.call(MDL_ITEM_TOOL, itemId);
+  const gid = def || known ? itemId : '_pouch';
   const e = MDL_itemGeo(gid);
   const mesh = new THREE.Mesh(e.geometry, e.materials.length === 1 ? e.materials[0] : e.materials);
   mesh.castShadow = true;
-  const tool = def && def.tool ? def.tool : null;
+  const tool = def ? (def.tool ? def.tool : null) : (known ? MDL_ITEM_TOOL[itemId] : null);
   if (tool !== 'torch' && tool !== 'bow') {
     mesh.name = 'held:' + gid;
     mesh.userData.itemId = itemId;
     mesh.userData.tool = tool;
+    if (MDL_UPRIGHT[gid] === 1) mesh.userData.hold = 'cup';
     return mesh;
   }
   const g = new THREE.Group();
@@ -749,7 +864,8 @@ function MDL_armIK(dy, dz) {
 const MDL_HOLD = {
   axe: [0.85, -0.08, -0.6, -0.12], pick: [0.85, -0.08, -0.6, -0.12], club: [0.85, -0.08, -0.6, -0.12],
   sword: [1.0, -0.1, -0.62, -0.14], spear: [0.07, 0.02, -0.3, -0.16], bow: [1.35, -0.08, -0.5, -0.12],
-  torch: [0.22, -0.5, -1.15, -0.28], other: [1.0, 0, -0.55, -0.1]
+  torch: [0.22, -0.5, -1.15, -0.28], other: [1.0, 0, -0.55, -0.1],
+  cup: [0.1, -0.22, -1.2, -0.14]                // v2: mugs, horns and bowls stay upright
 };
 const MDL_RIDE = { horse: [0.5, -1.0, 1.2, -0.3], bear: [0.8, -1.12, 1.25, -0.5], mammoth: [0.36, -1.36, 1.38, -0.12] };
 const MDL_ACT_DUR = { swing: 0.5, chop: 0.6, stab: 0.5, shoot: 0.75, roll: 0.6, eat: 1.1, hurt: 0.35, interact: 0.5 };
@@ -1084,7 +1200,7 @@ function MDL_makeViking() {
         hand.add(held);
         heldTool = held.userData.tool || 'other';
       }
-      hold = MDL_HOLD[heldTool] || MDL_HOLD.other;
+      hold = (held && MDL_HOLD[held.userData.hold]) || MDL_HOLD[heldTool] || MDL_HOLD.other;
       curHand = h;
     }
   }
@@ -2409,6 +2525,2187 @@ function MDL_makeBoat() {
   return api;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Kattegat outpost (CONTRACT §19.7): shared helpers for village props, longships and villagers
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MDL_NOOP = () => {};
+
+// Deterministic 0..1 noise for hand-made irregularities (log heights, plank lengths, leans).
+function MDL_rnd(i) { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }
+
+// Invisible stand-in that casts the shadow of a whole multi-material prop: 1 draw call in the shadow pass (+1 no-op
+// draw in the colour pass) instead of one per material group. The material is front-sided, so three.js writes only the
+// proxy's BACK faces into the shadow map: closed boxes inside a shape, or single sheets whose front faces point away from
+// the sky (roofs), put the shadow depth well behind every lit surface → no acne on props that also receive shadows.
+function MDL_shadowProxy(key, build) {
+  let m = MDL_VAR.get('vp|shadow');
+  if (!m) {
+    m = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+    m.name = 'vp|shadow';
+    MDL_VAR.set('vp|shadow', m);
+  }
+  const mesh = MDL_mesh(key, (b) => { b.m(m); build(b); }, true);
+  mesh.name = 'shadowProxy';
+  return mesh;
+}
+
+// Vertex-coloured unlit flame: pale core at the base, orange body, tips fading to transparent. ONE draw call per mesh.
+// tongues = flat [x, y, z, radius, height, leanX, leanZ, core(0|1), ...]
+const MDL_FLAME_STOPS = [0, 0xffe9a0, 0xfffbe6, 0.96, 0.3, 0xffb23a, 0xffe590, 0.92, 0.65, 0xff6a14, 0xffb040, 0.66, 1, 0xc92c06, 0xff7a1c, 0];
+const MDL_FLAME_STD = [
+  0, 0, 0, 0.2, 1.0, 0.05, 0.02, 0,
+  0, 0.02, 0, 0.11, 0.62, 0.02, 0, 1,
+  0.14, 0, 0.05, 0.12, 0.62, 0.12, 0.03, 0,
+  -0.12, 0, -0.08, 0.11, 0.55, -0.1, -0.05, 0,
+  0.02, 0, 0.15, 0.09, 0.46, 0, 0.1, 0,
+  -0.03, 0, -0.16, 0.08, 0.4, 0.02, -0.09, 0
+];
+
+function MDL_flameMesh(key, tongues) {
+  let e = MDL_GEO.get(key);
+  if (!e) {
+    const S = MDL_FLAME_STOPS, SEG = 6, NV = 5, ring = SEG + 1, per = ring * (NV + 1);
+    const n = (tongues.length / 8) | 0;
+    const pos = new Float32Array(n * per * 3), col = new Float32Array(n * per * 4), idx = [];
+    const ca = new THREE.Color(), cb = new THREE.Color();
+    for (let k = 0; k < n; k++) {
+      const o = k * 8, r = tongues[o + 3], h = tongues[o + 4], core = tongues[o + 7] > 0 ? 2 : 1;
+      for (let j = 0; j <= NV; j++) {
+        const v = j / NV;
+        const rad = r * (v < 0.22 ? lerp(0.62, 1, v / 0.22) : Math.pow(1 - (v - 0.22) / 0.78, 0.85));
+        let si = 0;
+        while (si < 2 && v > S[(si + 1) * 4]) si++;
+        const a = si * 4, c = a + 4, f = clamp((v - S[a]) / (S[c] - S[a]), 0, 1);
+        ca.setHex(S[a + core]); cb.setHex(S[c + core]); ca.lerp(cb, f);
+        const al = lerp(S[a + 3], S[c + 3], f);
+        for (let s = 0; s <= SEG; s++) {
+          const an = s / SEG * MDL_TAU + v * 1.3 + k, vi = k * per + j * ring + s;
+          pos[vi * 3] = tongues[o] + tongues[o + 5] * v * v + Math.cos(an) * rad;
+          pos[vi * 3 + 1] = tongues[o + 1] + v * h;
+          pos[vi * 3 + 2] = tongues[o + 2] + tongues[o + 6] * v * v + Math.sin(an) * rad;
+          col[vi * 4] = ca.r; col[vi * 4 + 1] = ca.g; col[vi * 4 + 2] = ca.b; col[vi * 4 + 3] = al;
+          if (j < NV && s < SEG) idx.push(vi, vi + ring, vi + 1, vi + 1, vi + ring, vi + ring + 1);
+        }
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 4));
+    g.setIndex(idx);
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+    let m = MDL_VAR.get('vp|flame');
+    if (!m) {
+      m = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
+      m.name = 'vp|flame';
+      MDL_VAR.set('vp|flame', m);
+    }
+    e = { geometry: g, materials: [m] };
+    MDL_GEO.set(key, e);
+  }
+  const mesh = new THREE.Mesh(e.geometry, e.materials[0]);
+  mesh.name = 'flame';
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  return mesh;
+}
+
+// Flicker of one flame mesh around its base scale s (ph = per-flame phase; spin = radially symmetric flames only).
+function MDL_flicker(f, t, s, ph, spin) {
+  const a = Math.sin(t * 13.1 + ph) * 0.5 + Math.sin(t * 22.7 + ph * 1.7) * 0.3 + Math.sin(t * 6.3 + ph * 0.6) * 0.2;
+  f.scale.set(s * (1 + a * 0.1), s * (1 + a * 0.2 + Math.sin(t * 9.1 + ph) * 0.07), s * (1 - a * 0.08));
+  if (spin) f.rotation.y = t * 2.3 + ph;
+  f.rotation.z = Math.sin(t * 7.4 + ph) * 0.06;
+}
+
+// Village palette: cached variants of the core materials (warm, not too dark).
+function MDL_vpDark() { return MDL_variant('woodDark', null, false, 1.9); }                 // tarred / weathered timber
+function MDL_vpCloth(hex) { return MDL_variant('cloth', hex, true, 2.9); }                   // dyed homespun, double-sided
+function MDL_vpCream() { return MDL_variant('cloth', 0xe2d6b4, true, 2.3); }
+function MDL_vpThatch() { return MDL_variant('thatch', 0xb09a72, true, 1.2); }                // roofs and hay
+
+function MDL_prop(kind, sx, sy, sz) {
+  const group = new THREE.Group();
+  group.name = 'prop:' + kind;
+  return { group, kind, size: { x: sx, y: sy, z: sz }, solids: [], blockers: [], anchors: {}, flames: [], update: MDL_NOOP };
+}
+
+// Collision circles along a segment (both ends included), at most `step` apart.
+function MDL_chain(list, x0, z0, x1, z1, r, step) {
+  const dx = x1 - x0, dz = z1 - z0, n = Math.max(1, Math.ceil(Math.sqrt(dx * dx + dz * dz) / step));
+  for (let i = 0; i <= n; i++) list.push({ x: x0 + dx * i / n, z: z0 + dz * i / n, r });
+}
+
+function MDL_blocker(list, x, y, z, hx, hy, hz, ry, tag) { list.push({ x, y, z, hx, hy, hz, ry: ry || 0, tag: tag || 'wall' }); }
+
+// Standing barrel, origin = bottom centre.
+function MDL_vpBarrel(b, r, h, WOOD, HOOP) {
+  b.m(WOOD).lathe([r * 0.8, 0, r * 0.95, h * 0.2, r, h * 0.5, r * 0.95, h * 0.8, r * 0.8, h], 10, 0, 0, 0);
+  b.cyl(r * 0.77, r * 0.77, 0.03, 0, h - 0.05, 0, 0, 0, 0, 10);
+  b.cyl(r * 0.77, r * 0.77, 0.03, 0, 0.05, 0, 0, 0, 0, 10);
+  b.m(HOOP);
+  b.cyl(r * 0.93, r * 0.875, h * 0.07, 0, h * 0.12, 0, 0, 0, 0, 10, true);
+  b.cyl(r * 0.875, r * 0.93, h * 0.07, 0, h * 0.88, 0, 0, 0, 0, 10, true);
+  b.cyl(r * 1.005, r * 0.99, h * 0.06, 0, h * 0.37, 0, 0, 0, 0, 10, true);
+  b.cyl(r * 0.99, r * 1.005, h * 0.06, 0, h * 0.63, 0, 0, 0, 0, 10, true);
+}
+
+// Crate with corner battens and a diagonal brace, origin = bottom centre.
+function MDL_vpCrate(b, w, h, d, WOOD, TRIM) {
+  const t = 0.055;
+  b.m(WOOD).box(w, h, d, 0, h / 2, 0);
+  b.m(TRIM);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(t, h + 0.012, t, sx * (w / 2 - t / 2 + 0.014), h / 2, sz * (d / 2 - t / 2 + 0.014));
+  for (const sz of [-1, 1]) {
+    b.box(w - t, t, 0.022, 0, h - t / 2, sz * (d / 2 + 0.004));
+    b.box(w - t, t, 0.022, 0, t / 2, sz * (d / 2 + 0.004));
+    b.beam(-w / 2 + t, t, sz * (d / 2 + 0.004), w / 2 - t, h - t, sz * (d / 2 + 0.004), t, 0.02);
+  }
+  for (const sx of [-1, 1]) {
+    b.box(0.022, t, d - t, sx * (w / 2 + 0.004), h - t / 2, 0);
+    b.box(0.022, t, d - t, sx * (w / 2 + 0.004), t / 2, 0);
+  }
+}
+
+// Light round shield facing +Z: style 0 = plain, 1 = halves, 2 = quarters (A / B = painted materials).
+function MDL_vpShield(b, r, A, B, style, IRON) {
+  if (!style) b.m(A).cyl(r, r, 0.04, 0, 0, 0, MDL_HPI, 0, 0, 12);
+  else {
+    const n = style === 1 ? 2 : 4;
+    for (let q = 0; q < n; q++) b.m(q % 2 ? B : A).arc(r, r, 0.04, q * MDL_TAU / n + 0.4, MDL_TAU / n, 0, 0, 0, MDL_HPI, 0, 0, n === 2 ? 6 : 3, false);
+  }
+  b.m(IRON);
+  b.sc(1, 1, 0.6).sph(r * 0.22, 0, 0, 0.02, 0, 0, 0, 7, 4);
+  b.ring(r, r * 0.05, 0, 0, 0, MDL_HPI, 0, 0, 12, 3);
+}
+
+// Flat carved dragon head (gable / lintel ornament): profile in the local YZ plane, snout towards +Z, ~1.2 units tall.
+const MDL_DRAGON_OUTLINE = [0, 0, 0.26, 0.3, 0.46, 0.32, 0.78, 0.25, 0.52, 0.43, 0.43, 0.5, 0.56, 0.57, 0.88, 0.6, 0.82, 0.74, 0.52, 0.83,
+  0.4, 0.96, 0.08, 1.22, 0.2, 0.9, -0.02, 0.76, -0.14, 0.36, -0.16, 0];
+function MDL_vpDragonPlate(b, WOOD, EYE, thick) {
+  b.m(WOOD).plate(MDL_DRAGON_OUTLINE, thick, 0, 0, 0, 0, 0);
+  b.m(EYE);
+  b.sph(0.045, thick / 2, 0.7, 0.56, 0, 0, 0, 5, 4);
+  b.sph(0.045, -thick / 2, 0.7, 0.56, 0, 0, 0, 5, 4);
+}
+
+// Futhark-like glyphs as stroke lists [x0, y0, x1, y1, ...] in a unit cell (x -0.5..0.5, y 0..1).
+const MDL_RUNES = [
+  [0, 0, 0, 1, 0, 0.5, 0.36, 0.76, 0, 0.74, 0.36, 1],
+  [-0.28, 0, -0.28, 1, -0.28, 1, 0.28, 0.6, 0.28, 0.6, 0.28, 0],
+  [0, 0, 0, 1, 0, 0.76, 0.34, 0.5, 0.34, 0.5, 0, 0.24],
+  [-0.2, 0, -0.2, 1, -0.2, 1, 0.26, 0.76, 0.26, 0.76, -0.2, 0.52, -0.2, 0.52, 0.3, 0],
+  [0.24, 0.92, -0.2, 0.5, -0.2, 0.5, 0.24, 0.08],
+  [-0.26, 0, -0.26, 1, 0.26, 0, 0.26, 1, -0.26, 0.66, 0.26, 0.34],
+  [0, 0, 0, 1, 0, 1, -0.36, 0.64, 0, 1, 0.36, 0.64],
+  [0, 1, -0.3, 0.62, 0, 1, 0.3, 0.62, 0.3, 0.62, -0.3, 0, -0.3, 0.62, 0.3, 0],
+  [0, 0, 0, 1, 0, 0.5, -0.36, 0.98, 0, 0.5, 0.36, 0.98],
+  [-0.3, 0, -0.3, 1, 0.3, 0, 0.3, 1, -0.3, 1, 0.3, 0.5, 0.3, 1, -0.3, 0.5]
+];
+// One glyph in the plane z = const of the current transform (cell origin x, y; size s; stroke width w; relief d).
+function MDL_vpRune(b, i, x, y, z, s, w, d) {
+  const g = MDL_RUNES[((i % MDL_RUNES.length) + MDL_RUNES.length) % MDL_RUNES.length];
+  for (let k = 0; k < g.length; k += 4) b.beam(x + g[k] * s, y + g[k + 1] * s, z, x + g[k + 2] * s, y + g[k + 3] * s, z, w, d);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Village props
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function MDL_vpBrazier() {
+  const p = MDL_prop('brazier', 1.25, 2.2, 1.25);
+  const mesh = MDL_mesh('vp:brazier', (b) => {
+    b.m('stone');
+    b.cyl(0.56, 0.62, 0.85, 0, -0.165, 0, 0, MDL_E8, 0, 8);
+    b.cyl(0.47, 0.52, 0.1, 0, 0.3, 0, 0, 0, 0, 8);
+    b.m('ironDark');
+    for (let i = 0; i < 3; i++) {
+      const a = i / 3 * MDL_TAU + 0.5, c = Math.cos(a), s = Math.sin(a);
+      b.limb(c * 0.4, 0.33, s * 0.4, c * 0.13, 0.86, s * 0.13, 0.034, 0.028, 5);
+      b.limb(c * 0.13, 0.86, s * 0.13, c * 0.34, 1.12, s * 0.34, 0.028, 0.026, 5);
+      b.sph(0.05, c * 0.4, 0.37, s * 0.4, 0, 0, 0, 5, 3);
+    }
+    b.ring(0.15, 0.022, 0, 0.86, 0, 0, 0, 0, 8, 3);
+    b.lathe([0.06, 0.9, 0.26, 0.95, 0.4, 1.08, 0.46, 1.24, 0.49, 1.26], 10, 0, 0, 0);
+    b.ring(0.48, 0.028, 0, 1.255, 0, 0, 0, 0, 12, 4);
+    for (const s of [-1, 1]) b.ring(0.07, 0.014, s * 0.5, 1.1, 0, 0, 0, MDL_HPI + s * 0.3, 7, 3);
+    b.m('ember');
+    b.sc(1, 0.36, 1).dome(0.445, 0, 1.19, 0, 0, 0, 0, 9, 3);
+    for (let i = 0; i < 6; i++) {
+      const a = i * 1.9, q = 0.1 + MDL_rnd(i) * 0.2;
+      b.sc(1, 0.7, 1.2).sph(0.085 + MDL_rnd(i + 9) * 0.03, Math.cos(a) * q, 1.31, Math.sin(a) * q, 0, a, 0, 5, 3);
+    }
+  }, false);
+  const flame = MDL_flameMesh('vp:flame', MDL_FLAME_STD);
+  flame.position.set(0, 1.27, 0);
+  p.group.add(mesh, flame);
+  p.flames.push(flame);
+  p.solids.push({ x: 0, z: 0, r: 0.58 });
+  p.anchors.flame = { x: 0, y: 1.3, z: 0, ry: 0 };
+  const ph = Math.random() * 20;
+  p.update = (dt, t) => { MDL_flicker(flame, t > 0 ? t : 0, 0.95, ph, true); };
+  p.update(0, 0);
+  return p;
+}
+
+function MDL_vpTorch() {
+  const p = MDL_prop('torch', 0.7, 3.15, 0.7);
+  const mesh = MDL_mesh('vp:torch', (b) => {
+    b.m(MDL_vpDark());
+    b.cyl(0.045, 0.062, 3.0, 0, 0.8, 0, 0, 0, 0, 6);
+    for (let i = 0; i < 3; i++) {
+      const a = i / 3 * MDL_TAU + 0.3;
+      b.limb(Math.cos(a) * 0.3, -0.1, Math.sin(a) * 0.3, Math.cos(a) * 0.03, 0.62, Math.sin(a) * 0.03, 0.04, 0.032, 5);
+    }
+    b.ring(0.07, 0.016, 0, 0.6, 0, 0, 0, 0, 8, 3);
+    b.cyl(0.1, 0.065, 0.3, 0, 2.38, 0, 0, 0, 0, 7);
+    b.ring(0.085, 0.016, 0, 2.3, 0, 0.15, 0, 0, 8, 3);
+    b.ring(0.098, 0.016, 0, 2.44, 0, -0.12, 0, 0.1, 8, 3);
+    for (let i = 0; i < 4; i++) {
+      const a = i / 4 * MDL_TAU;
+      b.limb(Math.cos(a) * 0.075, 2.24, Math.sin(a) * 0.075, Math.cos(a) * 0.125, 2.6, Math.sin(a) * 0.125, 0.012, 0.012, 4);
+    }
+    b.m('ember').sc(1, 0.75, 1).sph(0.1, 0, 2.54, 0, 0, 0, 0, 7, 4);
+  }, false);
+  const flame = MDL_flameMesh('vp:flame', MDL_FLAME_STD);
+  flame.position.set(0, 2.56, 0);
+  p.group.add(mesh, flame);
+  p.flames.push(flame);
+  p.solids.push({ x: 0, z: 0, r: 0.22 });
+  p.anchors.flame = { x: 0, y: 2.6, z: 0, ry: 0 };
+  const ph = Math.random() * 20;
+  p.update = (dt, t) => { MDL_flicker(flame, t > 0 ? t : 0, 0.52, ph, true); };
+  p.update(0, 0);
+  return p;
+}
+
+function MDL_vpBarrels(o) {
+  const v = ((o.variant | 0) % 3 + 3) % 3;
+  const p = MDL_prop('barrels', v === 2 ? 1.5 : 1.8, v === 1 ? 1.55 : 1.0, v === 2 ? 1.0 : 1.5);
+  const L = [
+    [[-0.38, 0.1, 0.34, 0.9, 0], [0.4, -0.12, 0.3, 0.8, 1], [0.02, 0.55, 0.24, 0.6, 2]],
+    [[-0.4, -0.2, 0.34, 0.9, 0], [0.36, -0.22, 0.34, 0.9, 1], [0.0, 0.42, 0.32, 0.85, 2]],
+    [[-0.3, 0, 0.36, 0.95, 0], [0.42, 0.1, 0.22, 0.42, 3]]
+  ][v];
+  const mesh = MDL_mesh('vp:barrels:' + v, (b) => {
+    for (const q of L) {
+      b.push(q[0], -0.03, q[1], 0, q[4] * 1.7, 0);
+      if (q[4] === 3) {                                        // open bucket
+        b.m('plank').cyl(q[2], q[2] * 0.86, q[3], 0, q[3] / 2, 0, 0, 0, 0, 9, true);
+        b.cyl(q[2] * 0.84, q[2] * 0.84, 0.03, 0, 0.08, 0, 0, 0, 0, 9);
+        b.m('ironDark').cyl(q[2] * 1.02, q[2] * 1.0, 0.04, 0, q[3] * 0.82, 0, 0, 0, 0, 9, true);
+        b.cyl(q[2] * 0.92, q[2] * 0.9, 0.04, 0, q[3] * 0.22, 0, 0, 0, 0, 9, true);
+        b.ring(q[2] * 0.95, 0.012, 0, q[3] + 0.02, 0, MDL_HPI - 0.5, 0, 0, 8, 3);
+      } else MDL_vpBarrel(b, q[2], q[3], 'plank', 'ironDark');
+      b.pop();
+    }
+    if (v === 1) {                                             // a keg lying on top of the three
+      b.push(-0.02, 1.12, -0.02, 0, 0.4, MDL_HPI);
+      b.push(0, -0.36, 0, 0, 0, 0);
+      MDL_vpBarrel(b, 0.27, 0.72, 'plank', 'ironDark');
+      b.pop(); b.pop();
+    }
+  }, true);
+  p.group.add(mesh);
+  for (const q of L) p.solids.push({ x: q[0], z: q[1], r: q[2] + 0.04 });
+  return p;
+}
+
+function MDL_vpCrates(o) {
+  const v = ((o.variant | 0) % 2 + 2) % 2;
+  const p = MDL_prop('crates', 1.9, v ? 1.45 : 1.3, 1.3);
+  const L = v
+    ? [[-0.42, 0, 0, 0.8, 0.7, 0.8, 0.1], [0.44, 0.05, 0, 0.75, 0.6, 0.75, -0.2], [0.02, 0.0, 0.7, 0.7, 0.62, 0.7, 0.45]]
+    : [[-0.3, 0, 0, 0.95, 0.8, 0.9, 0.12], [0.55, 0.2, 0, 0.6, 0.5, 0.6, -0.3], [-0.25, -0.02, 0.8, 0.6, 0.48, 0.6, 0.6]];
+  const mesh = MDL_mesh('vp:crates:' + v, (b) => {
+    for (const q of L) {
+      b.push(q[0], q[2] - (q[2] > 0 ? 0 : 0.03), q[1], 0, q[6], 0);
+      MDL_vpCrate(b, q[3], q[4], q[5], 'plank', MDL_vpDark());
+      b.pop();
+    }
+  }, true);
+  p.group.add(mesh);
+  for (const q of L) if (q[2] === 0) p.solids.push({ x: q[0], z: q[1], r: Math.max(q[3], q[5]) * 0.6 });
+  return p;
+}
+
+function MDL_vpBench() {
+  const p = MDL_prop('bench', 2.0, 0.5, 0.5);
+  const mesh = MDL_mesh('vp:bench', (b) => {
+    b.m('wood');
+    b.box(2.0, 0.09, 0.44, 0, 0.455, 0);
+    b.sc(1, 0.5, 1).cyl(0.2, 0.2, 1.7, 0, 0.36, 0, 0, 0, MDL_HPI, 7);
+    for (const s of [-1, 1]) {
+      b.cyl(0.11, 0.13, 0.6, s * 0.72, 0.1, 0.1, 0.12, 0, 0, 6);
+      b.cyl(0.11, 0.13, 0.6, s * 0.72, 0.1, -0.1, -0.12, 0, 0, 6);
+    }
+  }, true);
+  p.group.add(mesh);
+  MDL_chain(p.solids, -0.65, 0, 0.65, 0, 0.36, 0.66);
+  return p;
+}
+
+function MDL_vpBanner(o) {
+  const hex = typeof o.color === 'number' ? o.color : 0xa8322a;
+  const p = MDL_prop('banner', 1.3, 4.9, 0.5);
+  const pole = MDL_mesh('vp:bannerPole', (b) => {
+    b.m(MDL_vpDark());
+    b.cyl(0.05, 0.075, 5.3, 0, 2.05, 0, 0, 0, 0, 6);
+    b.limb(-0.62, 4.36, 0.06, 0.62, 4.36, 0.06, 0.035, 0.035, 5);
+    b.cone(0.07, 0.24, 0, 4.82, 0, 0, 0, 0, 5);
+    b.ring(0.06, 0.018, 0, 4.36, 0.03, MDL_HPI, 0, 0, 7, 3);
+    for (let i = 0; i < 3; i++) {
+      const a = i / 3 * MDL_TAU;
+      b.limb(Math.cos(a) * 0.34, -0.1, Math.sin(a) * 0.34, Math.cos(a) * 0.04, 0.6, Math.sin(a) * 0.04, 0.045, 0.035, 5);
+    }
+  }, true);
+  const cloth = MDL_mesh('vp:bannerCloth:' + hex, (b) => {
+    const A = MDL_vpCloth(hex), B = MDL_vpCream();
+    // pivot = the cross bar; the cloth hangs along -Y with a swallow tail
+    b.m(A).sheet(4, 6, (u, v, out) => {
+      const tail = v === 1 ? Math.abs(u - 0.5) * 0.7 - 0.02 : 0;
+      out.set((u - 0.5) * 1.04, -v * 2.1 - tail * 0.9, Math.sin(v * 2.6) * 0.07 + Math.sin(u * 3.1) * 0.03 * v);
+    }, 1.3, 2.6);
+    b.m(B);
+    for (const z of [0.022, -0.022]) {
+      b.box(1.04, 0.09, 0.006, 0, -0.16, z + 0.02);
+      b.box(1.04, 0.05, 0.006, 0, -1.72, z - 0.02);
+      b.ring(0.24, 0.035, 0, -0.95, z + 0.045, MDL_HPI, 0, 0, 10, 3);
+      MDL_vpRune(b, 6, 0, -1.2, z + 0.045, 0.5, 0.06, 0.008);
+    }
+  }, false);
+  cloth.position.set(0, 4.36, 0.1);
+  p.group.add(pole, cloth);
+  p.solids.push({ x: 0, z: 0, r: 0.2 });
+  p.anchors.top = { x: 0, y: 4.9, z: 0, ry: 0 };
+  const ph = Math.random() * 10;
+  p.update = (dt, t) => {
+    t = t > 0 ? t : 0;
+    cloth.rotation.x = 0.05 + Math.sin(t * 1.3 + ph) * 0.07 + Math.sin(t * 2.9 + ph * 2) * 0.025;
+    cloth.rotation.y = Math.sin(t * 0.8 + ph) * 0.1;
+  };
+  p.update(0, 0);
+  return p;
+}
+
+function MDL_vpRack() {
+  const p = MDL_prop('rack', 3.2, 2.3, 1.3);
+  const mesh = MDL_mesh('vp:rack', (b) => {
+    b.m('wood');
+    for (const s of [-1, 1]) {
+      b.limb(s * 1.4, -0.2, 0.55, s * 1.4, 2.25, -0.06, 0.05, 0.04, 5);
+      b.limb(s * 1.4, -0.2, -0.55, s * 1.4, 2.25, 0.06, 0.05, 0.04, 5);
+      b.limb(s * 1.4, 0.95, 0.3, s * 1.4, 0.95, -0.3, 0.03, 0.03, 4);
+    }
+    b.limb(-1.6, 2.08, 0, 1.6, 2.08, 0, 0.04, 0.035, 5);
+    b.limb(-1.5, 1.2, 0.2, 1.5, 1.2, 0.2, 0.03, 0.03, 5);
+    // stretching frame for the pelt
+    b.limb(-0.2, 0.25, -0.3, -0.2, 1.75, -0.14, 0.025, 0.025, 4);
+    b.limb(1.15, 0.25, -0.3, 1.15, 1.75, -0.14, 0.025, 0.025, 4);
+    b.limb(-0.25, 1.7, -0.145, 1.2, 1.7, -0.145, 0.025, 0.025, 4);
+    b.limb(-0.25, 0.4, -0.285, 1.2, 0.4, -0.285, 0.025, 0.025, 4);
+    // stockfish in pairs on the top pole
+    b.m('hide');
+    for (let i = 0; i < 6; i++) {
+      const x = -1.2 + i * 0.3 + (i % 2) * 0.04, len = 0.5 + MDL_rnd(i) * 0.14, tw = (MDL_rnd(i + 3) - 0.5) * 0.7;
+      b.push(x, 2.04, 0, 0, tw, 0);
+      b.sc(0.3, 1, 1).sph(0.1, 0, -len * 0.42 - 0.04, 0, 0, 0, 0, 6, 5);
+      b.sc(0.3, 1, 1).cone(0.085, len * 0.5, 0, -len * 0.7 - 0.02, 0, Math.PI, 0, 0, 5);
+      b.sc(0.14, 1, 1).cone(0.1, 0.16, 0, -len - 0.07, 0, 0, 0, 0, 4);
+      b.limb(0, 0, 0, 0, -0.06, 0, 0.012, 0.012, 4);
+      b.pop();
+    }
+    b.m(MDL_variant('fur', null, true));
+    b.sheet(4, 4, (u, v, out) => {
+      const w = 1.05 + Math.sin(v * Math.PI) * 0.12 + (v === 0 || v === 1 ? ((Math.round(u * 4) & 1) ? 0.0 : 0.14) : 0);
+      out.set(0.475 + (u - 0.5) * w * (0.86 + 0.14 * Math.abs(v * 2 - 1)), 0.5 + v * 1.12, -0.27 + v * 0.115 + Math.sin(u * Math.PI) * 0.03);
+    }, 1.4, 1.4);
+  }, true);
+  p.group.add(mesh);
+  MDL_chain(p.solids, -1.3, 0, 1.3, 0, 0.42, 0.66);
+  return p;
+}
+
+function MDL_vpWell() {
+  const p = MDL_prop('well', 2.3, 3.0, 2.3);
+  const ROOF = MDL_variant('plank', 0x9a7858, false, 1.5);
+  const mesh = MDL_mesh('vp:well', (b) => {
+    b.m('stone');
+    b.lathe([0.68, 0.3, 0.68, 0.86, 0.98, 0.86, 1.04, 0.72, 1.06, -0.5], 10, 0, 0, 0);
+    for (let i = 0; i < 10; i++) {
+      const a = (i + 0.5) / 10 * MDL_TAU;
+      b.box(0.5, 0.1, 0.36, Math.sin(a) * 0.84, 0.9, Math.cos(a) * 0.84, 0, a, 0);
+    }
+    b.m(MDL_vpDark());
+    for (const s of [-1, 1]) {
+      b.box(0.16, 3.1, 0.16, s * 1.0, 1.05, 0);
+      b.beam(s * 1.0, 1.5, 0.08, s * 1.0, 2.5, 0.75, 0.09, 0.09);
+      b.beam(s * 1.0, 1.5, -0.08, s * 1.0, 2.5, -0.75, 0.09, 0.09);
+    }
+    b.cyl(0.09, 0.09, 2.3, 0, 1.72, 0, 0, 0, MDL_HPI, 7);
+    b.limb(1.15, 1.72, 0, 1.33, 1.72, 0, 0.03, 0.03, 5);
+    b.limb(1.33, 1.72, 0, 1.33, 1.45, 0.12, 0.03, 0.03, 5);
+    b.limb(1.33, 1.45, 0.12, 1.5, 1.45, 0.12, 0.03, 0.03, 5);
+    b.box(2.4, 0.1, 0.12, 0, 2.6, 0);
+    b.cyl(0.19, 0.16, 0.3, 0.1, 1.18, 0, 0, 0, 0, 8, true);
+    b.cyl(0.155, 0.155, 0.03, 0.1, 1.06, 0, 0, 0, 0, 8);
+    b.m(ROOF);
+    for (const s of [-1, 1]) {
+      for (let k = 0; k < 3; k++) b.box(2.56 - k * 0.04, 0.06, 0.4, 0, 2.3 + k * 0.2, s * (0.78 - k * 0.27), s * 0.62, 0, 0);
+    }
+    b.m('rope');
+    b.cyl(0.12, 0.12, 0.5, 0.1, 1.72, 0, 0, 0, MDL_HPI, 8);
+    b.limb(0.1, 1.62, 0, 0.1, 1.36, 0, 0.014, 0.014, 4);
+    b.ring(0.165, 0.012, 0.1, 1.34, 0, MDL_HPI, 0, 0, 8, 3);
+    b.m(Mats.color(0x13232b, { rough: 0.15 }));
+    b.cyl(0.69, 0.69, 0.02, 0, 0.36, 0, 0, 0, 0, 10);
+  }, false);
+  mesh.receiveShadow = true;
+  const proxy = MDL_shadowProxy('vp:well:shadow', (b) => {
+    b.cyl(0.95, 1.0, 1.2, 0, 0.2, 0, 0, 0, 0, 8);
+    b.box(0.12, 2.6, 0.12, -1.0, 1.3, 0); b.box(0.12, 2.6, 0.12, 1.0, 1.3, 0);
+    b.box(2.4, 0.3, 1.5, 0, 2.2, 0);
+  });
+  p.group.add(mesh, proxy);
+  p.solids.push({ x: 0, z: 0, r: 1.12 });
+  return p;
+}
+
+function MDL_vpStall(o) {
+  const hex = typeof o.color === 'number' ? o.color : 0xa8322a;
+  const p = MDL_prop('stall', 3.5, 2.9, 2.6);
+  const mesh = MDL_mesh('vp:stall:' + hex, (b) => {
+    const A = MDL_vpCloth(hex), B = MDL_vpCream();
+    b.m(MDL_vpDark());
+    for (const s of [-1, 1]) {
+      b.box(0.12, 2.75, 0.12, s * 1.55, 1.07, 1.0);
+      b.box(0.12, 3.2, 0.12, s * 1.55, 1.3, -1.0);
+      b.beam(s * 1.55, 2.4, 1.0, s * 1.55, 2.86, -1.0, 0.09, 0.09);
+      b.beam(s * 1.55, 0.5, -1.0, s * 1.55, 1.5, 0.0, 0.07, 0.07);
+    }
+    b.box(3.3, 0.1, 0.1, 0, 2.42, 1.0);
+    b.box(3.3, 0.1, 0.1, 0, 2.88, -1.0);
+    for (const x of [-1.35, 0, 1.35]) b.box(0.1, 1.0, 0.1, x, 0.45, 0.55);
+    for (const x of [-1.35, 1.35]) b.box(0.1, 1.0, 0.1, x, 0.45, -0.1);
+    // pottery
+    b.lathe([0.07, 0, 0.13, 0.08, 0.15, 0.2, 0.09, 0.3, 0.07, 0.36, 0.09, 0.4], 8, -1.15, 1.02, 0.1, 0, 0, 0);
+    b.lathe([0.06, 0, 0.1, 0.06, 0.11, 0.15, 0.07, 0.22, 0.08, 0.26], 8, -0.88, 1.02, 0.32, 0, 0, 0);
+    b.lathe([0.09, 0, 0.17, 0.06, 0.19, 0.1], 8, -0.55, 1.02, 0.08, 0, 0, 0);
+    b.m('plank');
+    b.box(3.2, 0.07, 0.95, 0, 0.985, 0.22);
+    b.box(3.1, 0.6, 0.05, 0, 0.6, 0.66);
+    b.box(3.1, 0.05, 0.6, 0, 0.3, 0.2);
+    // baskets / trays with wares
+    b.cyl(0.26, 0.2, 0.2, 0.2, 1.12, 0.28, 0, 0, 0, 9, true);
+    b.cyl(0.26, 0.2, 0.2, 0.85, 1.12, 0.14, 0, 0, 0, 9, true);
+    b.box(0.5, 0.05, 0.36, 1.25, 1.045, 0.45, 0, 0.2, 0);
+    for (let i = 0; i < 4; i++) b.sc(1, 0.55, 0.62).sph(0.14, 1.12 + (i % 2) * 0.24, 1.13, 0.38 + (i >> 1) * 0.14, 0, 0.5 + i, 0, 6, 4);   // loaves
+    MDL_vpBarrel(b.push(1.1, -0.03, -0.62, 0, 0.6, 0), 0.3, 0.8, 'plank', MDL_vpDark());
+    b.pop();
+    b.m(A);
+    for (let i = 0; i < 9; i++) {                             // apples
+      const a = i * 2.4, q = 0.05 + (i % 3) * 0.06;
+      b.sph(0.062, 0.2 + Math.cos(a) * q, 1.21 + (i % 2) * 0.05, 0.28 + Math.sin(a) * q, 0, 0, 0, 5, 4);
+    }
+    for (let i = 0; i < 6; i++) {                             // awning stripes
+      b.m(i % 2 ? B : A).sheet(1, 4, (u, v, out) => {
+        const x = -1.72 + (i + u) * (3.44 / 6), sag = Math.sin(v * Math.PI) * 0.09 + Math.sin(((i + u) / 6) * Math.PI) * 0.05 * Math.sin(v * Math.PI);
+        const drop = v === 1 ? 0.16 + (u === 0 || u === 1 ? 0 : 0.0) : 0;
+        out.set(x, 2.98 - v * 0.52 - sag - drop * 0.9, -1.12 + v * 2.32 + drop * 0.25);
+      }, 0.7, 2.8);
+      b.m(i % 2 ? B : A).sheet(1, 1, (u, v, out) => {       // scalloped valance
+        const x = -1.72 + (i + u) * (3.44 / 6);
+        out.set(x, 2.3 - v * (0.26 - Math.abs(u - 0.5) * 0.0) - (v === 1 ? (0.5 - Math.abs(u - 0.5)) * 0.0 : 0), 1.245 + v * 0.02);
+      }, 0.7, 0.4);
+    }
+    b.m(B);
+    b.sc(1, 0.8, 1).sph(0.25, -0.75, 0.2, -0.55, 0, 0, 0, 7, 5);     // sacks behind the counter
+    b.sc(1, 0.8, 1).sph(0.22, -0.35, 0.17, -0.7, 0, 1, 0, 7, 5);
+    b.sc(0.9, 0.7, 0.9).sph(0.2, -0.6, 0.45, -0.66, 0.3, 0, 0, 7, 5);
+    b.sc(1, 0.35, 1).dome(0.22, 0.85, 1.19, 0.14, 0, 0, 0, 8, 3);    // flour / grain heap in the second basket
+  }, false);
+  mesh.receiveShadow = true;
+  const proxy = MDL_shadowProxy('vp:stall:shadow', (b) => {
+    b.box(3.3, 0.3, 2.3, 0, 2.42, 0.02, 0.22, 0, 0);
+    b.box(3.1, 0.95, 0.9, 0, 0.5, 0.22);
+    for (const s of [-1, 1]) { b.box(0.1, 2.3, 0.1, s * 1.55, 1.15, 1.0); b.box(0.1, 2.7, 0.1, s * 1.55, 1.35, -1.0); }
+  });
+  p.group.add(mesh, proxy);
+  MDL_chain(p.solids, -1.25, 0.25, 1.25, 0.25, 0.58, 0.84);
+  p.solids.push({ x: -1.55, z: -1.0, r: 0.2 }, { x: 1.55, z: -1.0, r: 0.2 }, { x: 1.1, z: -0.62, r: 0.36 });
+  p.anchors.npc = { x: -0.1, y: 0, z: -0.62, ry: 0 };
+  p.anchors.front = { x: 0, y: 0, z: 1.7, ry: Math.PI };
+  return p;
+}
+
+// Iron-bound treasure chest. update(dt, t, { open }) swings the lid; once open the hoard is "taken" (sinks to a few coins).
+function MDL_vpChest(o) {
+  const p = MDL_prop('treasureChest', 1.05, 0.78, 0.66);
+  const body = MDL_mesh('vp:chest:body', (b) => {
+    b.m('wood');
+    b.box(1.0, 0.05, 0.6, 0, 0.045, 0);
+    b.box(1.0, 0.4, 0.045, 0, 0.24, 0.2775);
+    b.box(1.0, 0.4, 0.045, 0, 0.24, -0.2775);
+    b.box(0.045, 0.4, 0.51, 0.4775, 0.24, 0);
+    b.box(0.045, 0.4, 0.51, -0.4775, 0.24, 0);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(0.09, 0.07, 0.09, sx * 0.44, -0.0, sz * 0.25);
+    b.m('ironDark');
+    for (const x of [-0.36, 0, 0.36]) {
+      b.box(0.075, 0.4, 0.012, x, 0.24, 0.305);
+      b.box(0.075, 0.4, 0.012, x, 0.24, -0.305);
+      b.box(0.075, 0.012, 0.62, x, 0.02, 0);
+    }
+    for (const sx of [-1, 1]) {
+      b.box(0.012, 0.075, 0.6, sx * 0.505, 0.4, 0);
+      b.box(0.012, 0.075, 0.6, sx * 0.505, 0.09, 0);
+      b.ring(0.07, 0.014, sx * 0.525, 0.25, 0, 0, 0, MDL_HPI, 8, 3);
+      for (const sz of [-1, 1]) b.box(0.03, 0.42, 0.03, sx * 0.495, 0.24, sz * 0.295);
+    }
+    b.box(0.15, 0.17, 0.02, 0, 0.33, 0.315);
+    b.m('gold');
+    b.box(0.05, 0.07, 0.012, 0, 0.32, 0.328);
+    for (const x of [-0.36, 0.36]) for (const y of [0.1, 0.38]) b.sph(0.02, x, y, 0.312, 0, 0, 0, 5, 3);
+  }, false);
+  const lid = MDL_mesh('vp:chest:lid', (b) => {
+    // pivot = hinge line at the upper back edge; closed lid extends towards +Z
+    b.m('wood');
+    b.sc(0.62, 1, 1).arc(0.3, 0.3, 1.0, 0, Math.PI, 0, 0.0, 0.3, 0, 0, MDL_HPI, 7, false);
+    b.box(1.0, 0.03, 0.6, 0, 0.012, 0.3);
+    b.m('ironDark');
+    for (const x of [-0.36, 0, 0.36]) b.sc(0.635, 1, 1).arc(0.308, 0.308, 0.075, 0, Math.PI, x, 0.0, 0.3, 0, 0, MDL_HPI, 7, true);
+    for (const sx of [-1, 1]) b.sc(0.63, 1, 1).arc(0.306, 0.306, 0.02, 0, Math.PI, sx * 0.495, 0.0, 0.3, 0, 0, MDL_HPI, 7, false);
+    b.box(0.12, 0.09, 0.02, 0, 0.0, 0.612);
+    b.box(1.0, 0.03, 0.014, 0, 0.012, 0.606);
+  }, false);
+  lid.position.set(0, 0.44, -0.3);
+  const gold = MDL_mesh('vp:chest:gold', (b) => {
+    b.m('gold');
+    b.sheet(5, 3, (u, v, out) => {
+      const hgt = 0.2 + Math.sin(u * 3.1) * Math.sin(v * 3.1) * 0.13 + Math.sin(u * 17) * 0.015 + Math.cos(v * 13) * 0.012;
+      out.set((u - 0.5) * 0.9, hgt, (0.5 - v) * 0.5);
+    }, 1.5, 1);
+    for (let i = 0; i < 16; i++) {
+      const x = (MDL_rnd(i) - 0.5) * 0.74, z = (MDL_rnd(i + 20) - 0.5) * 0.38;
+      const hy = 0.2 + Math.sin((x / 0.9 + 0.5) * 3.1) * Math.sin((0.5 - z / 0.5) * 3.1) * 0.13;
+      b.cyl(0.045, 0.045, 0.014, x, hy + 0.012, z, (MDL_rnd(i + 40) - 0.5) * 1.2, i, (MDL_rnd(i + 60) - 0.5) * 1.2, 7);
+    }
+    b.lathe([0.04, 0, 0.012, 0.03, 0.012, 0.08, 0.05, 0.11, 0.06, 0.17], 7, 0.24, 0.3, 0.02, 0.5, 0, 0.3);
+    b.ring(0.08, 0.014, -0.22, 0.34, -0.03, 0.9, 0.3, 0, 9, 3);
+  }, false);
+  gold.position.set(0, 0.07, 0);
+  const glint = MDL_mesh('vp:chest:glint', (b) => {
+    b.m(Mats.basic(0xfff3c4));
+    for (let i = 0; i < 3; i++) {
+      b.sc(0.12, 1, 0.12).sph(0.19, 0, 0, 0, i === 1 ? MDL_HPI : 0, 0, i === 2 ? MDL_HPI : 0, 4, 2);
+    }
+  }, false);
+  glint.position.set(0.05, 0.62, 0.04);
+  glint.visible = false;
+  p.group.add(body, lid, gold, glint, MDL_shadowProxy('vp:chest:shadow', (b) => { b.box(0.96, 0.62, 0.56, 0, 0.33, 0); }));
+  p.solids.push({ x: 0, z: 0, r: 0.5 });
+  p.anchors.front = { x: 0, y: 0, z: 1.1, ry: Math.PI };
+  let k = o.open ? 1 : 0, vel = 0, taken = k, sp = 0, tt = 0, openT = o.open ? 9 : 0;
+  const apply = () => {
+    lid.rotation.x = -1.95 * k;
+    gold.scale.y = 1 - 0.8 * taken;
+    const s = sp * (0.55 + 0.45 * Math.sin(tt * 9)) * (1 - taken * 0.7);
+    glint.visible = s > 0.03;
+    if (glint.visible) { glint.scale.setScalar(s); glint.rotation.set(tt * 1.3, tt * 2.1, 0); }
+  };
+  p.update = (dt, t, st) => {
+    dt = dt > 0 ? dt : 0;
+    const open = !!(st && st.open);
+    // spring-damped lid (settles with a small bounce); large dt snaps
+    if (dt > 0.5) { k = open ? 1 : 0; vel = 0; taken = k; sp = 0; openT = open ? 9 : 0; }
+    else {
+      const n = Math.max(1, Math.ceil(dt / 0.02)), h = dt / n;
+      for (let i = 0; i < n; i++) { vel += ((open ? 1 : 0) - k) * 60 * h - vel * 9 * h; k += vel * h; }
+      if (k > 1.04) { k = 1.04; vel = -vel * 0.3; } else if (k < 0) { k = 0; vel = 0; }
+      openT = open ? openT + dt : 0;
+      taken = damp(taken, openT > 1.6 ? 1 : 0, 1.5, dt);
+      sp = damp(sp, open && k > 0.3 && taken < 0.85 ? 1 : 0, 6, dt);
+    }
+    tt += dt;
+    apply();
+  };
+  apply();
+  return p;
+}
+
+// Rune monolith on a stepped base. The rune material is per instance: update(dt, t, { ready }) pulses it
+// (calm blue normally, bright gold while a quest reward is waiting).
+function MDL_vpQuestStone() {
+  const p = MDL_prop('questStone', 5.4, 3.75, 5.4);
+  const RING = [];
+  for (let i = 1; i < 8; i++) RING.push(i / 8 * MDL_TAU);          // seven small stones; the gap faces +Z
+  const key = 'vp:questStone';
+  const mesh = MDL_mesh(key, (b) => {
+    b.m('stone');
+    b.cyl(1.56, 1.7, 0.75, 0, -0.125, 0, 0, MDL_E8, 0, 8);
+    b.cyl(1.08, 1.2, 0.26, 0, 0.375, 0, 0, MDL_E8, 0, 8);
+    b.box(0.9, 0.12, 0.5, 0, 0.3, 1.25, 0.05, 0, 0);               // offering slab in front
+    b.m('rock');
+    b.taper(1.12, 0.5, 0.8, 0.5, 2.5, 0, 1.72, 0);
+    b.taper(0.8, 0.5, 0.36, 0.42, 0.62, -0.06, 3.27, 0, 0, 0, 0.1);
+    b.taper(0.5, 0.44, 0.2, 0.3, 0.42, 0.2, 3.1, 0, 0, 0, -0.5);
+    b.taper(1.22, 0.62, 1.1, 0.54, 0.22, 0, 0.6, 0);
+    for (let i = 0; i < RING.length; i++) {
+      const a = RING[i], q = MDL_rnd(i + 2);
+      b.push(Math.sin(a) * 2.45, 0, Math.cos(a) * 2.45, (q - 0.5) * 0.16, a, (MDL_rnd(i + 11) - 0.5) * 0.2);
+      b.taper(0.36 + q * 0.1, 0.28, 0.24 + q * 0.06, 0.18, 0.95 + q * 0.3, 0, 0.3 + q * 0.12, 0);
+      b.pop();
+    }
+    b.m('runeBlue');                                               // placeholder: replaced by the per-instance material
+    for (const s of [1, -1]) {
+      b.push(0, 0, 0, 0, s > 0 ? 0 : Math.PI, 0);
+      for (let i = 0; i < 5; i++) MDL_vpRune(b, i + (s > 0 ? 0 : 5), 0, 0.92 + i * 0.4, 0.252, 0.3, 0.045, 0.012);
+      b.ring(0.2, 0.024, 0, 3.14, 0.25, MDL_HPI, 0, 0, 12, 3);
+      b.beam(-0.2, 3.14, 0.252, 0.2, 3.14, 0.252, 0.04, 0.012);
+      b.beam(0, 2.94, 0.252, 0, 3.34, 0.252, 0.04, 0.012);
+      b.pop();
+    }
+    for (const s of [-1, 1]) {                                     // serpent line up the narrow sides
+      const pts = [];
+      for (let i = 0; i <= 8; i++) { const y = 0.9 + i * 0.27; pts.push(s * (lerp(0.56, 0.4, i / 8.5) + 0.004), y, Math.sin(i * 1.6) * 0.12, 0.018); }
+      b.tube(pts, 4, 2, true);
+    }
+    for (let i = 0; i < RING.length; i++) {
+      const a = RING[i], q = MDL_rnd(i + 2);
+      b.push(Math.sin(a) * 2.45, 0, Math.cos(a) * 2.45, 0, a, 0);
+      MDL_vpRune(b, i + 3, 0, 0.42 + q * 0.1, 0.146, 0.24, 0.035, 0.012);
+      b.pop();
+    }
+  }, false);
+  const e = MDL_GEO.get(key), ph = Mats.get('runeBlue');
+  const rune = new THREE.MeshLambertMaterial({ color: 0x0a1e30, emissive: 0x2f9dff, emissiveIntensity: 1.0 });
+  rune.name = 'vp|questRune';
+  mesh.material = e.materials.map((m) => (m === ph ? rune : m));
+  mesh.receiveShadow = true;
+  const proxy = MDL_shadowProxy('vp:questStone:shadow', (b) => {
+    b.taper(1.0, 0.4, 0.7, 0.4, 2.5, 0, 1.72, 0);
+    b.taper(0.7, 0.4, 0.3, 0.3, 0.6, -0.06, 3.25, 0);
+    b.cyl(1.0, 1.1, 0.5, 0, 0.22, 0, 0, MDL_E8, 0, 8);
+  });
+  p.group.add(mesh, proxy);
+  p.solids.push({ x: 0, z: 0, r: 1.5 });
+  for (const a of RING) p.solids.push({ x: Math.sin(a) * 2.45, z: Math.cos(a) * 2.45, r: 0.3 });
+  p.anchors.top = { x: 0, y: 3.75, z: 0, ry: 0 };
+  p.anchors.front = { x: 0, y: 0, z: 2.4, ry: Math.PI };
+  p.runeMaterial = rune;
+  const BLUE = new THREE.Color(0x2f9dff), GOLD = new THREE.Color(0xffb52e), CB = new THREE.Color(0x0a1e30), CG = new THREE.Color(0x3a2606);
+  let k = 0;
+  p.update = (dt, t, st) => {
+    dt = dt > 0 ? dt : 0; t = t > 0 ? t : 0;
+    k = damp(k, st && st.ready ? 1 : 0, 3, dt);
+    rune.emissive.copy(BLUE).lerp(GOLD, k);
+    rune.color.copy(CB).lerp(CG, k);
+    const calm = 0.95 + Math.sin(t * 1.25) * 0.22, hot = 1.9 + Math.sin(t * 4.4) * 0.75 + Math.sin(t * 9.1) * 0.12;
+    rune.emissiveIntensity = lerp(calm, hot, k);
+  };
+  p.update(0, 0, null);
+  return p;
+}
+
+function MDL_vpGangplank(o) {
+  const L = clamp(o.length > 0 ? +o.length : 4.2, 1, 14), W = clamp(o.width > 0 ? +o.width : 1.2, 0.6, 3);
+  const p = MDL_prop('gangplank', W, 0.16, L);
+  const mesh = MDL_mesh('vp:gangplank:' + L.toFixed(2) + ':' + W.toFixed(2), (b) => {
+    const n = Math.max(2, Math.round(W / 0.3)), pw = W / n;
+    b.m('plank');
+    for (let i = 0; i < n; i++) b.box(pw - 0.015, 0.06, L + (MDL_rnd(i) - 0.5) * 0.12, -W / 2 + (i + 0.5) * pw, -0.03 - MDL_rnd(i + 7) * 0.008, L / 2);
+    b.m(MDL_vpDark());
+    for (const s of [-1, 1]) b.box(0.09, 0.1, L - 0.1, s * (W / 2 - 0.1), -0.105, L / 2);
+    const nc = Math.max(2, Math.round(L / 0.5));
+    for (let i = 0; i <= nc; i++) b.box(W + 0.04, 0.035, 0.07, 0, 0.012, 0.12 + (L - 0.24) * i / nc);
+  }, false);
+  mesh.receiveShadow = true;
+  p.group.add(mesh);
+  p.anchors.start = { x: 0, y: 0, z: 0, ry: 0 };
+  p.anchors.end = { x: 0, y: 0, z: L, ry: 0 };
+  return p;
+}
+
+// Palisade run. Straight: { length } along X, centred on the origin, outside = +Z.
+// Curved:  { radius, arc (radians) | length (arc length) } — the origin is the RING CENTRE, the run is centred on +Z.
+function MDL_vpPalisade(o) {
+  const R = o.radius > 0 ? clamp(+o.radius, 4, 400) : 0;
+  let L = o.length > 0 ? +o.length : 8;
+  if (R && o.arc > 0) L = Math.min(+o.arc, MDL_TAU) * R;
+  L = clamp(L, 0.8, R ? MDL_TAU * R : 400);
+  const H = 3.4, n = Math.max(2, Math.round(L / 0.345)), step = L / n;
+  const px = (s, d) => (R ? Math.sin(s / R) * (R + d) : s), pz = (s, d) => (R ? Math.cos(s / R) * (R + d) : d);
+  const p = MDL_prop('palisade', R ? 2 * R * Math.sin(Math.min(MDL_HPI, L / R / 2)) + 0.6 : L, H + 0.36, R ? R * (1 - Math.cos(Math.min(Math.PI, L / R / 2))) + 0.9 : 0.9);
+  const mesh = MDL_mesh('vp:palisade:' + L.toFixed(2) + ':' + R.toFixed(2), (b) => {
+    b.m('wood');
+    for (let i = 0; i < n; i++) {
+      const s = -L / 2 + (i + 0.5) * step, q = MDL_rnd(i * 3.1 + 1), q2 = MDL_rnd(i * 7.7 + 5);
+      const r = 0.177 + q2 * 0.03, h = H - 0.32 + q * 0.62 - (i % 7 === 3 ? 0.22 : 0), d = (MDL_rnd(i * 1.3) - 0.5) * 0.08;
+      const x = px(s, d), z = pz(s, d);
+      b.cyl(r * 0.9, r, h + 0.5, x, (h - 1.3) / 2, z, 0, q * 6, 0, 6, true);
+      b.cone(r * 0.9, 0.46, x, h - 0.17, z, 0, q * 6, 0, 6);
+    }
+    // cross rails and support posts on the inside
+    const ns = Math.max(1, Math.round(L / 2.4));
+    for (let i = 0; i < ns; i++) {
+      const s0 = -L / 2 + 0.1 + (L - 0.2) * i / ns, s1 = -L / 2 + 0.1 + (L - 0.2) * (i + 1) / ns;
+      for (const y of [1.0, 2.4]) b.limb(px(s0, -0.25), y, pz(s0, -0.25), px(s1, -0.25), y + (i % 2 ? 0.03 : -0.03), pz(s1, -0.25), 0.075, 0.07, 5);
+      if (i % 2 === 0) {
+        const sm = (s0 + s1) / 2;
+        b.limb(px(sm, -0.42), -0.6, pz(sm, -0.42), px(sm, -0.4), 2.7, pz(sm, -0.4), 0.11, 0.095, 5);
+        b.limb(px(sm, -1.5), -0.25, pz(sm, -1.5), px(sm, -0.48), 2.1, pz(sm, -0.48), 0.075, 0.07, 5);
+      }
+    }
+  }, true);
+  p.group.add(mesh);
+  const nc = Math.max(1, Math.ceil(L / 0.7));
+  for (let i = 0; i <= nc; i++) { const s = -L / 2 + L * i / nc; p.solids.push({ x: px(s, 0), z: pz(s, 0), r: 0.45 }); }
+  const nb = R ? Math.max(1, Math.ceil(L / Math.min(6, R * 0.35))) : 1;
+  for (let i = 0; i < nb; i++) {
+    const s0 = -L / 2 + L * i / nb, s1 = -L / 2 + L * (i + 1) / nb, sm = (s0 + s1) / 2;
+    const cx = (px(s0, 0) + px(s1, 0)) / 2, cz = (pz(s0, 0) + pz(s1, 0)) / 2;
+    const hl = Math.sqrt((px(s1, 0) - px(s0, 0)) ** 2 + (pz(s1, 0) - pz(s0, 0)) ** 2) / 2;
+    MDL_blocker(p.blockers, cx, 1.75, cz, hl + 0.05, 1.85, 0.3, R ? sm / R : 0, 'palisade');
+  }
+  return p;
+}
+
+// Village gate: two log towers, lintel walkway, open leaves (swung inwards, towards -Z), two banners.
+// Passage along Z through the origin, outside = +Z. Clear width ≈ 4.9 m, clear height 4.8 m; outer width 8.8 m.
+function MDL_vpGate(o) {
+  const hex = typeof o.color === 'number' ? o.color : 0xa8322a;
+  const p = MDL_prop('gate', 8.8, 6.7, 3.9);
+  const TX = 3.55, HINGE = 2.68, OPEN = 1.5;                       // tower centre, hinge x, leaf swing (rad)
+  const mesh = MDL_mesh('vp:gate', (b) => {
+    for (const s of [-1, 1]) {
+      b.m('wood');
+      for (const cx of [-1, 1]) for (const cz of [-1, 1]) {
+        const i = (s + 1) * 2 + (cx + 1) + (cz + 1) / 2, h = 6.0 + MDL_rnd(i) * 0.4;
+        b.cyl(0.25, 0.29, h + 0.8, s * TX + cx * 0.6, (h - 0.8) / 2, cz * 0.6, 0, i, 0, 7, true);
+        b.cone(0.25, 0.6, s * TX + cx * 0.6, h + 0.3, cz * 0.6, 0, i, 0, 7);
+      }
+      for (const y of [1.3, 3.0, 4.55]) {
+        for (const cz of [-1, 1]) b.box(1.5, 0.2, 0.16, s * TX, y, cz * 0.78);
+        for (const cx of [-1, 1]) b.box(0.16, 0.2, 1.5, s * TX + cx * 0.78, y, 0);
+      }
+      b.beam(s * TX - 0.6, 3.1, 0.8, s * TX + 0.6, 4.45, 0.8, 0.13, 0.1);
+      b.beam(s * TX + 0.6, 1.4, 0.8, s * TX - 0.6, 2.9, 0.8, 0.13, 0.1);
+      b.m('plank');
+      b.box(1.2, 5.6, 1.2, s * TX, 2.4, 0);
+      b.box(1.7, 0.1, 1.7, s * TX, 5.25, 0);
+    }
+    // lintel: two heavy beams, plank walkway, stake parapet
+    b.m('wood');
+    b.cyl(0.2, 0.2, 7.9, 0, 5.0, -0.5, 0, 0, MDL_HPI, 7);
+    b.cyl(0.2, 0.2, 9.5, 0, 5.0, 0.5, 0, 0, MDL_HPI, 7);
+    for (let i = 0; i < 13; i++) {
+      const x = -2.4 + i * 0.4, h = 0.82 + MDL_rnd(i + 30) * 0.22;
+      b.cyl(0.09, 0.1, h, x, 5.25 + h / 2, 0.72, 0, 0, 0, 5, true);
+      b.cone(0.09, 0.2, x, 5.25 + h + 0.1, 0.72, 0, 0, 0, 5);
+    }
+    b.limb(-2.75, 5.7, 0.61, 2.75, 5.7, 0.61, 0.05, 0.05, 5);
+    for (const s of [-1, 1]) {
+      b.m('wood').beam(s * 2.72, 3.9, 0.5, s * 1.75, 4.82, 0.5, 0.16, 0.16);
+      b.push(s * 4.6, 4.72, 0.5, 0, 0, -s * 0.5);             // carved dragon heads on the lintel beam ends
+      b.push(0, 0, 0, 0, s * MDL_HPI, 0, 1.0);
+      MDL_vpDragonPlate(b, 'wood', 'ember', 0.16);
+      b.pop(); b.pop();
+    }
+    b.m('plank');
+    b.box(5.5, 0.08, 1.3, 0, 5.24, 0);
+    // leaves
+    for (const s of [-1, 1]) {
+      b.push(s * HINGE, 0, -0.62, 0, s > 0 ? Math.PI - OPEN : OPEN, 0);
+      // local: the leaf extends along +X from the hinge
+      b.m('plank');
+      for (let i = 0; i < 6; i++) b.box(0.405, 4.3 + (i === 0 || i === 5 ? -0.14 : (i === 2 || i === 3 ? 0.12 : 0)), 0.1, 0.22 + i * 0.415, 2.2, 0);
+      b.m('wood');
+      for (const z of [-0.075, 0.075]) {
+        b.box(2.5, 0.2, 0.06, 1.26, 0.8, z);
+        b.box(2.5, 0.2, 0.06, 1.26, 3.5, z);
+        b.beam(0.14, 0.95, z, 2.4, 3.36, z, 0.18, 0.06);
+      }
+      b.cyl(0.09, 0.09, 4.5, 0.0, 2.2, 0, 0, 0, 0, 6);
+      b.m('ironDark');
+      for (const y of [0.8, 3.5]) for (const z of [-0.11, 0.11]) b.box(1.5, 0.11, 0.014, 0.78, y, z);
+      b.ring(0.14, 0.022, 2.2, 2.0, s * 0.13, MDL_HPI, 0, 0, 9, 3);
+      b.pop();
+    }
+    b.m('ironDark');
+    b.push(0, 5.02, 0.74, 0, 0, 0);
+    MDL_vpShield(b, 0.62, 'plank', 'wood', 2, 'ironDark');
+    b.pop();
+  }, false);
+  const banners = MDL_mesh('vp:gateBanners:' + hex, (b) => {
+    const A = MDL_vpCloth(hex), B = MDL_vpCream();
+    for (const s of [-1, 1]) {
+      b.m(A).sheet(3, 4, (u, v, out) => {
+        const tail = v === 1 ? Math.abs(u - 0.5) * 0.5 : 0;
+        out.set(s * 1.28 + (u - 0.5) * 0.8, -v * 1.42 - tail, Math.sin(v * 2.4) * 0.05);
+      }, 1, 1.8);
+      b.m(B);
+      for (const z of [0.03, -0.03]) {
+        b.box(0.8, 0.07, 0.006, s * 1.28, -0.12, z + 0.005);
+        MDL_vpRune(b, s > 0 ? 6 : 8, s * 1.28, -1.02, z + 0.03, 0.56, 0.06, 0.008);
+      }
+    }
+  }, false);
+  banners.position.set(0, 4.78, 0.74);
+  const proxy = MDL_shadowProxy('vp:gate:shadow', (b) => {
+    for (const s of [-1, 1]) {
+      b.box(1.5, 6.0, 1.5, s * TX, 3.0, 0);
+      b.push(s * HINGE, 0, -0.62, 0, s > 0 ? Math.PI - OPEN : OPEN, 0);
+      b.box(2.45, 4.2, 0.06, 1.26, 2.1, 0);
+      b.pop();
+    }
+    b.box(5.6, 0.5, 1.2, 0, 5.0, 0);
+    b.box(5.2, 0.8, 0.1, 0, 5.6, 0.72);
+  });
+  p.group.add(mesh, banners, proxy);
+  for (const s of [-1, 1]) {
+    p.solids.push({ x: s * TX, z: 0, r: 1.08 });
+    const ex = s * (HINGE - Math.cos(OPEN) * 2.5), ez = -0.62 - Math.sin(OPEN) * 2.5;
+    MDL_chain(p.solids, s * HINGE, -0.62, ex, ez, 0.26, 0.48);
+    MDL_blocker(p.blockers, s * TX, 3.1, 0, 0.85, 3.1, 0.85, 0, 'tower');
+    MDL_blocker(p.blockers, (s * HINGE + ex) / 2, 2.15, (-0.62 + ez) / 2, 1.25, 2.15, 0.1, s > 0 ? Math.PI - OPEN : OPEN, 'leaf');
+  }
+  MDL_blocker(p.blockers, 0, 5.45, 0.05, 2.75, 0.65, 0.75, 0, 'lintel');
+  p.anchors.passage = { x: 0, y: 0, z: 0, ry: 0 };
+  p.anchors.outside = { x: 0, y: 0, z: 3.4, ry: 0 };
+  p.anchors.inside = { x: 0, y: 0, z: -3.8, ry: Math.PI };
+  p.anchors.torchL = { x: 3.55, y: 0, z: 1.75, ry: 0 };
+  p.anchors.torchR = { x: -3.55, y: 0, z: 1.75, ry: 0 };
+  const ph = Math.random() * 10;
+  p.update = (dt, t) => {
+    t = t > 0 ? t : 0;
+    banners.rotation.x = 0.04 + Math.sin(t * 1.2 + ph) * 0.06 + Math.sin(t * 2.7 + ph) * 0.02;
+  };
+  p.update(0, 0);
+  return p;
+}
+
+// Stepped roof courses (thick thatch / shingle rows) between an eave and a ridge: pt(f, v, out) returns the surface point
+// (f = 0 eave .. 1 ridge, v = 0..1 along the eave). Double-sided material: the underside is visible from inside.
+function MDL_vpRoof(b, ROOF, NC, nv, pt, sv) {
+  for (let k = 0; k < NC; k++) {
+    b.m(ROOF).sheet(2, nv, (u, v, out) => {
+      pt(u < 0.75 ? k / NC : Math.min(1, (k + 1) / NC + 0.012), v, out);
+      if (u > 0.25 && u < 0.75) out.y += 0.12;
+    }, 1, sv, 0, k * 0.37);
+  }
+}
+
+// Mead hall / tavern: 9 × 16 m longhouse, ridge along Z with a bowed ridge line, open gable front (+Z, 4.4 m wide, 3.2 m high),
+// crossed dragon-head barge boards on both gables, aisled interior with a long central hearth, tables, benches and a bar.
+function MDL_vpTavern() {
+  const HW = 4.5, HL = 8, WH = 2.6, R0 = 6.9, RB = 0.75, EX = 5.12, EY = 2.25, ZF = HL + 0.9, ZB = -HL - 0.6;
+  const ridge = (z) => { const q = clamp(z / HL, -1, 1); return R0 + RB * (1 - q * q); };
+  const roofY = (x, z) => EY + (EX - Math.abs(x)) * (ridge(z) - EY) / EX;
+  const PX = 2.85, PZ = [-5.6, -1.9, 1.9, 5.6], TZ = [-3.75, 0, 3.75], KX = [-1.35, 0, 1.35];
+  const p = MDL_prop('tavern', 2 * HW, 8.7, 2 * HL);
+  const mesh = MDL_mesh('vp:tavern', (b) => {
+    const DARK = MDL_vpDark(), ROOF = MDL_vpThatch(), RED = MDL_variant('plank', 0xa8322a, false, 2.4);
+    // ── stone footing, threshold, hearth ──
+    b.m('stone');
+    for (const s of [-1, 1]) {
+      b.box(0.36, 1.1, 2 * HL + 0.12, s * (HW - 0.07), -0.1, 0);
+      b.box(HW - 2.2 + 0.1, 1.1, 0.42, s * (2.2 + (HW - 2.2) / 2 + 0.05), -0.1, HL - 0.1);
+      b.box(0.2, 0.44, 5.2, s * 0.53, 0.15, -0.2);
+      for (const z of PZ) b.box(0.46, 0.16, 0.46, s * PX, 0.05, z);
+    }
+    b.box(2 * HW, 1.1, 0.42, 0, -0.1, -HL + 0.1);
+    b.box(4.5, 0.16, 0.6, 0, -0.03, HL - 0.05);
+    for (const s of [-1, 1]) {
+      b.box(1.26, 0.44, 0.2, 0, 0.15, -0.2 + s * 2.6);
+      for (const sx of [-1, 1]) b.cyl(0.19, 0.22, 0.5, sx * 0.56, 0.2, -0.2 + s * 2.62, 0, 0.4, 0, 6);
+    }
+    // ── plank walls, floor, table tops, benches, bar ──
+    b.m('plank');
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < 8; i++) b.box(0.14, WH - 0.4, 1.98, s * (HW - 0.09), 0.43 + (WH - 0.4) / 2, -HL + 1 + i * 2);
+      b.box(1.98, WH - 0.4, 0.14, s * 3.5, 0.43 + (WH - 0.4) / 2, HL - 0.09);
+    }
+    for (let i = 0; i < 4; i++) b.box(2.23, WH - 0.4, 0.14, -3.375 + i * 2.25, 0.43 + (WH - 0.4) / 2, -HL + 0.09);
+    b.plate([-4.45, WH - 0.03, 4.45, WH - 0.03, 0, R0 - 0.05], 0.12, 0, 0, 0, 0, -HL + 0.09, 0, MDL_HPI, 0);
+    b.plate([-4.45, WH - 0.03, -2.5, WH - 0.03, -2.5, 3.5, 2.5, 3.5, 2.5, WH - 0.03, 4.45, WH - 0.03, 0, R0 - 0.05], 0.12, 0, 0, 0, 0, HL - 0.09, 0, MDL_HPI, 0);
+    b.box(2 * HW - 0.5, 0.1, 2 * HL - 0.3, 0, -0.02, 0);
+    for (const s of [-1, 1]) {
+      for (const tz of TZ) {
+        b.box(0.66, 0.07, 2.9, s * 3.6, 0.8, tz);
+        b.box(0.3, 0.06, 2.9, s * 4.17, 0.47, tz);
+        b.box(0.28, 0.06, 2.6, s * 3.06, 0.47, tz);
+        b.sc(1, 0.5, 0.7).sph(0.15, s * 3.62, 0.86, tz + 0.75, 0, 0, 0, 6, 4);                 // loaf
+        b.cyl(0.17, 0.12, 0.05, s * 3.58, 0.86, tz - 0.5, 0, 0, 0, 8);                        // platter
+      }
+    }
+    b.box(4.0, 1.0, 0.55, 0, 0.5, -6.05);
+    for (const x of KX) {                                             // big kegs on their side behind the bar
+      b.push(x, 0.98, -7.28, MDL_HPI, 0, 0);
+      b.push(0, -0.5, 0, 0, x * 0.7, 0);
+      MDL_vpBarrel(b, 0.42, 1.0, 'plank', 'ironDark');
+      b.pop(); b.pop();
+    }
+    b.push(1.45, 1.3, -6.05, MDL_HPI, 0, 0.3);
+    b.push(0, -0.24, 0, 0, 0, 0);
+    MDL_vpBarrel(b, 0.2, 0.48, 'plank', 'ironDark');
+    b.pop(); b.pop();
+    MDL_vpBarrel(b.push(-3.75, 0.03, 7.05, 0, 0.3, 0), 0.34, 0.9, 'plank', 'ironDark');
+    b.pop();
+    MDL_vpBarrel(b.push(-3.1, 0.03, 7.35, 0, 1.3, 0), 0.3, 0.8, 'plank', 'ironDark');
+    b.pop();
+    MDL_vpBarrel(b.push(3.7, 0.03, 7.2, 0, 2.3, 0), 0.34, 0.9, 'plank', 'ironDark');
+    b.pop();
+    // ── timber frame ──
+    b.m(DARK);
+    for (const s of [-1, 1]) {
+      for (let i = 0; i <= 8; i++) b.box(0.24, WH - 0.2, 0.24, s * HW, 0.45 + (WH - 0.2) / 2, -HL + i * 2);
+      b.box(0.26, 0.22, ZF - ZB - 0.3, s * (HW - 0.04), WH + 0.1, (ZF + ZB) / 2);
+      b.box(0.2, 0.2, ZF - ZB - 0.3, s * PX, 3.82, (ZF + ZB) / 2);
+      b.box(0.34, 3.3, 0.34, s * 2.37, 1.6, HL);
+      b.box(2.25, 0.22, 0.2, s * 3.5, WH + 0.1, HL + 0.02);
+      for (const z of PZ) {
+        b.box(0.24, 3.75, 0.24, s * PX, 1.9, z);
+        b.beam(s * PX, 2.7, z, s * (PX - 0.75), 3.4, z, 0.12, 0.12);
+        b.box(1.5, 0.14, 0.14, s * 3.62, 2.95, z);
+      }
+      for (const z of [ZB + 0.3, -7, -5.6, -3.75, -1.9, 0, 1.9, 3.75, 5.6, 7, ZF - 0.4]) {
+        b.beam(s * (HW - 0.03), roofY(HW, z) - 0.29, z, s * 0.06, ridge(z) - 0.29, z, 0.13, 0.13);
+      }
+    }
+    for (const x of [-2.25, 0, 2.25]) b.box(0.2, WH - 0.2, 0.2, x, 0.45 + (WH - 0.2) / 2, -HL);
+    b.box(2 * HW + 0.3, 0.22, 0.2, 0, WH + 0.1, -HL - 0.02);
+    b.box(5.5, 0.38, 0.38, 0, 3.4, HL);
+    b.box(0.2, 0.2, ZF - ZB - 0.3, 0, R0 - 0.42, (ZF + ZB) / 2);
+    for (const z of PZ) b.box(2 * PX + 0.5, 0.22, 0.2, 0, 3.46, z);
+    // front gable carving: king post, sun wheel, struts
+    b.box(0.2, R0 - 3.7, 0.12, 0, (R0 + 3.5) / 2, HL + 0.03);
+    b.ring(0.56, 0.065, 0, 4.85, HL + 0.06, MDL_HPI, 0, 0, 12, 4);
+    b.box(1.18, 0.1, 0.08, 0, 4.85, HL + 0.05);
+    for (const s of [-1, 1]) {
+      b.beam(s * 2.6, 3.62, HL + 0.03, s * 0.12, 5.95, HL + 0.03, 0.14, 0.1);
+      b.beam(s * 2.37, 2.7, HL + 0.06, s * 1.75, 3.24, HL + 0.06, 0.16, 0.16);
+    }
+    b.box(0.2, R0 - WH - 0.3, 0.12, 0, (R0 + WH) / 2 - 0.05, -HL - 0.03);
+    b.ring(0.52, 0.06, 0, 4.7, -HL - 0.06, MDL_HPI, 0, 0, 12, 4);
+    for (const s of [-1, 1]) b.beam(s * 3.3, WH + 0.25, -HL - 0.03, s * 0.12, 5.6, -HL - 0.03, 0.14, 0.1);
+    // ridge cap following the bow, smoke louvre
+    const cap = [];
+    for (let i = 0; i <= 10; i++) { const z = lerp(ZB - 0.05, ZF + 0.05, i / 10); cap.push(0, ridge(z) + 0.05, z, 0.13); }
+    b.tube(cap, 6, 1, true);
+    for (const s of [-1, 1]) for (const z of [-1.15, 1.15]) b.box(0.1, 0.62, 0.1, s * 0.34, ridge(z) + 0.24, z);
+    // crossed barge boards with carved dragon heads on both gables
+    const m0 = (R0 - EY) / EX;
+    for (const gz of [ZF - 0.06, ZB + 0.06]) {
+      for (const s of [-1, 1]) {
+        const zz = gz + s * 0.055;
+        b.m(DARK).beam(s * (EX + 0.2), EY - 0.15, zz, -s * 0.95, R0 + 0.95 * m0, zz, 0.3, 0.1);
+        b.push(-s * 0.9, R0 + 0.9 * m0 - 0.08, zz, 0, 0, s * 0.5);
+        b.push(0, 0, 0, 0, -s * MDL_HPI, 0, 0.95);
+        MDL_vpDragonPlate(b, DARK, 'ember', 0.1);
+        b.pop(); b.pop();
+      }
+    }
+    b.m(DARK);
+    // trestles, bench legs, mugs, bar top, keg rack, hearth logs
+    for (const s of [-1, 1]) {
+      for (const tz of TZ) {
+        for (const e of [-1.05, 1.05]) {
+          const x = s * 3.6, z = tz + e;
+          b.box(0.56, 0.07, 0.1, x, 0.735, z);
+          b.beam(x - 0.27, 0, z, x - 0.09, 0.72, z, 0.09, 0.09);
+          b.beam(x + 0.27, 0, z, x + 0.09, 0.72, z, 0.09, 0.09);
+          b.box(0.26, 0.44, 0.08, s * 4.17, 0.22, z);
+          b.box(0.24, 0.44, 0.08, s * 3.06, 0.22, tz + e * 0.9);
+        }
+        b.box(0.07, 0.07, 2.1, s * 3.6, 0.32, tz);
+        for (let i = 0; i < 4; i++) {
+          const mx = s * (3.6 + ((i % 2) ? 0.17 : -0.17)), mz = tz - 1.05 + i * 0.62 + (i % 2) * 0.1;
+          b.cyl(0.05, 0.045, 0.13, mx, 0.9, mz, 0, 0, 0, 7);
+          b.ring(0.035, 0.009, mx, 0.9, mz + 0.06, 0, 0, MDL_HPI, 6, 3);
+        }
+        b.cyl(0.035, 0.045, 0.06, s * 3.6, 0.865, tz + 0.12, 0, 0, 0, 6);
+      }
+    }
+    b.box(4.3, 0.08, 0.82, 0, 1.04, -6.05);
+    b.box(4.0, 0.12, 0.14, 0, 0.5, -6.95);
+    b.box(4.0, 0.12, 0.14, 0, 0.5, -7.6);
+    for (const x of [-1.9, 1.9]) { b.box(0.14, 0.5, 0.14, x, 0.22, -6.95); b.box(0.14, 0.5, 0.14, x, 0.22, -7.6); }
+    for (const x of [-1.3, -0.9, -0.2, 0.5]) {
+      b.cyl(0.055, 0.05, 0.14, x, 1.15, -6.0 + Math.sin(x * 5) * 0.14, 0, 0, 0, 7);
+      b.ring(0.038, 0.01, x + 0.062, 1.15, -6.0 + Math.sin(x * 5) * 0.14, MDL_HPI, 0, 0, 6, 3);
+    }
+    b.lathe([0.08, 0, 0.14, 0.09, 0.15, 0.22, 0.08, 0.33, 0.07, 0.4, 0.1, 0.44], 8, -0.55, 1.08, -6.2, 0, 0, 0);
+    b.box(0.5, 0.1, 0.36, 1.45, 1.12, -6.05);
+    for (let i = 0; i < 7; i++) {
+      const z = -2.3 + i * 0.7, q = MDL_rnd(i + 70) - 0.5;
+      b.limb(-0.3 + q * 0.2, 0.38, z - 0.18, 0.3 + q * 0.2, 0.47 + (i % 2) * 0.07, z + 0.24, 0.085, 0.07, 6);
+    }
+    b.cyl(0.29, 0.29, 0.02, 0, 1.07, 1.9, 0, 0, 0, 9);                                       // stew in the cauldron
+    // ── roof: stepped courses (double-sided, seen from inside too) ──
+    for (const s of [-1, 1]) {
+      MDL_vpRoof(b, ROOF, 8, 10, (f, v, out) => { const z = lerp(ZB, ZF, v); out.set(s * lerp(EX, 0, f), lerp(EY, ridge(z), f), z); }, 21);
+      b.box(0.82, 0.07, 2.9, s * 0.33, ridge(0) + 0.42, 0, 0, 0, -s * 0.72);
+    }
+    // ── iron: cauldron, chain, sconces, shield fittings ──
+    b.m('ironDark');
+    b.lathe([0.06, 0.66, 0.25, 0.72, 0.34, 0.9, 0.31, 1.08, 0.335, 1.12], 9, 0, 0, 1.9, 0, 0, 0);
+    b.ring(0.32, 0.016, 0, 1.14, 1.9, MDL_HPI, 0, 0, 10, 3);
+    b.limb(0, 1.46, 1.9, 0, 3.36, 1.9, 0.016, 0.016, 4);
+    for (const s of [-1, 1]) {
+      for (const z of PZ) {
+        b.limb(s * (PX - 0.11), 2.18, z, s * (PX - 0.32), 2.3, z, 0.016, 0.016, 4);
+        b.cyl(0.07, 0.04, 0.09, s * (PX - 0.32), 2.34, z, 0, 0, 0, 6, true);
+      }
+      b.limb(s * 2.37, 2.3, HL + 0.17, s * 2.37, 2.42, HL + 0.36, 0.018, 0.018, 4);
+      b.cyl(0.08, 0.045, 0.1, s * 2.37, 2.46, HL + 0.36, 0, 0, 0, 6, true);
+    }
+    // ── painted shields: three per side wall inside, two beside the door ──
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < TZ.length; i++) {
+        b.push(s * (HW - 0.2), 1.92, TZ[i], 0, -s * MDL_HPI, 0);
+        MDL_vpShield(b, 0.42, RED, 'plank', 1 + ((i + (s > 0 ? 1 : 0)) % 2), 'ironDark');
+        b.pop();
+      }
+      b.push(s * 3.5, 1.72, HL + 0.02, 0, 0, s * 0.3);
+      MDL_vpShield(b, 0.5, RED, 'plank', s > 0 ? 2 : 1, 'ironDark');
+      b.pop();
+    }
+    // ── embers: hearth bed, sconces ──
+    b.m('ember');
+    b.box(0.88, 0.14, 5.0, 0, 0.26, -0.2);
+    for (let i = 0; i < 9; i++) b.sc(1.3, 0.6, 1).sph(0.16, (MDL_rnd(i + 50) - 0.5) * 0.5, 0.34, -2.4 + i * 0.55, 0, i, 0, 5, 3);
+    for (const s of [-1, 1]) {
+      for (const z of PZ) b.sc(1, 1.25, 1).sph(0.062, s * (PX - 0.32), 2.4, z, 0, 0, 0, 5, 4);
+      b.sc(1, 1.25, 1).sph(0.075, s * 2.37, 2.53, HL + 0.36, 0, 0, 0, 5, 4);
+    }
+  }, false);
+  mesh.receiveShadow = true;
+  const proxy = MDL_shadowProxy('vp:tavern:shadow', (b) => {
+    for (const s of [-1, 1]) {
+      b.sheet(1, 6, (u, v, out) => {                          // front faces point down / inwards
+        const z = lerp(ZB + 0.12, ZF - 0.12, v), x = lerp(s > 0 ? 0 : -(EX - 0.12), s > 0 ? EX - 0.12 : 0, u);
+        out.set(x, roofY(x, z) - 0.2, z);
+      });
+      b.box(0.12, WH + 0.5, 2 * HL - 0.3, s * (HW - 0.09), (WH - 0.5) / 2, 0);
+      b.box(2.15, WH + 0.5, 0.12, s * 3.42, (WH - 0.5) / 2, HL - 0.09);
+    }
+    b.box(2 * HW - 0.3, WH + 0.5, 0.12, 0, (WH - 0.5) / 2, -HL + 0.09);
+    b.plate([-4.3, WH - 0.1, 4.3, WH - 0.1, 0, R0 - 0.3], 0.1, 0, 0, 0, 0, -HL + 0.09, 0, MDL_HPI, 0);
+    b.plate([-4.3, WH - 0.1, -2.5, WH - 0.1, -2.5, 3.5, 2.5, 3.5, 2.5, WH - 0.1, 4.3, WH - 0.1, 0, R0 - 0.3], 0.1, 0, 0, 0, 0, HL - 0.09, 0, MDL_HPI, 0);
+  });
+  // two flame clusters along the hearth
+  const ROW = [
+    0, 0, -0.8, 0.2, 0.86, 0.03, 0.06, 0, 0, 0.02, -0.8, 0.11, 0.52, 0, 0.03, 1,
+    0.08, 0, -0.25, 0.22, 1.02, -0.05, 0.02, 0, 0.06, 0.02, -0.25, 0.12, 0.62, 0, 0, 1,
+    -0.1, 0, 0.3, 0.19, 0.8, 0.06, -0.04, 0, -0.08, 0.02, 0.3, 0.1, 0.5, 0, 0, 1,
+    0.04, 0, 0.85, 0.17, 0.66, -0.03, 0.08, 0,
+    -0.2, 0, -0.55, 0.11, 0.45, -0.1, 0, 0, 0.22, 0, 0.55, 0.1, 0.42, 0.1, 0, 0
+  ];
+  const fA = MDL_flameMesh('vp:flameRow', ROW), fB = MDL_flameMesh('vp:flameRow', ROW);
+  fA.position.set(0, 0.36, -1.45);
+  fB.position.set(0, 0.36, 0.45);
+  fB.rotation.y = Math.PI;
+  p.group.add(mesh, proxy, fA, fB);
+  p.flames.push(fA, fB);
+  // ── collision ──
+  for (const s of [-1, 1]) {
+    MDL_chain(p.solids, s * (HW - 0.08), -HL + 0.1, s * (HW - 0.08), HL - 0.1, 0.45, 0.7);
+    MDL_chain(p.solids, s * 2.85, HL - 0.1, s * 3.8, HL - 0.1, 0.45, 0.7);
+    for (const z of PZ) p.solids.push({ x: s * PX, z, r: 0.25 });
+    for (const tz of TZ) MDL_chain(p.solids, s * 3.6, tz - 1.2, s * 3.6, tz + 1.2, 0.5, 0.7);
+  }
+  MDL_chain(p.solids, -HW + 0.7, -HL + 0.1, HW - 0.7, -HL + 0.1, 0.45, 0.7);
+  MDL_chain(p.solids, 0, -2.5, 0, 2.1, 0.62, 0.75);
+  MDL_chain(p.solids, -1.8, -6.05, 1.8, -6.05, 0.48, 0.72);
+  for (const x of KX) p.solids.push({ x, z: -7.2, r: 0.55 });
+  p.solids.push({ x: -3.75, z: 7.05, r: 0.38 }, { x: -3.1, z: 7.35, r: 0.34 }, { x: 3.7, z: 7.2, r: 0.38 });
+  // ── camera / arrow blockers: walls, gables, roof as a staircase of boxes (nothing across the doorway) ──
+  const B = p.blockers, zc = (ZF + ZB) / 2, hzR = (ZF - ZB) / 2, X1 = 3.42, X2 = 1.7;
+  const y1a = roofY(X1, HL), y1b = roofY(X1, 0), y2a = roofY(X2, HL), y2b = roofY(X2, 0), yTop = ridge(0) + 0.2;
+  for (const s of [-1, 1]) {
+    MDL_blocker(B, s * (HW - 0.07), 1.35, 0, 0.13, 1.35, HL, 0, 'wall');
+    MDL_blocker(B, s * 3.36, 1.63, HL - 0.09, 1.16, 1.63, 0.12, 0, 'wall');
+    MDL_blocker(B, s * (X1 + EX) / 2, (EY + y1b) / 2, zc, (EX - X1) / 2, (y1b - EY) / 2, hzR, 0, 'roof');
+    MDL_blocker(B, s * (X2 + X1) / 2, (y1a + y2b) / 2, zc, (X1 - X2) / 2, (y2b - y1a) / 2, hzR, 0, 'roof');
+  }
+  MDL_blocker(B, 0, (y2a + yTop) / 2, zc, X2, (yTop - y2a) / 2, hzR, 0, 'roof');
+  MDL_blocker(B, 0, 1.35, -HL + 0.09, HW, 1.35, 0.12, 0, 'wall');
+  MDL_blocker(B, 0, (WH + y1a) / 2, -HL + 0.09, X1, (y1a - WH) / 2, 0.12, 0, 'gable');
+  MDL_blocker(B, 0, (y1a + y2a) / 2, -HL + 0.09, X2, (y2a - y1a) / 2, 0.12, 0, 'gable');
+  MDL_blocker(B, 0, (3.25 + y1a) / 2, HL - 0.09, X1, (y1a - 3.25) / 2, 0.12, 0, 'gable');
+  MDL_blocker(B, 0, (y1a + y2a) / 2, HL - 0.09, X2, (y2a - y1a) / 2, 0.12, 0, 'gable');
+  // ── anchors ──
+  p.anchors.npc = { x: 0, y: 0, z: -4.3, ry: 0 };
+  p.anchors.hearth = { x: 0, y: 0.4, z: -0.2, ry: 0 };
+  p.anchors.door = { x: 0, y: 0, z: HL, ry: 0 };
+  p.anchors.inside = { x: 0, y: 0, z: 5.2, ry: Math.PI };
+  p.anchors.bar = { x: 0, y: 0, z: -5.3, ry: Math.PI };
+  const ph = Math.random() * 20;
+  p.update = (dt, t) => {
+    t = t > 0 ? t : 0;
+    MDL_flicker(fA, t, 1, ph, false);
+    MDL_flicker(fB, t, 1, ph + 2.6, false);
+  };
+  p.update(0, 0);
+  return p;
+}
+
+// Smithy: open-sided timber shed (6 × 6 m, gable towards +Z) with a stone forge and chimney, bellows, anvil on a stump with a
+// glowing workpiece, quench barrel, tool wall and a work bench with finished arms.
+function MDL_vpSmithy() {
+  const HS = 2.9, EX = 3.5, EY = 2.42, RY = 4.4, ZF = 3.55, ZB = -3.35;
+  const roofY = (x) => EY + (EX - Math.abs(x)) * (RY - EY) / EX;
+  const AX = 0.55, AZ = 0.45;                                      // anvil
+  const p = MDL_prop('smithy', 2 * HS, 5.3, 2 * HS);
+  const mesh = MDL_mesh('vp:smithy', (b) => {
+    const DARK = MDL_vpDark(), ROOF = MDL_vpThatch();
+    // ── stone: floor flags, forge, chimney ──
+    b.m('stone');
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {       // flagstone floor
+      const q = MDL_rnd(i * 5 + j);
+      b.box(1.08 + q * 0.08, 0.5, 1.08 + MDL_rnd(i + j * 7) * 0.08, -2.4 + i * 1.2, -0.22 + q * 0.03, -2.4 + j * 1.2, 0, (q - 0.5) * 0.12, 0);
+    }
+    b.cyl(0.4, 0.4, 0.14, 2.05, 0.6, 1.9, MDL_HPI, 0, 0, 12);       // grindstone wheel
+    b.box(1.9, 1.5, 1.3, -1.45, 0.25, -2.05);
+    b.box(2.0, 0.14, 1.4, -1.45, 0.93, -2.05);
+    b.box(1.9, 1.05, 0.3, -1.45, 1.5, -2.6);
+    for (const s of [-1, 1]) b.box(0.3, 1.05, 0.9, -1.45 + s * 0.8, 1.5, -2.25);
+    b.taper(1.9, 1.3, 0.8, 0.75, 1.3, -1.45, 2.65, -2.1);
+    b.box(0.8, 1.9, 0.75, -1.45, 4.2, -2.1);
+    b.box(0.96, 0.16, 0.9, -1.45, 5.18, -2.1);
+    b.cyl(0.42, 0.46, 0.1, 2.05, 0.08, 1.9, 0, 0, 0, 8);            // grindstone base
+    // ── planks: back wall, left half wall, bench, barrel, bellows boards ──
+    b.m('plank');
+    for (let i = 0; i < 3; i++) b.box(1.92, 2.5, 0.12, -1.93 + i * 1.93, 1.25, -HS + 0.06);
+    b.plate([-2.85, 2.5, 2.85, 2.5, 0, RY - 0.42], 0.1, 0, 0, 0, 0, -HS + 0.06, 0, MDL_HPI, 0);
+    for (let i = 0; i < 3; i++) b.box(0.12, 1.25, 1.9, -HS + 0.06, 0.62, -1.93 + i * 1.93);
+    b.box(1.5, 0.08, 0.75, 2.0, 0.9, -2.4);
+    b.box(1.4, 0.05, 0.6, 2.0, 0.35, -2.4);
+    MDL_vpBarrel(b.push(2.2, 0.03, -0.75, 0, 0.4, 0), 0.36, 0.85, 'plank', 'iron');
+    b.pop();
+    b.m('plank');
+    b.push(0.3, 0.98, -2.15, 0, MDL_HPI + 0.25, 0);                 // bellows: nozzle towards -X (the forge)
+    b.taper(0.7, 0.06, 0.2, 0.06, 0.95, 0, 0.0, 0, MDL_HPI, 0, 0);
+    b.taper(0.7, 0.06, 0.2, 0.06, 0.95, 0, 0.3, 0.02, MDL_HPI - 0.3, 0, 0);
+    b.pop();
+    // ── dark timber ──
+    b.m(DARK);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) b.box(0.26, 2.6, 0.26, sx * HS, 1.3, sz * HS);
+      b.box(0.26, 2.6, 0.26, sx * HS, 1.3, 0);
+      b.box(0.24, 0.22, ZF - ZB - 0.2, sx * (HS + 0.02), 2.62, (ZF + ZB) / 2);
+      for (const z of [ZB + 0.25, -1.45, 0, 1.45, ZF - 0.3]) b.beam(sx * (HS + 0.1), roofY(HS + 0.1) - 0.28, z, sx * 0.05, RY - 0.28, z, 0.12, 0.12);
+      for (const sz of [-1, 1]) b.beam(sx * HS, 1.9, sz * HS, sx * (HS - 0.75), 2.55, sz * HS, 0.13, 0.13);
+      b.beam(sx * HS, 1.9, 0.14, sx * HS, 2.55, 0.8, 0.13, 0.13);
+      b.beam(sx * HS, 1.9, -0.14, sx * HS, 2.55, -0.8, 0.13, 0.13);
+    }
+    for (const z of [-HS, 0, HS]) b.box(2 * HS + 0.5, 0.22, 0.22, 0, 2.62, z);
+    b.box(0.18, RY - 2.9, 0.14, 0, (RY + 2.5) / 2 - 0.2, HS);
+    b.box(0.18, 0.18, ZF - ZB - 0.2, 0, RY - 0.42, (ZF + ZB) / 2);
+    const m0 = (RY - EY) / EX;
+    for (const s of [-1, 1]) {                                      // crossed barge boards on the front gable
+      b.beam(s * (EX + 0.15), EY - 0.12, ZF - 0.05 + s * 0.05, -s * 0.6, RY + 0.6 * m0, ZF - 0.05 + s * 0.05, 0.24, 0.09);
+      b.beam(s * (EX + 0.15), EY - 0.12, ZB + 0.05 + s * 0.05, -s * 0.3, RY + 0.3 * m0, ZB + 0.05 + s * 0.05, 0.24, 0.09);
+    }
+    b.cyl(0.34, 0.38, 0.62, AX, 0.3, AZ, 0, 0.3, 0, 8);            // anvil stump
+    b.box(0.1, 1.3, 0.1, 0.05, 0.4, -1.75);                         // bellows stand + lever
+    b.box(0.1, 1.3, 0.1, 0.55, 0.4, -2.45);
+    b.limb(0.3, 1.02, -2.12, 0.3, 1.02, -2.12 + 0.001, 0.05, 0.05, 5);
+    b.limb(-0.25, 1.75, -2.3, 1.3, 1.45, -1.85, 0.035, 0.03, 5);
+    b.limb(1.3, 1.45, -1.85, 1.3, 1.05, -1.85, 0.02, 0.02, 4);
+    for (let i = 0; i < 5; i++) {                                   // bellows folds
+      const f = i / 4;
+      b.push(0.3, 0.98, -2.15, 0, MDL_HPI + 0.25, 0);
+      b.box(lerp(0.2, 0.66, f), 0.05 + f * 0.24, 0.05, 0, 0.03 + f * 0.11, -0.4 + f * 0.75);
+      b.pop();
+    }
+    for (const x of [1.35, 2.65]) for (const z of [-2.7, -2.1]) b.box(0.09, 0.9, 0.09, x, 0.45, z);
+    b.limb(-HS + 0.12, 1.95, -2.6, -HS + 0.12, 1.95, 2.6, 0.04, 0.04, 5);      // tool rail on the left wall
+    b.box(0.16, 0.1, 5.6, -HS + 0.06, 1.3, 0);
+    // tool handles
+    for (let i = 0; i < 5; i++) b.limb(-HS + 0.2, 1.9, -1.9 + i * 0.85, -HS + 0.22, 1.25 + (i % 2) * 0.12, -1.9 + i * 0.85, 0.02, 0.022, 5);
+    b.limb(AX + 0.28, 0.66, AZ - 0.34, AX + 0.42, 1.0, AZ - 0.5, 0.022, 0.022, 5);          // sledge leaning on the stump
+    for (const s of [-1, 1]) { b.box(0.09, 0.72, 0.09, 2.05, 0.36, 1.9 + s * 0.14); }             // grindstone frame
+    b.limb(2.05, 0.6, 1.7, 2.05, 0.6, 2.2, 0.025, 0.025, 5);
+    b.limb(2.05, 0.6, 2.2, 2.05, 0.75, 2.26, 0.02, 0.02, 4);
+    b.sc(1, 0.55, 1).sph(0.4, 2.3, 0.1, -1.75, 0, 0, 0, 7, 4);                             // charcoal heap
+    b.sc(1, 0.6, 1).sph(0.3, 1.75, 0.08, -1.55, 0, 0, 0, 6, 4);
+    // ── roof ──
+    for (const s of [-1, 1]) MDL_vpRoof(b, ROOF, 5, 2, (f, v, out) => out.set(s * lerp(EX, 0, f), lerp(EY, RY, f), lerp(ZB, ZF, v)), 8.6);
+    // ── iron: anvil, tools, arms ──
+    b.m('iron');
+    b.push(AX, 0.61, AZ, 0, 0.3, 0, 1.3);
+    b.taper(0.34, 0.24, 0.2, 0.16, 0.14, 0, 0.07, 0);
+    b.box(0.14, 0.1, 0.16, 0, 0.18, 0);
+    b.box(0.52, 0.12, 0.2, 0.02, 0.29, 0);
+    b.cone(0.085, 0.3, -0.38, 0.3, 0, 0, 0, MDL_HPI, 6);
+    b.box(0.1, 0.07, 0.2, 0.3, 0.3, 0);
+    b.pop();
+    for (let i = 0; i < 5; i++) {                                   // hammer heads / tongs on the wall rail
+      const z = -1.9 + i * 0.85, y = 1.22 + (i % 2) * 0.12;
+      if (i % 2) { b.limb(-HS + 0.2, y + 0.03, z - 0.02, -HS + 0.22, y - 0.32, z - 0.07, 0.012, 0.012, 4); b.limb(-HS + 0.2, y + 0.03, z + 0.02, -HS + 0.22, y - 0.32, z + 0.07, 0.012, 0.012, 4); }
+      else b.box(0.08, 0.09, 0.22, -HS + 0.22, y, z);
+    }
+    b.box(0.09, 0.1, 0.24, AX + 0.44, 1.03, AZ - 0.52, 0.5, 0.3, 0);                         // sledge head
+    b.limb(0.3, 1.0, -2.15, -0.42, 1.02, -2.05, 0.05, 0.03, 6);                              // bellows nozzle
+    b.ring(0.37, 0.012, 2.2, 0.9, -0.75, 0, 0, 0, 10, 3);
+    b.cyl(0.33, 0.33, 0.02, 2.2, 0.8, -0.75, 0, 0, 0, 10);                                   // water in the quench barrel
+    // finished arms on the bench and the back wall: swords, axe heads, helmet, ingots
+    for (let i = 0; i < 3; i++) {
+      const x = 1.55 + i * 0.42;
+      b.taper(0.07, 0.014, 0.035, 0.008, 0.85, x, 1.75, -HS + 0.16, 0, 0, Math.PI);
+      b.box(0.2, 0.035, 0.035, x, 2.2, -HS + 0.16);
+      b.cyl(0.018, 0.018, 0.14, x, 2.29, -HS + 0.16, 0, 0, 0, 5);
+    }
+    b.sc(1, 1.05, 1.1).dome(0.14, 1.6, 0.95, -2.3, 0, 0, 0, 8, 3);
+    b.box(0.02, 0.1, 0.02, 1.6, 0.98, -2.15);
+    for (let i = 0; i < 4; i++) b.box(0.22, 0.05, 0.08, 2.25 + (i % 2) * 0.05, 0.965 + (i >> 1) * 0.05, -2.5 + (i % 2) * 0.1, 0, 0.2 * i, 0);
+    b.plate([-0.02, 0, 0.09, 0.02, 0.2, 0.1, 0.22, -0.08, 0.1, -0.02, -0.02, -0.06], 0.03, 0.1, 0.22, 2.35, 0.97, -2.2, MDL_HPI, 0.5, 0);
+    for (const s of [-1, 1]) {
+      b.push(s * 0.95, 3.05, HS + 0.14, 0, 0, s * 0.2);
+      MDL_vpShield(b, 0.4, 'plank', DARK, 2, 'iron');
+      b.pop();
+    }
+    b.ring(0.3, 0.03, 0, 3.4, HS + 0.14, MDL_HPI, 0, 0, 10, 3);                              // horseshoe-like ring + hammer sign
+    b.box(0.09, 0.5, 0.05, 0, 3.4, HS + 0.14, 0, 0, 0.6);
+    b.box(0.26, 0.12, 0.07, 0.14, 3.6, HS + 0.14, 0, 0, 0.6);
+    // ── embers: forge bed, glowing workpiece on the anvil, hot iron in the fire ──
+    b.m('ember');
+    b.box(1.5, 0.1, 0.9, -1.45, 1.0, -2.0);
+    for (let i = 0; i < 7; i++) b.sc(1.2, 0.6, 1).sph(0.15, -2.0 + (i % 4) * 0.36 + MDL_rnd(i) * 0.1, 1.07, -2.2 + (i >> 2) * 0.36 + MDL_rnd(i + 5) * 0.1, 0, i, 0, 5, 3);
+    b.push(AX, 0.61, AZ, 0, 0.3, 0, 1.3);
+    b.taper(0.075, 0.03, 0.04, 0.014, 0.62, 0.1, 0.375, 0.02, MDL_HPI, 0.9, 0);
+    b.pop();
+    b.box(0.05, 0.03, 0.5, -1.0, 1.1, -1.7, 0.15, 0.4, 0);
+  }, false);
+  mesh.receiveShadow = true;
+  const proxy = MDL_shadowProxy('vp:smithy:shadow', (b) => {
+    for (const s of [-1, 1]) {
+      b.sheet(1, 1, (u, v, out) => {
+        const x = lerp(s > 0 ? 0 : -(EX - 0.1), s > 0 ? EX - 0.1 : 0, u);
+        out.set(x, roofY(x) - 0.2, lerp(ZB + 0.1, ZF - 0.1, v));
+      });
+    }
+    b.box(2 * HS, 2.6, 0.1, 0, 1.3, -HS + 0.06);
+    b.plate([-2.8, 2.5, 2.8, 2.5, 0, RY - 0.55], 0.08, 0, 0, 0, 0, -HS + 0.06, 0, MDL_HPI, 0);
+    b.box(0.1, 1.2, 2 * HS, -HS + 0.06, 0.6, 0);
+    b.box(0.7, 1.7, 0.65, -1.45, 4.3, -2.1);
+    b.box(1.7, 1.3, 1.1, -1.45, 0.4, -2.05);
+  });
+  const flame = MDL_flameMesh('vp:flame', MDL_FLAME_STD);
+  flame.position.set(-1.5, 1.08, -2.05);
+  p.group.add(mesh, proxy, flame);
+  p.flames.push(flame);
+  // collision: posts, back wall, low left wall, forge, bellows, anvil, quench barrel, bench, grindstone
+  for (const sx of [-1, 1]) for (const z of [-HS, 0, HS]) if (!(sx < 0 || z === -HS)) p.solids.push({ x: sx * HS, z, r: 0.24 });
+  MDL_chain(p.solids, -HS + 0.25, -HS + 0.1, HS - 0.1, -HS + 0.1, 0.45, 0.7);
+  MDL_chain(p.solids, -HS + 0.1, -HS + 0.8, -HS + 0.1, HS - 0.1, 0.4, 0.66);
+  p.solids.push({ x: -1.9, z: -2.0, r: 0.8 }, { x: -1.0, z: -2.0, r: 0.8 }, { x: 0.25, z: -2.15, r: 0.55 }, { x: AX, z: AZ, r: 0.45 },
+    { x: 2.2, z: -0.75, r: 0.42 }, { x: 1.65, z: -2.35, r: 0.5 }, { x: 2.35, z: -2.35, r: 0.5 }, { x: 2.05, z: 1.9, r: 0.45 });
+  const B = p.blockers, zc = (ZF + ZB) / 2, hz = (ZF - ZB) / 2;
+  MDL_blocker(B, 0, 1.3, -HS + 0.06, HS, 1.3, 0.12, 0, 'wall');
+  MDL_blocker(B, 0, 3.05, -HS + 0.06, 1.75, 0.55, 0.12, 0, 'gable');
+  MDL_blocker(B, -HS + 0.06, 0.62, 0, 0.12, 0.62, HS, 0, 'wall');
+  for (const s of [-1, 1]) MDL_blocker(B, s * 2.62, (EY + roofY(1.75)) / 2, zc, 0.88, (roofY(1.75) - EY) / 2, hz, 0, 'roof');
+  MDL_blocker(B, 0, (roofY(1.75) + RY + 0.2) / 2, zc, 1.75, (RY + 0.2 - roofY(1.75)) / 2, hz, 0, 'roof');
+  MDL_blocker(B, -1.45, 2.6, -2.1, 0.95, 2.6, 0.65, 0, 'forge');
+  p.anchors.npc = { x: AX, y: 0, z: AZ - 0.95, ry: 0 };
+  p.anchors.anvil = { x: AX, y: 1.07, z: AZ, ry: 0 };
+  p.anchors.forge = { x: -1.45, y: 1.1, z: -2.0, ry: 0 };
+  p.anchors.front = { x: AX, y: 0, z: 2.3, ry: Math.PI };
+  const ph = Math.random() * 20;
+  p.update = (dt, t) => { MDL_flicker(flame, t > 0 ? t : 0, 0.62, ph, true); };
+  p.update(0, 0);
+  return p;
+}
+
+// Stable: lean-to shelter (6 × 5 m, open towards +Z) behind a fenced pen (9 × 8 m) with a gate in the front fence.
+// Footprint 9 × 13 m, origin in its centre.
+function MDL_vpStable() {
+  const SX = 3, SZ0 = -6.5, SZ1 = -1.5, PXh = 4.5, PZ1 = 6.5, GW = 1.3;        // shelter half width / depth range, pen half width, pen front, gate half width
+  const roofY = (z) => lerp(2.05, 3.25, (z - (SZ0 - 0.5)) / (SZ1 + 0.7 - (SZ0 - 0.5)));
+  const p = MDL_prop('stable', 2 * PXh, 4.1, PZ1 - SZ0);
+  const fence = [];                                                 // [x0, z0, x1, z1]
+  fence.push([-PXh, SZ1, -PXh, PZ1], [PXh, SZ1, PXh, PZ1], [-PXh, PZ1, -GW, PZ1], [GW, PZ1, PXh, PZ1], [-PXh, SZ1, -SX, SZ1], [SX, SZ1, PXh, SZ1]);
+  const mesh = MDL_mesh('vp:stable', (b) => {
+    const DARK = MDL_vpDark(), ROOF = MDL_vpThatch();
+    // ── plank walls of the shelter, trough, stall partition ──
+    b.m('plank');
+    for (let i = 0; i < 3; i++) b.box(1.96, 2.05, 0.12, -2 + i * 2, 0.95, SZ0 + 0.06);
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < 2; i++) b.box(0.12, 2.05, 2.42, s * (SX - 0.06), 0.95, SZ0 + 1.25 + i * 2.5);
+      b.plate([SZ0, 1.95, SZ1, 1.95, SZ1, roofY(SZ1) - 0.25, SZ0, roofY(SZ0) - 0.25], 0.1, 0, 0, s * (SX - 0.06), 0, 0);
+    }
+    b.box(0.08, 1.2, 2.6, 0, 0.6, SZ0 + 1.4);
+    b.push(-3.2, 0, 2.2, 0, 0.0, 0);                               // water trough
+    b.box(0.6, 0.06, 2.2, 0, 0.2, 0);
+    for (const s of [-1, 1]) { b.box(0.06, 0.4, 2.2, s * 0.3, 0.4, 0, 0, 0, -s * 0.18); b.box(0.66, 0.42, 0.06, 0, 0.4, s * 1.1); }
+    b.pop();
+    b.box(0.5, 0.05, 0.36, 2.55, 0.62, -2.6, 0, 0.3, 0);           // step stool
+    // ── dark timber: shelter frame, fence posts, gate, racks ──
+    b.m(DARK);
+    for (const s of [-1, 1]) {
+      b.box(0.24, 3.3, 0.24, s * SX, 1.45, SZ1);
+      b.box(0.22, 2.2, 0.22, s * SX, 0.9, SZ0);
+      b.box(0.2, 2.6, 0.2, s * SX, 1.1, (SZ0 + SZ1) / 2);
+      b.beam(s * SX, roofY(SZ0 - 0.4) - 0.28, SZ0 - 0.4, s * SX, roofY(SZ1 + 0.6) - 0.28, SZ1 + 0.6, 0.16, 0.16);
+      b.beam(s * SX, 2.4, SZ1, s * (SX - 0.8), 3.02, SZ1, 0.13, 0.13);
+      for (const g of [-1, 1]) if (g !== 0) b.box(0.26, 3.4, 0.26, s * GW, 1.5, PZ1);
+    }
+    b.box(0.24, 3.3, 0.24, 0, 1.45, SZ1);
+    b.box(2 * SX + 0.6, 0.24, 0.22, 0, 3.02, SZ1);
+    b.box(2 * SX + 0.6, 0.2, 0.2, 0, 2.02, SZ0);
+    for (const x of [-1.5, 0, 1.5]) b.beam(x, roofY(SZ0 - 0.4) - 0.28, SZ0 - 0.4, x, roofY(SZ1 + 0.6) - 0.28, SZ1 + 0.6, 0.12, 0.12);
+    b.box(2 * GW + 0.9, 0.24, 0.22, 0, 3.0, PZ1);                   // gate lintel with carved heads
+    for (const s of [-1, 1]) {
+      b.push(s * (GW + 0.4), 2.9, PZ1, 0, 0, -s * 0.35);
+      b.push(0, 0, 0, 0, s * MDL_HPI, 0, 0.7);
+      MDL_vpDragonPlate(b, DARK, DARK, 0.12);
+      b.pop(); b.pop();
+    }
+    b.m(DARK);
+    for (const f of fence) {
+      const dx = f[2] - f[0], dz = f[3] - f[1], len = Math.sqrt(dx * dx + dz * dz), n = Math.max(1, Math.round(len / 2.2));
+      for (let i = 0; i <= n; i++) {
+        const x = f[0] + dx * i / n, z = f[1] + dz * i / n;
+        if (Math.abs(x) === GW && z === PZ1) continue;
+        if (Math.abs(x) === SX && z === SZ1) continue;
+        b.cyl(0.085, 0.1, 1.9, x, 0.45, z, 0, i, 0, 6);
+      }
+      for (const y of [0.42, 0.82, 1.22]) b.limb(f[0], y, f[1], f[2], y + 0.02, f[3], 0.05, 0.045, 5);
+    }
+    for (const s of [-1, 1]) {                                      // open gate leaves, swung outwards
+      b.push(s * GW, 0, PZ1 + 0.1, 0, s > 0 ? -1.25 : 1.25 - Math.PI, 0);
+      for (const y of [0.4, 0.8, 1.2]) b.limb(0.05, y, 0, 1.25, y, 0, 0.04, 0.04, 5);
+      b.limb(0.05, 0.4, 0, 1.25, 1.2, 0, 0.035, 0.035, 5);
+      b.limb(1.25, 0.25, 0, 1.25, 1.35, 0, 0.045, 0.045, 5);
+      b.pop();
+    }
+    // saddle rack, hay fork, hitching rail
+    b.limb(1.2, 1.05, SZ0 + 0.7, 2.6, 1.05, SZ0 + 0.7, 0.07, 0.07, 6);
+    for (const x of [1.25, 2.55]) { b.limb(x, 1.05, SZ0 + 0.7, x, 0, SZ0 + 0.45, 0.04, 0.045, 5); b.limb(x, 1.05, SZ0 + 0.7, x, 0, SZ0 + 0.95, 0.04, 0.045, 5); }
+    b.limb(-2.75, 0, SZ0 + 0.5, -2.6, 1.75, SZ0 + 0.22, 0.022, 0.022, 5);
+    for (const s of [-1, 0, 1]) b.limb(-2.6 + s * 0.09, 1.75, SZ0 + 0.22, -2.58 + s * 0.11, 2.1, SZ0 + 0.17, 0.012, 0.01, 4);
+    b.limb(-2.69, 1.75, SZ0 + 0.22, -2.51, 1.75, SZ0 + 0.22, 0.014, 0.014, 4);
+    b.limb(2.2, 1.05, 3.6, 4.0, 1.05, 3.6, 0.06, 0.06, 6);
+    for (const x of [2.3, 3.9]) b.cyl(0.07, 0.085, 1.5, x, 0.4, 3.6, 0, 0, 0, 6);
+    b.cyl(0.3, 0.3, 0.02, -3.2, 0.55, 2.2, 0, 0, 0, 4);
+    b.box(0.5, 0.02, 2.0, -3.2, 0.5, 2.2);                         // water surface (dark)
+    b.cyl(0.17, 0.14, 0.3, 2.9, 0.15, 3.0, 0, 0, 0, 8);            // bucket
+    // ── thatch: roof, hay ──
+    MDL_vpRoof(b, ROOF, 5, 2, (f, v, out) => { const z = lerp(SZ0 - 0.5, SZ1 + 0.7, f); out.set(lerp(-SX - 0.5, SX + 0.5, v), roofY(z), z); }, 8.6);
+    b.m(ROOF);
+    b.sc(1.25, 0.62, 1).sph(1.05, -1.6, 0.0, SZ0 + 1.35, 0, 0.3, 0, 8, 5);
+    b.sc(1, 0.6, 1.1).sph(0.6, -0.75, 0.0, SZ0 + 2.3, 0, 0, 0, 7, 4);
+    for (let i = 0; i < 3; i++) b.box(0.95, 0.5, 0.6, 1.0 + (i === 2 ? 0.3 : i * 1.0), 0.25 + (i === 2 ? 0.5 : 0), SZ0 + 2.0 + (i === 2 ? 0.05 : 0), 0, i === 2 ? 0.3 : 0.05 * i, 0);
+    b.sc(1, 0.4, 1).sph(0.7, 3.2, 0, 2.0, 0, 0, 0, 7, 4);
+    b.sc(1, 0.5, 1).sph(0.42, 3.0, 0.2, 2.2, 0, 0, 0, 6, 4);
+    // ── leather: saddles, bridles, feed sacks ──
+    b.m('leather');
+    for (const x of [1.55, 2.25]) {
+      b.sc(1, 0.55, 1.3).sph(0.24, x, 1.15, SZ0 + 0.7, 0, 0, 0, 7, 4);
+      b.box(0.3, 0.4, 0.03, x, 0.95, SZ0 + 0.92, 0.25, 0, 0);
+      b.box(0.3, 0.4, 0.03, x, 0.95, SZ0 + 0.48, -0.25, 0, 0);
+      b.sc(1, 1.2, 0.5).sph(0.09, x, 1.28, SZ0 + 0.47, 0, 0, 0, 5, 4);
+    }
+    b.ring(0.22, 0.025, SX - 0.16, 1.7, SZ0 + 1.6, 0, 0, MDL_HPI, 9, 3);
+    b.ring(0.18, 0.02, SX - 0.16, 1.62, SZ0 + 2.3, 0.3, 0, MDL_HPI, 9, 3);
+    b.limb(SX - 0.16, 1.5, SZ0 + 1.6, SX - 0.18, 1.0, SZ0 + 1.66, 0.014, 0.014, 4);
+    b.sc(1, 1.1, 0.8).sph(0.3, -2.5, 0.3, SZ1 - 0.55, 0, 0.4, 0, 7, 5);
+    b.sc(1, 1.0, 0.8).sph(0.27, -1.95, 0.26, SZ1 - 0.5, 0, 1.2, 0, 7, 5);
+  }, false);
+  mesh.receiveShadow = true;
+  const proxy = MDL_shadowProxy('vp:stable:shadow', (b) => {
+    b.sheet(1, 1, (u, v, out) => { const z = lerp(SZ0 - 0.4, SZ1 + 0.6, v); out.set(lerp(SX + 0.4, -SX - 0.4, u), roofY(z) - 0.2, z); });
+    b.box(2 * SX, 2.0, 0.1, 0, 1.0, SZ0 + 0.06);
+    for (const s of [-1, 1]) { b.box(0.1, 2.0, SZ1 - SZ0, s * (SX - 0.06), 1.0, (SZ0 + SZ1) / 2); b.box(0.2, 3.3, 0.2, s * GW, 1.6, PZ1); }
+    b.box(2 * GW + 0.8, 0.2, 0.2, 0, 3.0, PZ1);
+  });
+  p.group.add(mesh, proxy);
+  // collision: shelter walls, fence (the 2.6 m gate and the pen stay free), trough, hay, racks
+  MDL_chain(p.solids, -SX + 0.1, SZ0 + 0.1, SX - 0.1, SZ0 + 0.1, 0.45, 0.7);
+  for (const s of [-1, 1]) MDL_chain(p.solids, s * (SX - 0.08), SZ0 + 0.7, s * (SX - 0.08), SZ1, 0.42, 0.68);
+  for (const f of fence) {
+    const gate = f[1] === PZ1 && f[3] === PZ1;
+    MDL_chain(p.solids, f[0] + (gate && f[0] === GW ? 0.02 : 0), f[1], f[2] - (gate && f[2] === -GW ? 0.02 : 0), f[3], 0.3, 0.5);
+  }
+  MDL_chain(p.solids, -3.2, 1.3, -3.2, 3.1, 0.45, 0.65);
+  p.solids.push({ x: -1.6, z: SZ0 + 1.35, r: 1.1 }, { x: 1.5, z: SZ0 + 2.0, r: 0.75 }, { x: 2.0, z: SZ0 + 0.7, r: 0.6 }, { x: 0, z: SZ1, r: 0.25 },
+    { x: 3.2, z: 2.1, r: 0.65 }, { x: 2.4, z: 3.6, r: 0.3 }, { x: 3.1, z: 3.6, r: 0.3 }, { x: 3.8, z: 3.6, r: 0.3 });
+  for (const s of [-1, 1]) {                                        // opened gate leaves
+    MDL_chain(p.solids, s * (GW + 0.2), PZ1 + 0.45, s * (GW + 0.42), PZ1 + 1.25, 0.26, 0.45);
+  }
+  const B = p.blockers;
+  MDL_blocker(B, 0, 1.0, SZ0 + 0.06, SX, 1.0, 0.12, 0, 'wall');
+  for (const s of [-1, 1]) MDL_blocker(B, s * (SX - 0.06), 1.1, (SZ0 + SZ1) / 2, 0.12, 1.1, (SZ1 - SZ0) / 2, 0, 'wall');
+  MDL_blocker(B, 0, 2.35, SZ0 + 1.0, SX + 0.5, 0.35, 1.5, 0, 'roof');
+  MDL_blocker(B, 0, 2.95, SZ0 + 4.1, SX + 0.5, 0.35, 1.6, 0, 'roof');
+  p.anchors.npc = { x: 2.6, y: 0, z: PZ1 + 1.1, ry: 0 };
+  p.anchors.penCenter = { x: 0, y: 0, z: 2.6, ry: 0 };
+  p.anchors.gate = { x: 0, y: 0, z: PZ1, ry: 0 };
+  p.anchors.shelter = { x: 0.9, y: 0, z: SZ1 - 1.6, ry: 0 };
+  return p;
+}
+
+// Harbour pier. Origin = centre of the land end, deck top at y = 0, runs along +Z. opts: length (48), width (5),
+// stairs (default true; false = none), stairsZ (start of the flight, default 0.24 · length), stairsSide (+1 = +X, default; -1 = -X).
+// Extra fields: stairs = { x0, x1, z0, z1, zLanding, yLanding } (walkable ramp z0 → zLanding from y 0 down to yLanding, then flat to z1),
+// lanterns = [ { x, y, z } ].
+function MDL_vpPier(o) {
+  const L = clamp(o.length > 0 ? +o.length : 48, 8, 120), W = clamp(o.width > 0 ? +o.width : 5, 2.4, 10);
+  const hasSt = o.stairs !== false && L >= 16, sSide = o.stairsSide < 0 ? -1 : 1;
+  const sZ = hasSt ? clamp(typeof o.stairsZ === 'number' ? o.stairsZ : L * 0.24, 1, L - 6) : 0;
+  const DEEP = -4.7, EXg = W / 2 - 0.16;
+  const rows = Math.max(2, Math.round(L / 4)), rz = (i) => 0.5 + (L - 1.0) * i / rows;
+  const BZ = [L - 21, L - 12, L - 3].filter((z) => z > 3);         // mooring bollards (bow line, midship, stern line)
+  const lanterns = [];
+  for (let z = 6, i = 0; z < L - 4; z += 12, i++) lanterns.push({ x: (i % 2 ? -1 : 1) * (W / 2 - 0.3), y: 2.45, z });
+  const cargo = L >= 30 ? [[-(W / 2 - 1.0), L * 0.5 - 1, 0], [W / 2 - 1.05, L - 7.5, 1], [-(W / 2 - 0.9), L * 0.5 + 0.6, 2]] : [];
+  const p = MDL_prop('pier', W, 3.4, L);
+  const key = 'vp:pier:' + L.toFixed(2) + ':' + W.toFixed(2) + ':' + (hasSt ? sSide + '@' + sZ.toFixed(2) : 'n');
+  const mesh = MDL_mesh(key, (b) => {
+    const DARK = MDL_vpDark();
+    // ── deck planks ──
+    b.m('plank');
+    const np = Math.round(L / 0.33), pw = L / np;
+    for (let i = 0; i < np; i++) {
+      const q = MDL_rnd(i * 1.7 + 3), q2 = MDL_rnd(i * 5.3 + 1);
+      b.box(W + 0.22 + (q - 0.5) * 0.14, 0.07, pw - 0.016, (q2 - 0.5) * 0.08, -0.035 - (i % 9 === 4 ? 0.012 : 0) - q * 0.006, (i + 0.5) * pw, 0, (q2 - 0.5) * 0.012, 0);
+    }
+    for (const c of cargo) {
+      b.push(c[0], 0, c[1], 0, c[2] * 0.6, 0);
+      if (c[2] === 1) { MDL_vpCrate(b, 0.95, 0.75, 0.9, 'plank', DARK); b.push(0.1, 0.75, 0, 0, 0.5, 0); MDL_vpCrate(b, 0.6, 0.5, 0.6, 'plank', DARK); b.pop(); }
+      else if (c[2] === 0) { MDL_vpBarrel(b, 0.34, 0.9, 'plank', 'ironDark'); b.push(0.72, 0, 0.2, 0, 1, 0); MDL_vpBarrel(b, 0.3, 0.8, 'plank', 'ironDark'); b.pop(); }
+      else MDL_vpCrate(b, 0.8, 0.6, 0.8, 'plank', DARK);
+      b.pop();
+    }
+    if (hasSt) {                                                   // stair flight + low landing for swimmers
+      const x = sSide * (W / 2 + 0.7);
+      for (let i = 0; i < 5; i++) b.m('plank').box(1.32, 0.07, 0.62, x, -0.3 * (i + 1) - 0.035, sZ + 0.3 + i * 0.6);
+      for (let i = 0; i < 5; i++) b.box(1.32, 0.07, 0.31, x, -1.535, sZ + 3.16 + i * 0.32);
+    }
+    // ── substructure ──
+    b.m(DARK);
+    for (const x of [-(W / 2 - 0.45), 0, W / 2 - 0.45]) b.box(0.22, 0.26, L - 0.2, x, -0.2, L / 2);
+    for (let i = 0; i <= rows; i++) {
+      const z = rz(i), tall = i % 2 === 1 && i < rows;
+      for (const s of [-1, 1]) {
+        const q = MDL_rnd(i * 2 + s + 40), top = tall ? 0.78 + q * 0.2 : -0.07;
+        b.cyl(0.15 + q * 0.02, 0.19, top - DEEP, s * EXg, (top + DEEP) / 2, z, 0, q * 5, 0, 6, !tall);
+        if (tall) b.cyl(0.2, 0.2, 0.06, s * EXg, top - 0.14, z, 0, 0, 0, 6);
+      }
+      b.box(W + 0.36, 0.2, 0.24, 0, -0.43, z);
+      b.limb((i % 2 ? -1 : 1) * EXg, -0.75, z + 0.2, (i % 2 ? 1 : -1) * EXg, -2.7, z + 0.2, 0.07, 0.07, 5);
+    }
+    for (const z of BZ) for (const s of [-1, 1]) {                 // mooring bollards
+      b.cyl(0.2, 0.23, 1.5, s * (W / 2 - 0.42), 0.1, z, 0, 0.3, 0, 7);
+      b.cyl(0.26, 0.26, 0.09, s * (W / 2 - 0.42), 0.82, z, 0, 0.3, 0, 7);
+      b.limb(s * (W / 2 - 0.42) - 0.34, 0.55, z, s * (W / 2 - 0.42) + 0.34, 0.55, z, 0.045, 0.045, 5);
+    }
+    for (const q of lanterns) {                                    // lantern posts with a curved arm
+      const s = Math.sign(q.x);
+      b.cyl(0.065, 0.085, 3.4, q.x, 1.0, q.z, 0, 0, 0, 6);
+      b.tube([q.x, 2.55, q.z, 0.045, q.x - s * 0.1, 2.85, q.z, 0.04, q.x - s * 0.4, 2.95, q.z, 0.035, q.x - s * 0.62, 2.78, q.z, 0.03], 5, 2, true);
+      b.beam(q.x, 1.9, q.z, q.x - s * 0.38, 2.6, q.z, 0.06, 0.06);
+    }
+    for (const s of [-1, 1]) {                                     // carved head posts at the pier head
+      b.cyl(0.17, 0.21, 3.1 - DEEP, s * (W / 2 - 0.2), (3.1 + DEEP) / 2, L - 0.35, 0, 0, 0, 7);
+      b.push(s * (W / 2 - 0.2), 2.95, L - 0.35, 0.25, 0, 0, 0.8);
+      MDL_vpDragonPlate(b, DARK, 'ironDark', 0.2);
+      b.pop();
+      b.m(DARK);
+    }
+    if (hasSt) {
+      const x0 = sSide * (W / 2 + 0.12), x1 = sSide * (W / 2 + 1.28);
+      for (const x of [x0, x1]) {
+        b.beam(x, -0.2, sZ + 0.05, x, -1.7, sZ + 3.05, 0.1, 0.24);
+        b.box(0.1, 0.2, 1.7, x, -1.67, sZ + 3.9);
+      }
+      for (const z of [sZ + 1.6, sZ + 3.1, sZ + 4.6]) b.cyl(0.13, 0.16, 5.6, x1, -2.0, z, 0, 0, 0, 6);
+      b.cyl(0.13, 0.16, 3.2, x0, -3.2, sZ + 4.6, 0, 0, 0, 6);
+      b.limb(x1, 0.7, sZ + 1.6, x1, -0.6, sZ + 4.6, 0.04, 0.04, 5);              // hand rail
+    }
+    // ── rope: coils, bollard wraps ──
+    b.m('rope');
+    for (const z of BZ) for (const s of [-1, 1]) {
+      const x = s * (W / 2 - 0.42);
+      for (let k = 0; k < 3; k++) b.ring(0.235, 0.035, x, 0.3 + k * 0.07, z, 0, 0, 0, 9, 4);
+      for (let k = 0; k < 3; k++) b.ring(0.34 - k * 0.05, 0.045, x - s * 0.75, 0.045 + k * 0.08, z + 0.5, 0, k, 0, 10, 4);
+    }
+    for (const q of lanterns) b.limb(q.x - Math.sign(q.x) * 0.62, 2.78, q.z, q.x - Math.sign(q.x) * 0.62, 2.6, q.z, 0.012, 0.012, 4);
+    // ── iron: lantern cages ──
+    b.m('ironDark');
+    for (const q of lanterns) {
+      const x = q.x - Math.sign(q.x) * 0.62;
+      b.cone(0.17, 0.14, x, 2.58, q.z, 0, MDL_E8 * 2, 0, 4);
+      b.box(0.24, 0.035, 0.24, x, 2.22, q.z);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(0.025, 0.3, 0.025, x + sx * 0.105, 2.37, q.z + sz * 0.105);
+      b.ring(0.035, 0.008, x, 2.67, q.z, MDL_HPI, 0, 0, 6, 3);
+    }
+    // ── lantern glow ──
+    b.m(Mats.color(0xffc670, { emissive: 0xffa53c, emissiveIntensity: 1.7 }));
+    for (const q of lanterns) b.box(0.17, 0.25, 0.17, q.x - Math.sign(q.x) * 0.62, 2.365, q.z);
+  }, false);
+  mesh.receiveShadow = true;
+  const proxy = MDL_shadowProxy(key + ':shadow', (b) => {
+    b.box(W, 0.4, L - 0.1, 0, -0.3, L / 2);
+    for (const s of [-1, 1]) b.box(0.3, 3.0, 0.3, s * (W / 2 - 0.2), 1.5, L - 0.35);
+    if (hasSt) b.box(1.2, 0.3, 4.6, sSide * (W / 2 + 0.7), -1.75, sZ + 2.3);
+  });
+  p.group.add(mesh, proxy);
+  for (let i = 1; i < rows; i += 2) for (const s of [-1, 1]) p.solids.push({ x: s * EXg, z: rz(i), r: 0.24 });
+  for (const z of BZ) for (const s of [-1, 1]) p.solids.push({ x: s * (W / 2 - 0.42), z, r: 0.32 });
+  for (const q of lanterns) p.solids.push({ x: q.x, z: q.z, r: 0.2 });
+  for (const s of [-1, 1]) p.solids.push({ x: s * (W / 2 - 0.2), z: L - 0.35, r: 0.28 });
+  for (const c of cargo) {
+    const cs = Math.cos(c[2] * 0.6), sn = Math.sin(c[2] * 0.6);
+    p.solids.push({ x: c[0], z: c[1], r: c[2] === 0 ? 0.4 : 0.62 });
+    if (c[2] === 0) p.solids.push({ x: c[0] + 0.72 * cs + 0.2 * sn, z: c[1] - 0.72 * sn + 0.2 * cs, r: 0.36 });
+  }
+  p.anchors.head = { x: 0, y: 0, z: L - 2.2, ry: Math.PI };
+  p.anchors.land = { x: 0, y: 0, z: 0, ry: 0 };
+  const mid = BZ.length > 1 ? BZ[1] : BZ[0] || L / 2;
+  p.anchors.bollardL = { x: W / 2 - 0.42, y: 0.85, z: mid, ry: 0 };
+  p.anchors.bollardR = { x: -(W / 2 - 0.42), y: 0.85, z: mid, ry: 0 };
+  for (let i = 0; i < BZ.length; i++) {
+    p.anchors['bollardL' + i] = { x: W / 2 - 0.42, y: 0.85, z: BZ[i], ry: 0 };
+    p.anchors['bollardR' + i] = { x: -(W / 2 - 0.42), y: 0.85, z: BZ[i], ry: 0 };
+  }
+  for (let i = 0; i < lanterns.length; i++) p.anchors['lantern' + i] = { x: lanterns[i].x - Math.sign(lanterns[i].x) * 0.62, y: 2.37, z: lanterns[i].z, ry: 0 };
+  p.lanterns = lanterns.map((q) => ({ x: q.x - Math.sign(q.x) * 0.62, y: 2.37, z: q.z }));
+  p.stairs = hasSt ? { x0: sSide > 0 ? W / 2 : -(W / 2 + 1.36), x1: sSide > 0 ? W / 2 + 1.36 : -W / 2, z0: sZ, z1: sZ + 4.7, zLanding: sZ + 3.0, yLanding: -1.5 } : null;
+  return p;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Longship (moored trading / war ship of the Kattegat outpost)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Carved figurehead: origin = top of the neck, snout towards +Z, ≈ 0.8 long at scale 1.
+function MDL_dragonHead(b, WOOD, TOOTH, EYE) {
+  b.m(WOOD);
+  b.sc(0.86, 0.95, 1.2).sph(0.19, 0, 0.02, 0.02, 0, 0, 0, 8, 6);
+  b.taper(0.27, 0.23, 0.16, 0.1, 0.52, 0, 0.03, 0.36, MDL_HPI, 0, 0);                    // snout
+  b.taper(0.23, 0.09, 0.12, 0.045, 0.46, 0, -0.19, 0.27, MDL_HPI + 0.44, 0, 0);          // open lower jaw
+  b.box(0.17, 0.05, 0.1, 0, 0.085, 0.57, 0.3, 0, 0);
+  b.sc(1, 0.7, 1).sph(0.05, 0, -0.3, 0.44, 0, 0, 0, 5, 4);                               // chin knob
+  for (const s of [-1, 1]) {
+    b.sc(1, 0.7, 1.2).sph(0.04, s * 0.055, 0.1, 0.59, 0, 0, 0, 5, 4);                    // nostrils
+    b.box(0.06, 0.06, 0.2, s * 0.115, 0.14, 0.13, -0.3, s * 0.32, 0);                    // brow ridges
+    b.tube([s * 0.1, 0.12, -0.03, 0.05, s * 0.17, 0.27, -0.26, 0.04, s * 0.22, 0.34, -0.55, 0.026, s * 0.2, 0.47, -0.76, 0.006], 5, 2, true);   // horns
+    b.sc(0.35, 1, 1).cone(0.08, 0.24, s * 0.17, 0.03, -0.12, -1.9, 0, s * 0.5, 4);       // ear fins
+    b.sc(0.4, 1, 1).cone(0.06, 0.18, s * 0.15, -0.1, -0.06, -2.3, 0, s * 0.6, 4);
+    b.box(0.03, 0.09, 0.4, s * 0.118, -0.04, 0.33, 0.1, s * 0.11, 0);                    // lip line
+  }
+  for (let i = 0; i < 3; i++) b.box(0.035, 0.13, 0.15, 0, 0.2 - i * 0.02, -0.02 - i * 0.16, -0.45 - i * 0.12, 0, 0);   // crest
+  b.tube([0, -0.17, 0.2, 0.035, 0, -0.14, 0.42, 0.03, 0, -0.06, 0.58, 0.024, 0, 0.04, 0.63, 0.012], 5, 2, true);        // curled tongue
+  b.m(TOOTH);
+  for (let i = 0; i < 5; i++) {
+    for (const s of [-1, 1]) {
+      b.cone(i === 4 ? 0.024 : 0.017, i === 4 ? 0.12 : 0.075, s * (0.105 - i * 0.012), -0.07 - (i === 4 ? 0.02 : 0), 0.2 + i * 0.085, Math.PI, 0, 0, 4);
+      if (i < 4) b.cone(0.014, 0.06, s * (0.08 - i * 0.012), -0.16 - i * 0.03, 0.22 + i * 0.085, 0.44, 0, 0, 4);
+    }
+  }
+  b.m(EYE);
+  for (const s of [-1, 1]) b.sph(0.034, s * 0.125, 0.07, 0.13, 0, 0, 0, 6, 4);
+}
+
+function MDL_makeLongship(opts) {
+  const o = opts || MDL_NOSTATE;
+  const num = (v, d) => (typeof v === 'number' && v === v ? v : d);
+  const sl = Array.isArray(o.sail) ? o.sail : [];
+  const cA = num(sl[0], 0xa8322a), cB = num(sl[1], 0xe6dcc0);
+  const shIn = Array.isArray(o.shields) ? o.shields.filter((v) => typeof v === 'number' && v === v) : [];
+  const sh = (shIn.length ? shIn : [cA, 0xe6dcc0, 0x2e3138]).slice(0, 3);
+  const L = 11.2, B = 2.5, DECK = 0.5, MZ = 0.9, MAST = 13.1, YARD = 11.3;
+  const beam = (t) => { const a = Math.abs(t); return a >= 1 ? 0 : B * Math.pow(1 - Math.pow(a, 2.3), 0.72); };
+  const sheer = (t) => 1.2 + 1.7 * Math.pow(Math.abs(t), 3.2);
+  const keel = (t) => { const q = t * t; return -0.95 + 2.2 * q * q; };
+  const sect = (t, s, out) => {                                   // s: 0 keel .. 1 sheer
+    const a = s * MDL_HPI, k = keel(t);
+    out[0] = beam(t) * Math.pow(Math.sin(a), 0.75);
+    out[1] = k + (sheer(t) - k) * Math.pow(1 - Math.cos(a), 1.15);
+  };
+  const hullX = (t, y) => {                                       // half width at height y
+    const k = keel(t), q = clamp((y - k) / (sheer(t) - k), 0, 1), c = 1 - Math.pow(q, 1 / 1.15);
+    return beam(t) * Math.pow(Math.max(0, 1 - c * c), 0.375);
+  };
+  const deckW = (z) => Math.max(0, hullX(z / L, DECK) - 0.06);
+  const yawAt = (z) => Math.atan2(beam((z + 0.05) / L) - beam((z - 0.05) / L), 0.1);
+  const SZ = [];
+  for (let i = 0; i < 10; i++) SZ.push(-6.75 + i * 1.5);          // shield / oar stations
+  const key = 'ls:' + cA + ':' + cB + ':' + sh.join(',');
+  const group = new THREE.Group();
+  group.name = 'longship';
+
+  const hull = MDL_mesh(key + ':hull', (b) => {
+    const PLANK = MDL_variant('plank', 0xc4a074, true, 1.45), TRIM = MDL_variant('wood', 0xc9a686, false, 1.55);
+    const SH = sh.map((c) => MDL_variant('plank', c, true, 2.4));
+    const tmp = [0, 0];
+    // ── clinker strakes (top strake painted) ──
+    const NS = 9;
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < NS; k++) {
+        b.uv(1).m(k === NS - 1 ? SH[0] : PLANK).sheet(1, 40, (u, v, out) => {
+          const t = (v * 2 - 1) * 0.999;
+          sect(t, (k + u) / NS, tmp);
+          let x = tmp[0], y = tmp[1];
+          if (u < 0.5 && k > 0) { const lap = Math.min(1, x * 3); x += 0.055 * lap; y -= 0.03 * lap; }
+          out.set(side * x, y, t * L);
+        }, 0.5, 28, 0, k * 0.31);
+      }
+    }
+    // ── deck ──
+    b.m(PLANK).sheet(4, 26, (u, v, out) => {
+      const t = (v * 2 - 1) * 0.9;
+      out.set((u * 2 - 1) * (hullX(t, DECK) + 0.02), DECK, t * L);
+    }, 6, 25);
+    // dragon teeth are carved from the pale plank wood
+    // ── trim: keel, gunwales, stems, ribs, sea chests, mast, yard, steering oar ──
+    b.m(TRIM);
+    const kl = [];
+    for (let i = 0; i <= 24; i++) { const t = (i / 12 - 1) * 0.992; kl.push(0, keel(t) - 0.07, t * L, 0.12); }
+    b.sc(0.75, 1, 1).tube(kl, 5, 1, true);
+    for (const side of [-1, 1]) {
+      const rail = [];
+      for (let i = 0; i <= 28; i++) { const t = (i / 14 - 1) * 0.992; rail.push(side * (beam(t) + 0.02), sheer(t) + 0.03, t * L, 0.075); }
+      b.tube(rail, 5, 1, true);
+    }
+    b.sc(0.72, 1, 1).tube([0, 1.12, 11.0, 0.14, 0, 2.0, 11.33, 0.18, 0, 2.95, 11.36, 0.2, 0, 3.9, 11.62, 0.2, 0, 4.8, 12.02, 0.2, 0, 5.5, 12.2, 0.2, 0, 6.02, 12.42, 0.22], 6, 3, true);
+    const curl = [0, 1.12, -11.0, 0.14, 0, 2.0, -11.33, 0.18, 0, 2.95, -11.42, 0.2, 0, 3.9, -11.8, 0.19, 0, 4.7, -12.12, 0.18];
+    for (let i = 0; i <= 15; i++) {
+      const f = i / 15, th = f * 2.5 * Math.PI, r = lerp(0.85, 0.14, Math.pow(f, 0.8));
+      curl.push(0, 5.0 + Math.sin(th) * r, -11.3 - Math.cos(th) * r, lerp(0.17, 0.05, f));
+    }
+    b.sc(0.72, 1, 1).tube(curl, 6, 2, true);
+    const NECK = [1.12, 11.0, 2.0, 11.33, 2.95, 11.36, 3.9, 11.62, 4.8, 12.02, 5.5, 12.2, 6.02, 12.42];
+    const neckZ = (y) => { let i = 0; while (i < NECK.length - 4 && y > NECK[i + 2]) i += 2; return lerp(NECK[i + 1], NECK[i + 3], clamp((y - NECK[i]) / (NECK[i + 2] - NECK[i]), 0, 1)); };
+    for (let i = 0; i < 8; i++) {                                 // crest plates down the back of the dragon's neck
+      const y = 3.0 + i * 0.37, sl = Math.atan2(neckZ(y + 0.2) - neckZ(y - 0.2), 0.4);
+      b.box(0.055, 0.26, 0.3, 0, y, neckZ(y) - 0.2, sl - 0.5, 0, 0);
+    }
+    for (let i = -5; i <= 5; i++) {                               // rib tops above the deck
+      const t = i * 0.15 + 0.01, z = t * L;
+      for (const side of [-1, 1]) {
+        const pts = [];
+        for (let j = 0; j <= 3; j++) { const y = lerp(DECK - 0.05, sheer(t) - 0.02, j / 3); pts.push(side * (hullX(t, y) - 0.07), y, z, 0.06); }
+        b.tube(pts, 4, 1, true);
+      }
+    }
+    for (const z of SZ) {                                         // sea chests = rowing benches along both sides
+      if (Math.abs(z - MZ) < 0.5) continue;
+      for (const side of [-1, 1]) {
+        const w = deckW(z);
+        b.box(0.72, 0.4, 0.5, side * (w - 0.52), DECK + 0.2, z + 0.3, 0, -side * yawAt(z), 0);
+      }
+    }
+    b.box(0.55, 0.3, 2.0, 0, DECK + 0.15, MZ);                    // mast fish
+    b.box(0.34, 0.5, 0.5, 0, DECK + 0.45, MZ);
+    b.cyl(0.115, 0.17, MAST - DECK, 0, (MAST + DECK) / 2, MZ, 0, 0, 0, 7);
+    b.cyl(0.05, 0.06, 0.5, 0, MAST + 0.2, MZ, 0, 0, 0, 5);
+    b.limb(-5.9, YARD - 0.1, MZ + 0.2, 0, YARD, MZ + 0.2, 0.06, 0.1, 6);
+    b.limb(0, YARD, MZ + 0.2, 5.9, YARD - 0.1, MZ + 0.2, 0.1, 0.06, 6);
+    // steering oar on the starboard quarter (-X)
+    const stz = -8.7, stx = -(beam(stz / L) + 0.12), sty = sheer(stz / L);
+    b.limb(stx, sty + 0.7, stz + 0.1, stx - 0.05, sty - 1.3, stz - 0.2, 0.06, 0.07, 6);
+    b.limb(stx, sty + 0.6, stz + 0.08, stx + 1.5, sty + 0.75, stz + 0.3, 0.045, 0.05, 5);
+    b.box(0.07, 2.2, 0.62, stx - 0.08, sty - 2.2, stz - 0.34, 0.14, 0, 0);
+    b.taper(0.07, 0.62, 0.06, 0.2, 0.35, stx - 0.06, sty - 0.95, stz - 0.15, 0.14, 0, 0);
+    b.box(0.3, 0.16, 0.5, stx + 0.2, sty - 0.05, stz, 0, 0, 0);
+    for (const z of SZ) {                                         // oar ports
+      const t = z / L, y = sheer(t) - 0.5;
+      for (const side of [-1, 1]) b.cyl(0.085, 0.085, 0.03, side * (hullX(t, y) + 0.035), y, z, 0, side * yawAt(z) * -1, side * MDL_HPI * 0.92, 7);
+    }
+    // crutches carrying the shipped oars
+    for (const z of [-5.6, -2.6, 3.4, 6.2]) {
+      for (const side of [-1, 1]) {
+        const x = side * (deckW(z) - 1.25);
+        b.box(0.1, 1.0, 0.1, x, DECK + 0.5, z);
+        b.box(0.5, 0.08, 0.1, x, DECK + 1.0, z);
+        b.box(0.08, 0.2, 0.1, x - 0.24, DECK + 1.12, z);
+        b.box(0.08, 0.2, 0.1, x + 0.24, DECK + 1.12, z);
+      }
+    }
+    // figurehead
+    b.push(0, 6.12, 12.5, -0.16, 0, 0, 2.3);
+    MDL_dragonHead(b, TRIM, PLANK, Mats.basic(0xffa02a));
+    b.pop();
+    // ── pale wood details: shipped oars, cargo ──
+    b.m(PLANK);
+    for (const side of [-1, 1]) {
+      for (const zc of [-4.1, 4.8]) {
+        const x = side * (deckW(zc - 1.4) - 1.25);
+        for (let i = 0; i < 4; i++) {
+          const ox = x + (i % 2 ? 0.1 : -0.1) * (i < 2 ? 1 : 0.4), oy = DECK + 1.09 + (i >> 1) * 0.085, dz = (i % 2) * 0.3 - 0.1;
+          b.limb(ox, oy, zc - 2.5 + dz, ox, oy, zc + 2.3 + dz, 0.04, 0.035, 5);
+          b.box(0.2, 0.03, 0.9, ox, oy, zc + 2.7 + dz, 0, 0, (i - 1.5) * 0.25);
+        }
+      }
+    }
+    MDL_vpBarrel(b.push(-0.75, DECK, -7.6, 0, 0.3, 0), 0.34, 0.9, PLANK, 'iron'); b.pop();
+    MDL_vpBarrel(b.push(0.0, DECK, -8.15, 0, 1.3, 0), 0.34, 0.9, PLANK, 'iron'); b.pop();
+    MDL_vpBarrel(b.push(0.7, DECK, -7.55, 0, 2.3, 0), 0.3, 0.8, PLANK, 'iron'); b.pop();
+    MDL_vpCrate(b.push(-0.55, DECK, 7.7, 0, 0.2, 0), 0.9, 0.7, 0.9, PLANK, TRIM); b.pop();
+    MDL_vpCrate(b.push(0.5, DECK, 8.2, 0, -0.3, 0), 0.75, 0.55, 0.75, PLANK, TRIM); b.pop();
+    // ── rope: standing and running rigging, coils ──
+    b.m('rope');
+    const top = MAST - 0.25;
+    b.limb(0, top, MZ, 0, 4.65, 11.95, 0.024, 0.024, 4);
+    b.limb(0, top, MZ, 0, 4.2, -11.95, 0.024, 0.024, 4);
+    for (const side of [-1, 1]) {
+      for (const z of [MZ - 2.6, MZ - 1.0, MZ + 0.9]) b.limb(0, top - 0.3, MZ, side * (beam(z / L) + 0.01), sheer(z / L) + 0.05, z, 0.022, 0.022, 4);
+      b.limb(side * 5.85, YARD - 0.08, MZ + 0.2, side * (beam(-7.4 / L) + 0.01), sheer(-7.4 / L) + 0.05, -7.4, 0.018, 0.018, 4);     // braces
+      b.limb(side * 5.1, YARD - 7.45, MZ + 0.75, side * (beam(-3.6 / L) + 0.01), sheer(-3.6 / L) + 0.05, -3.6, 0.018, 0.018, 4);   // sheets
+      b.limb(side * 5.1, YARD - 7.45, MZ + 0.75, side * (beam(5.2 / L) + 0.01), sheer(5.2 / L) + 0.05, 5.2, 0.018, 0.018, 4);     // tacks
+      b.limb(side * 3.0, YARD + 0.02, MZ + 0.2, 0, top - 0.2, MZ, 0.018, 0.018, 4);                                               // lifts
+    }
+    b.ring(0.2, 0.05, 0, YARD, MZ + 0.1, MDL_HPI, 0, 0, 8, 4);
+    for (let k = 0; k < 3; k++) b.ring(0.42 - k * 0.07, 0.06, 0.9, DECK + 0.06 + k * 0.1, 9.3, 0, k, 0, 10, 4);
+    for (let k = 0; k < 2; k++) b.ring(0.36 - k * 0.07, 0.055, -0.9, DECK + 0.06 + k * 0.1, -5.9, 0, k, 0, 10, 4);
+    // ── iron: shield bosses and rims (see below), anchor, fittings ──
+    b.m('iron');
+    b.push(-0.7, DECK + 0.05, 9.6, MDL_HPI - 0.15, 0.5, 0);
+    b.cyl(0.04, 0.05, 1.3, 0, 0.3, 0, 0, 0, 0, 6);
+    b.tube([-0.5, -0.05, 0, 0.03, -0.38, -0.3, 0, 0.045, 0, -0.38, 0, 0.055, 0.38, -0.3, 0, 0.045, 0.5, -0.05, 0, 0.03], 5, 2, true);
+    b.ring(0.09, 0.02, 0, 0.98, 0, MDL_HPI, 0, 0, 8, 3);
+    b.pop();
+    b.ring(0.24, 0.04, 0, 5.62, 12.24, 0.3, 0, 0, 8, 4);          // collar under the dragon's head
+    b.ring(0.2, 0.035, 0, 4.2, -11.95, -0.35, 0, 0, 8, 4);
+    // ── shields along both gunwales ──
+    for (let i = 0; i < SZ.length; i++) {
+      const z = SZ[i], t = z / L, yaw = yawAt(z);
+      for (const side of [-1, 1]) {
+        const j = i + (side > 0 ? 0 : 1);
+        b.push(side * (beam(t) + 0.13), sheer(t) - 0.3, z, 0, side * (MDL_HPI + yaw * -1 * 1), 0);
+        MDL_vpShield(b, 0.47, SH[j % SH.length], SH[(j + 1) % SH.length], j % 3, 'iron');
+        b.pop();
+      }
+    }
+  }, false);
+  hull.receiveShadow = true;
+
+  // striped sail (own mesh: billows by scaling its belly). Pivot = middle of the yard.
+  const SW = 5.5, SHT = 7.5, NST = 8;
+  const sail = MDL_mesh('ls:sail:' + cA + ':' + cB, (b) => {
+    const A = MDL_vpCloth(cA), C = MDL_vpCloth(cB);
+    for (let i = 0; i < NST; i++) {
+      b.m(i % 2 ? C : A).sheet(2, 8, (u, v, out) => {
+        const uu = (i + u) / NST, w = lerp(SW, SW - 0.35, v);
+        const belly = Math.sin(uu * Math.PI) * Math.sin(Math.pow(v, 0.8) * Math.PI * 0.9 + 0.12) * 1.25;
+        const scallop = v === 1 ? Math.sin(uu * Math.PI) * 0.28 : 0;
+        out.set((uu * 2 - 1) * w, -0.12 - v * SHT + scallop * 0.9 - Math.sin(uu * Math.PI) * 0.1 * v, 0.06 + belly + Math.sin(uu * 25) * 0.025 * v);
+      }, 1.4, 9);
+    }
+  }, false);
+  const sailPivot = new THREE.Group();
+  sailPivot.position.set(0, YARD - 0.02, MZ + 0.28);
+  sailPivot.add(sail);
+  const pennant = MDL_mesh('ls:pennant:' + cA, (b) => {
+    b.m(MDL_vpCloth(cA)).sheet(5, 1, (u, v, out) => {
+      out.set(Math.sin(u * 5) * 0.09 * u, (v - 0.5) * 0.62 * (1 - u * 0.85), -0.04 - u * 2.3);
+    }, 2.4, 0.6);
+  }, false);
+  const pennantPivot = new THREE.Group();
+  pennantPivot.position.set(0, MAST + 0.3, MZ);
+  pennantPivot.add(pennant);
+  const proxy = MDL_shadowProxy('ls:shadow', (b) => {
+    for (const side of [-1, 1]) {
+      // hull sides, 0.25 m inside the planking, front faces pointing inboard
+      b.sheet(1, 10, (u, v, out) => {
+        const t = (v * 2 - 1) * 0.97, y = lerp(keel(t) + 0.15, sheer(t) - 0.2, side > 0 ? u : 1 - u);
+        out.set(side * Math.max(0.02, hullX(t, y) - 0.25), y, t * L);
+      });
+    }
+    b.box(0.2, MAST - 1, 0.2, 0, (MAST + 1) / 2, MZ);
+    b.box(2 * SW - 0.4, SHT - 0.5, 0.5, 0, YARD - SHT / 2 - 0.2, MZ + 0.9);
+    b.box(0.3, 4.6, 0.5, 0, 4.0, 11.8, 0.2, 0, 0);
+    b.box(0.5, 1.0, 1.6, 0, 6.0, 12.9);
+    b.box(0.3, 3.4, 0.5, 0, 3.6, -11.75, -0.2, 0, 0);
+  });
+  group.add(hull, sailPivot, pennantPivot, proxy);
+
+  // ── collision ──
+  const solids = [], deckSolids = [], blockers = [];
+  for (let z = -10.4; z <= 10.41; z += 1.3) solids.push({ x: 0, z, r: Math.min(2.4, Math.max(0.6, beam(z / L) * 0.97 + 0.08)) });
+  for (const side of [-1, 1]) {
+    for (let z = -9.9; z <= 9.91; z += 0.55) deckSolids.push({ x: side * (beam(z / L) - 0.02), z, r: 0.3, kind: 'rail' });
+  }
+  deckSolids.push({ x: 0, z: MZ, r: 0.42, kind: 'mast' }, { x: -0.75, z: -7.6, r: 0.4, kind: 'cargo' }, { x: 0, z: -8.15, r: 0.4, kind: 'cargo' },
+    { x: 0.7, z: -7.55, r: 0.36, kind: 'cargo' }, { x: -0.55, z: 7.7, r: 0.6, kind: 'cargo' }, { x: 0.5, z: 8.2, r: 0.5, kind: 'cargo' });
+  MDL_blocker(blockers, 0, (DECK - 0.95) / 2, 0, 2.3, (DECK + 0.95) / 2, 7.2, 0, 'hull');
+  MDL_blocker(blockers, 0, 0.55, 9.3, 1.25, 0.9, 2.1, 0, 'hull');
+  MDL_blocker(blockers, 0, 0.55, -9.3, 1.25, 0.9, 2.1, 0, 'hull');
+  MDL_blocker(blockers, 0, (MAST + DECK) / 2, MZ, 0.17, (MAST - DECK) / 2, 0.17, 0, 'mast');
+  MDL_blocker(blockers, 0, YARD - SHT / 2 - 0.1, MZ + 0.9, SW - 0.1, SHT / 2, 0.55, 0, 'sail');
+
+  const ph = Math.random() * 10;
+  const api = {
+    group, length: 26.3, beam: 2 * B, deckY: DECK, solids, deckSolids, blockers,
+    hullLength: 2 * L, mastZ: MZ, mastTop: MAST,
+    deck: { y: DECK, z0: -0.88 * L, z1: 0.88 * L, halfWidth: deckW },
+    update(dt, t) {
+      t = (t > 0 ? t : 0) + ph;
+      const g = Math.sin(t * 0.7) * 0.5 + Math.sin(t * 1.9 + 1) * 0.3 + Math.sin(t * 0.23) * 0.2;
+      sailPivot.scale.z = 1 + g * 0.16;
+      sailPivot.rotation.y = Math.sin(t * 0.31) * 0.035;
+      sailPivot.rotation.x = Math.sin(t * 0.53 + 2) * 0.012;
+      pennantPivot.rotation.y = Math.sin(t * 2.1) * 0.35 + Math.sin(t * 4.7) * 0.12;
+      pennantPivot.rotation.x = Math.sin(t * 3.1) * 0.08;
+    }
+  };
+  api.update(0, 0);
+  return api;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Villagers (standing NPCs): the Viking's proportions on a light rig — legs and the left arm are static, the right arm,
+// spine and head are animated. 5 merged meshes (11–12 draw calls) + 1 shadow proxy (1 no-op main draw + 1 shadow draw).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// arm: rest pose [shoulder pitch, shoulder yaw, shoulder roll, elbow]; talk: [shoulder pitch, elbow]; idle: occasional gesture
+// [shoulder pitch, elbow, head pitch, head yaw]; gRate = gestures per second.
+const MDL_NPC_LOOK = {
+  smith:   { scale: [1.08, 1.0, 1.1], trouser: 0x8a7458, tunic: 0x6a5c4e, hair: 0x4a382c, hairBoost: 1.35, beard: 1,
+             arm: [-0.18, 0, -0.14, -0.5], talk: [-0.3, -0.75], idle: [-0.55, -1.35, 0.22, -0.25], gRate: 0.085 },
+  stable:  { scale: [1.0, 0.985, 1.0], trouser: 0x9c8660, tunic: 0x6f7a48, hair: 0x9a7448, hairBoost: 1.3, beard: 0,
+             arm: [0.04, 0, -0.12, -0.3], talk: [-0.55, -1.1], idle: [-0.75, -2.25, 0.1, 0.2], gRate: 0.07 },
+  inn:     { scale: [1.14, 0.97, 1.2], trouser: 0x86705a, tunic: 0xb0622c, hair: 0xd06a2c, hairBoost: 1.35, beard: 2,
+             arm: [-0.38, 0.1, -0.12, -1.45], talk: [-0.75, -1.5], idle: [-1.15, -2.1, -0.2, 0], gRate: 0.06 },
+  captain: { scale: [1.03, 1.04, 1.03], trouser: 0x5a6c8c, tunic: 0x3f5f8c, hair: 0xd6cdbc, hairBoost: 1.15, beard: 1,
+             arm: [0.03, 0, -0.1, -0.28], talk: [-0.6, -1.2], idle: [-0.9, -2.15, -0.06, 0.5], gRate: 0.05 }
+};
+
+function MDL_npcLegs(b, TROUSER, BOOT, tall) {
+  for (const s of [-1, 1]) {
+    const x = s * 0.118;
+    b.m(TROUSER);
+    b.limb(x, 0.995, 0, x * 1.06, 0.52, 0.004, 0.106, 0.078, 7);
+    b.limb(x * 1.06, 0.52, 0.004, x * 1.1, 0.28, 0, 0.078, 0.062, 7);
+    b.m(BOOT);
+    b.limb(x * 1.1, tall ? 0.5 : 0.33, 0, x * 1.12, 0.05, 0, tall ? 0.084 : 0.073, 0.062, 7);
+    b.ring(tall ? 0.084 : 0.072, 0.015, x * 1.1, tall ? 0.5 : 0.33, 0, 0, 0, 0, 8, 4);
+    b.push(x * 1.12, 0, 0, 0, s * 0.24, 0);
+    b.taper(0.105, 0.095, 0.088, 0.052, 0.28, 0, 0.05, 0.058, MDL_HPI, 0, 0);
+    b.box(0.104, 0.022, 0.285, 0, 0.011, 0.058);
+    b.pop();
+  }
+  b.m(TROUSER).sc(1, 0.62, 0.7).sph(0.2, 0, 0.985, 0, 0, 0, 0, 8, 5);
+}
+
+// Static left arm: shoulder → elbow E → hand H (model space). UP / FORE / HAND = materials; sleeve = wide upper arm.
+function MDL_npcArmL(b, UP, FORE, HAND, sleeve, ex, ey, ez, hx, hy, hz) {
+  b.m(UP);
+  b.limb(0.295, 1.5, 0, ex, ey, ez, sleeve ? 0.092 : 0.073, sleeve ? 0.08 : 0.058, 7);
+  b.sph(sleeve ? 0.096 : 0.083, 0.295, 1.495, 0, 0, 0, 0, 7, 5);
+  b.m(FORE);
+  b.sph(sleeve ? 0.07 : 0.058, ex, ey, ez, 0, 0, 0, 6, 4);
+  b.limb(ex, ey, ez, hx, hy, hz, 0.056, 0.042, 7);
+  b.m(HAND).sc(0.9, 1.05, 1.05).sph(0.052, hx + (hx - ex) * 0.12, hy + (hy - ey) * 0.12, hz + (hz - ez) * 0.12, 0, 0, 0, 6, 5);
+}
+
+// Head in model space (neck pivot at 0, 1.585, 0.01). beard: 0 short, 1 full with braid, 2 bushy forked;
+// gear: 'band' | 'hood' | 'cap' | 'helmet'; DARK = eyes + leather headgear.
+function MDL_npcHead(b, HAIR, DARK, beard, gear) {
+  b.m('skin');
+  b.cyl(0.06, 0.072, 0.13, 0, 1.615, 0, 0, 0, 0, 7);
+  b.sc(0.93, 1.1, 1.02).sph(0.118, 0, 1.775, 0.012, 0, 0, 0, 9, 7);
+  b.taper(0.115, 0.11, 0.185, 0.17, 0.1, 0, 1.705, 0.03);
+  b.taper(0.034, 0.03, 0.022, 0.016, 0.07, 0, 1.762, 0.126, -0.32, 0, 0);
+  b.sc(1.15, 0.8, 1).sph(0.02, 0, 1.737, 0.139, 0, 0, 0, 5, 4);
+  b.box(0.02, 0.052, 0.032, 0.112, 1.765, 0.0);
+  b.box(0.02, 0.052, 0.032, -0.112, 1.765, 0.0);
+  if (beard === 2) { b.sc(1, 0.8, 0.7).sph(0.05, 0.06, 1.74, 0.09, 0, 0, 0, 5, 4); b.sc(1, 0.8, 0.7).sph(0.05, -0.06, 1.74, 0.09, 0, 0, 0, 5, 4); }   // round cheeks
+  b.m(DARK);
+  b.sph(0.0155, 0.046, 1.781, 0.106, 0, 0, 0, 6, 4);
+  b.sph(0.0155, -0.046, 1.781, 0.106, 0, 0, 0, 6, 4);
+  b.m(HAIR);
+  b.box(0.072, 0.022, 0.03, 0.047, 1.812, 0.107, 0.2, 0, -0.2 + (beard === 2 ? 0.3 : 0));
+  b.box(0.072, 0.022, 0.03, -0.047, 1.812, 0.107, 0.2, 0, 0.2 - (beard === 2 ? 0.3 : 0));
+  for (const s of [-1, 1]) b.tube([s * 0.008, 1.728, 0.128, 0.017, s * 0.052, 1.712, 0.12, 0.016, s * 0.082, 1.66, 0.105, 0.007], 5, 2, true);      // moustache
+  if (beard === 0) {
+    b.sc(1.0, 0.72, 0.93).sph(0.111, 0, 1.692, 0.036, 0, 0, 0, 8, 6);
+    b.sc(1, 1, 0.8).sph(0.05, 0, 1.63, 0.1, 0, 0, 0, 6, 4);
+  } else if (beard === 1) {
+    b.sc(1.0, 0.8, 0.95).sph(0.113, 0, 1.69, 0.036, 0, 0, 0, 8, 6);
+    b.tube([0, 1.7, 0.085, 0.078, 0, 1.63, 0.125, 0.068, 0, 1.555, 0.168, 0.046, 0, 1.49, 0.19, 0.03], 6, 2, true);
+    b.sph(0.031, 0, 1.452, 0.196, 0, 0, 0, 6, 4);
+    b.cone(0.024, 0.08, 0, 1.4, 0.198, Math.PI, 0, 0, 6);
+  } else {
+    b.sc(1.08, 0.86, 1.0).sph(0.118, 0, 1.685, 0.04, 0, 0, 0, 8, 6);
+    b.sc(1.25, 1, 1).tube([0, 1.69, 0.09, 0.085, 0, 1.6, 0.14, 0.085, 0, 1.5, 0.175, 0.07], 6, 2, true);
+    for (const s of [-1, 1]) { b.tube([s * 0.04, 1.52, 0.17, 0.055, s * 0.07, 1.43, 0.185, 0.04, s * 0.085, 1.36, 0.18, 0.014], 5, 2, true); }
+  }
+  // back hair
+  b.sc(1.0, 1.0, 0.75).sph(0.118, 0, 1.73, -0.045, 0, 0, 0, 8, 5);
+  if (gear !== 'hood') {
+    for (const s of [-1, 0, 1]) b.tube([s * 0.075, 1.74, -0.1, 0.05, s * 0.085, 1.63, -0.125, 0.045, s * 0.08, 1.54, -0.15, 0.03, s * 0.07, 1.48, -0.16, 0.012], 5, 2, true);
+  }
+  if (gear === 'band' || gear === 'cap') {
+    b.sc(1.0, gear === 'cap' ? 0.8 : 1.06, 1.07).dome(0.127, 0, 1.772, 0.004, -0.5, 0, 0, 9, 4);
+    b.box(0.03, 0.13, 0.1, 0.112, 1.735, -0.035);
+    b.box(0.03, 0.13, 0.1, -0.112, 1.735, -0.035);
+  }
+  if (gear === 'band') {
+    b.tube([0, 1.56, -0.15, 0.036, 0, 1.47, -0.178, 0.03, 0, 1.385, -0.186, 0.02], 5, 2, true);                      // tied-back tail
+    b.m(DARK).sc(1, 1, 1.08).cyl(0.126, 0.128, 0.034, 0, 1.826, 0.006, -0.1, 0, 0, 10, true);
+    b.box(0.02, 0.1, 0.012, 0.03, 1.75, -0.142, 0.2, 0, 0.25);
+    b.box(0.02, 0.09, 0.012, -0.02, 1.755, -0.142, 0.2, 0, -0.2);
+  } else if (gear === 'cap') {
+    b.m(DARK).sc(1.02, 0.62, 1.08).dome(0.132, 0, 1.842, 0.0, -0.12, 0, 0, 9, 3);
+    b.sc(1, 1, 1.08).cyl(0.136, 0.134, 0.03, 0, 1.842, 0.002, -0.12, 0, 0, 10, true);
+  } else if (gear === 'hood') {
+    b.m(DARK);
+    b.sc(1.04, 1.12, 1.16).dome(0.135, 0, 1.765, -0.012, -0.3, 0, 0, 9, 4);
+    b.sc(1, 1, 1.1).arc(0.135, 0.15, 0.2, Math.PI - 2.15, 4.3, 0, 1.69, -0.012, 0, 0, 0, 7);
+    b.sc(1, 1, 0.8).cyl(0.11, 0.25, 0.17, 0, 1.585, -0.005, 0, 0, 0, 9, true);
+    b.cone(0.07, 0.24, 0, 1.76, -0.19, -1.9, 0, 0, 5);
+  } else if (gear === 'helmet') {
+    b.m('iron');
+    b.sc(1.0, 1.1, 1.09).dome(0.138, 0, 1.785, 0.004, -0.1, 0, 0, 10, 4);
+    b.box(0.026, 0.115, 0.014, 0, 1.742, 0.152, -0.08, 0, 0);
+    b.sc(1.0, 1, 1.09).cyl(0.142, 0.142, 0.034, 0, 1.79, 0.004, -0.1, 0, 0, 10, true);
+    b.tube([0, 1.8, 0.153, 0.012, 0, 1.895, 0.11, 0.013, 0, 1.94, 0.0, 0.014, 0, 1.895, -0.11, 0.013, 0, 1.8, -0.15, 0.012], 4, 3, true);
+    b.sph(0.02, 0, 1.955, 0, 0, 0, 0, 5, 4);
+    b.m(DARK);
+    b.sc(1, 1, 1.06).arc(0.139, 0.158, 0.13, Math.PI - 1.9, 3.8, 0, 1.715, -0.004, 0, 0, 0, 7);
+  }
+}
+
+function MDL_makeVillager(role) {
+  const R = role === 'smith' || role === 'stable' || role === 'captain' ? role : 'inn';
+  const C = MDL_NPC_LOOK[R];
+  const group = new THREE.Group();
+  group.name = 'villager:' + R;
+  const body = new THREE.Group(), spine = new THREE.Group(), neck = new THREE.Group(), shR = new THREE.Group(), elR = new THREE.Group();
+  spine.position.set(0, 1.1, 0);
+  neck.position.set(0, 0.485, 0.01);
+  shR.position.set(-0.295, 0.4, 0);
+  shR.rotation.order = 'YXZ';
+  elR.position.set(0, -0.31, 0);
+  group.add(body); body.add(spine); spine.add(neck, shR); shR.add(elR);
+  const k = 'npc:' + R + ':';
+  const TROUSER = MDL_variant('cloth', C.trouser, false, 2.9), TUNIC = MDL_variant('cloth', C.tunic, true, 2.4);
+  const HAIR = MDL_variant('hair', C.hair, false, C.hairBoost), LD = Mats.get('leatherDark'), WOODD = MDL_vpDark();
+  const rest = C.arm[0] + C.arm[3] + 0.03;                         // forearm pitch at rest (for props that must stay level)
+
+  body.add(MDL_mesh(k + 'lower', (b) => {
+    MDL_npcLegs(b, TROUSER, 'leather', R === 'captain');
+    if (R === 'smith') {
+      b.m('leather').sc(1, 1, 0.7).arc(0.222, 0.27, 0.62, -1.15, 2.3, 0, 0.8, 0.004, 0, 0, 0, 5);            // apron skirt
+      b.box(0.3, 0.04, 0.012, 0, 0.52, 0.19, -0.08, 0, 0);
+    } else if (R === 'inn') {
+      b.m(MDL_vpCream()).sc(1, 1, 0.74).arc(0.232, 0.285, 0.7, -1.25, 2.5, 0, 0.76, 0.004, 0, 0, 0, 6);        // long apron
+    } else if (R === 'stable') {
+      b.m(WOODD);                                                                                           // hay fork planted beside him
+      b.limb(0.46, 0, 0.27, 0.43, 2.12, 0.27, 0.022, 0.02, 5);
+      b.limb(0.33, 2.12, 0.27, 0.53, 2.12, 0.27, 0.016, 0.016, 4);
+      for (const s of [-1, 0, 1]) b.tube([0.43 + s * 0.095, 2.12, 0.27, 0.014, 0.43 + s * 0.11, 2.34, 0.285, 0.012, 0.43 + s * 0.1, 2.55, 0.25, 0.006], 4, 2, true);
+    } else {
+      b.m('leather');                                                                                       // scabbard at the left hip
+      b.sc(0.5, 1, 1).limb(0.262, 1.03, 0.04, 0.375, 0.36, -0.3, 0.05, 0.03, 6);
+      b.box(0.012, 0.3, 0.03, 0.235, 1.1, 0.02, 0.3, 0, 0.3);
+      b.cyl(0.018, 0.02, 0.13, 0.245, 1.135, 0.075, -0.43, 0, 0.16, 6);
+      b.box(0.03, 0.03, 0.19, 0.255, 1.065, 0.055, -0.43, 0, 0.16);
+      b.sc(0.8, 0.8, 1.2).sph(0.03, 0.236, 1.205, 0.105, 0, 0, 0, 6, 4);
+      b.sc(0.55, 1, 1).cyl(0.03, 0.018, 0.07, 0.372, 0.375, -0.293, -0.43, 0, 0.16, 6);
+    }
+  }, false));
+
+  spine.add(MDL_mesh(k + 'torso', (b) => {
+    if (R === 'smith') {
+      MDL_vikingTorso(b, 'skin', 0.272, 0.2);
+      b.m('skin').sc(1, 0.6, 0.5).sph(0.12, 0.1, 1.41, 0.1, 0, 0, 0, 6, 4);
+      b.sc(1, 0.6, 0.5).sph(0.12, -0.1, 1.41, 0.1, 0, 0, 0, 6, 4);
+      MDL_npcArmL(b, 'skin', 'skin', 'leather', false, 0.34, 1.2, 0.07, 0.305, 0.99, 0.3);
+      b.m('leather');
+      b.sc(1, 1, 0.6).arc(0.276, 0.212, 0.42, -0.72, 1.44, 0, 1.31, 0.004, 0, 0, 0, 4);                      // apron bib
+      b.beam(0.13, 1.5, 0.125, 0.06, 1.6, -0.02, 0.035, 0.012);
+      b.beam(-0.13, 1.5, 0.125, -0.06, 1.6, -0.02, 0.035, 0.012);
+      b.sc(1, 1, 0.66).cyl(0.214, 0.214, 0.07, 0, 1.115, 0, 0, 0, 0, 8, false, MDL_E8);
+      b.cyl(0.058, 0.05, 0.14, 0.31, 1.03, 0.25, -0.95, 0, 0.1, 7);                                         // glove cuff
+      b.m('ironDark');                                                                                      // tongs
+      b.limb(0.3, 0.97, 0.33, 0.25, 0.9, 0.78, 0.011, 0.01, 4);
+      b.limb(0.31, 0.985, 0.31, 0.3, 0.93, 0.78, 0.011, 0.01, 4);
+      b.limb(0.31, 1.0, 0.3, 0.34, 1.07, 0.1, 0.011, 0.011, 4);
+      b.limb(0.3, 0.98, 0.3, 0.3, 1.02, 0.08, 0.011, 0.011, 4);
+    } else if (R === 'stable') {
+      b.uv(1).m(MDL_variant('fur', null, false, 1.15));
+      b.sc(1, 1, 0.6).cyl(0.292, 0.225, 0.42, 0, 1.33, 0, 0, 0, 0, 8, false, MDL_E8);
+      b.sc(1, 1, 0.64).cyl(0.14, 0.286, 0.08, 0, 1.565, 0, 0, 0, 0, 8, false, MDL_E8);
+      for (const s of [-1, 1]) b.sc(1.1, 0.7, 1.15).sph(0.12, s * 0.27, 1.51, 0, 0, 0, 0, 7, 4);
+      for (let i = 0; i < 7; i++) { const a = i / 7 * MDL_TAU; b.cone(0.06, 0.13, Math.sin(a) * 0.23, 1.1, Math.cos(a) * 0.14, Math.PI, a, 0, 4); }
+      b.m(TUNIC);
+      b.cyl(0.08, 0.094, 0.04, 0, 1.6, 0, 0, 0, 0, 8);
+      b.sc(1, 1, 0.68).arc(0.205, 0.255, 0.3, -1.75, 3.5, 0, 0.95, 0, 0, 0, 0, 6);
+      b.sc(1, 1, 0.68).arc(0.205, 0.255, 0.3, Math.PI - 1.75, 3.5, 0, 0.95, 0, 0, 0, 0, 6);
+      MDL_npcArmL(b, TUNIC, TUNIC, 'leather', true, 0.43, 1.22, 0.03, 0.435, 1.34, 0.24);
+      b.m('leather');
+      b.sc(1, 1, 0.66).cyl(0.232, 0.232, 0.065, 0, 1.12, 0, 0, 0, 0, 8, false, MDL_E8);
+      b.box(0.09, 0.11, 0.07, -0.2, 1.04, 0.08, 0, 0.3, 0);
+      for (let i = 0; i < 3; i++) b.sc(1, 1, 0.72).ring(0.27 + i * 0.012, 0.022, 0.02 + i * 0.012, 1.34 - i * 0.012, 0.0, 0.12, 0, 0.82, 12, 4);
+    } else if (R === 'inn') {
+      MDL_vikingTorso(b, TUNIC, 0.285, 0.262);
+      b.m(TUNIC).sc(1, 0.9, 0.92).sph(0.255, 0, 1.2, 0.055, 0, 0, 0, 9, 6);                                  // belly
+      b.sc(1, 1, 0.7).arc(0.24, 0.275, 0.26, Math.PI - 1.75, 3.5, 0, 0.98, 0, 0, 0, 0, 6);
+      MDL_npcArmL(b, TUNIC, 'skin', 'skin', true, 0.5, 1.24, -0.07, 0.33, 1.07, 0.1);
+      b.m(MDL_vpCream());
+      b.sc(1, 1, 0.78).arc(0.3, 0.3, 0.34, -0.85, 1.7, 0, 1.2, 0.05, 0, 0, 0, 5);                            // apron bib over the belly
+      b.sc(1, 1, 0.66).arc(0.262, 0.3, 0.14, -0.6, 1.2, 0, 1.44, 0.03, 0, 0, 0, 4);
+      b.box(0.1, 0.3, 0.02, 0.24, 0.98, 0.13, 0.1, 0.5, 0.12);                                               // rag tucked into the apron strings
+      b.sc(1, 1, 0.8).cyl(0.268, 0.268, 0.06, 0, 1.06, 0.02, 0.06, 0, 0, 8, false, MDL_E8);
+      b.beam(0.14, 1.52, 0.12, 0.05, 1.6, -0.03, 0.03, 0.012);
+      b.beam(-0.14, 1.52, 0.12, -0.05, 1.6, -0.03, 0.03, 0.012);
+    } else {
+      MDL_vikingTorso(b, TUNIC, 0.27, 0.2);
+      b.m(TUNIC);
+      b.sc(1, 1, 0.68).arc(0.2, 0.25, 0.32, -1.75, 3.5, 0, 0.95, 0, 0, 0, 0, 6);
+      MDL_npcArmL(b, TUNIC, 'leather', 'leather', true, 0.43, 1.21, -0.07, 0.275, 1.16, 0.115);
+      b.m('leather');
+      b.sc(1, 1, 0.66).cyl(0.212, 0.212, 0.075, 0, 1.115, 0, 0, 0, 0, 8, false, MDL_E8);
+      b.beam(-0.2, 1.565, 0.105, 0.2, 1.14, 0.13, 0.055, 0.014);
+      b.box(0.07, 0.07, 0.022, 0, 1.115, 0.142);
+      b.m(MDL_vpCloth(0x7c2420));                                                                           // long cloak
+      b.uv(1.2).sheet(6, 6, (u, v, out) => {
+        const w = lerp(0.62, 0.98, v), x = (u - 0.5) * w, c = 1 - (2 * u - 1) * (2 * u - 1);
+        const hem = v === 1 ? ((Math.round(u * 6) & 1) ? 0.03 : 0) : 0;
+        out.set(x, 1.57 - v * 1.2 + hem, -0.13 - v * 0.1 - c * 0.09 * (0.35 + v) + (1 - c) * 0.12 * (1 - v * 0.5));
+      }, 1, 1.5);
+      b.uv(1);
+      for (const s of [-1, 1]) b.sheet(1, 3, (u, v, out) => out.set(s * (0.3 + u * 0.035 + v * 0.07), 1.55 - v * 0.52, 0.11 - u * 0.2 - v * 0.05), 0.3, 0.7);
+      b.m('furGrey');
+      b.sc(1, 0.42, 0.72).sph(0.31, 0, 1.56, -0.012, 0, 0, 0, 9, 5);
+      for (let i = 0; i < 8; i++) {
+        const a = i / 8 * MDL_TAU + 0.39;
+        b.sc(1.1, 0.85, 1).sph(0.088, Math.sin(a) * 0.19, 1.6 - Math.abs(Math.sin(a)) * 0.025, Math.cos(a) * 0.13 - 0.01, 0, a, 0, 6, 4);
+      }
+    }
+  }, false, 0, 1.1, 0));
+
+  neck.add(MDL_mesh(k + 'head', (b) => {
+    MDL_npcHead(b, HAIR, LD, C.beard, R === 'smith' ? 'band' : (R === 'stable' ? 'hood' : (R === 'inn' ? 'cap' : 'helmet')));
+  }, false, 0, 1.585, 0.01));
+
+  shR.add(MDL_mesh(k + 'uarm', (b) => {
+    const bare = R === 'smith';
+    b.m(bare ? 'skin' : TUNIC);
+    b.limb(-0.295, 1.5, 0, -0.295, 1.19, 0, bare ? 0.075 : 0.092, bare ? 0.06 : 0.08, 7);
+    b.sph(bare ? 0.086 : 0.097, -0.295, 1.495, 0, 0, 0, 0, 7, 5);
+    b.sph(bare ? 0.06 : 0.07, -0.295, 1.19, 0, 0, 0, 0, 6, 4);
+  }, false, -0.295, 1.5, 0));
+
+  elR.add(MDL_mesh(k + 'farm', (b) => {
+    const FORE = R === 'smith' || R === 'inn' ? 'skin' : (R === 'stable' ? TUNIC : 'leather');
+    const HAND = R === 'smith' || R === 'inn' ? 'skin' : 'leather';
+    b.m(FORE).limb(-0.295, 1.19, 0, -0.295, 0.9, 0.006, 0.056, 0.041, 7);
+    b.m(HAND).sc(0.82, 1.1, 1.0).sph(0.05, -0.295, 0.85, 0.016, 0, 0, 0, 6, 5);
+    b.box(0.03, 0.05, 0.03, -0.295, 0.868, 0.055, 0.3, 0, 0);
+    if (R === 'stable' || R === 'captain') b.cyl(0.05, 0.058, 0.12, -0.295, 0.97, 0.004, 0, 0, 0, 7);
+    if (R === 'smith') {
+      // hammer: handle almost in line with the forearm, so the head is level when the blow lands
+      const dy = -0.97, dz = 0.24, hx = -0.295, hy = 0.845, hz = 0.03;
+      b.m(WOODD).limb(hx, hy - dy * 0.1, hz - dz * 0.1, hx, hy + dy * 0.38, hz + dz * 0.38, 0.02, 0.023, 6);
+      b.m('ironDark');
+      b.push(hx, hy + dy * 0.42, hz + dz * 0.42, Math.atan2(-dz, -dy) + MDL_HPI, 0, 0);
+      b.box(0.085, 0.2, 0.085, 0, 0, 0);
+      b.box(0.1, 0.03, 0.1, 0, 0.085, 0);
+      b.box(0.1, 0.03, 0.1, 0, -0.085, 0);
+      b.pop();
+    } else if (R === 'inn') {
+      // mug: upright while the forearm is in its rest pose
+      b.push(-0.295, 0.85, 0.035, -rest, 0, 0);
+      b.m(WOODD);
+      b.cyl(0.058, 0.05, 0.15, 0, 0.03, 0.05, 0, 0, 0, 8);
+      b.ring(0.058, 0.009, 0, 0.09, 0.05, 0, 0, 0, 8, 3);
+      b.ring(0.052, 0.009, 0, -0.02, 0.05, 0, 0, 0, 8, 3);
+      b.ring(0.045, 0.012, -0.07, 0.03, 0.05, MDL_HPI, 0, 0, 7, 3);
+      b.pop();
+    }
+  }, false, -0.295, 1.19, 0));
+
+  const proxy = MDL_shadowProxy('npc:shadow', (b) => {
+    b.sc(1, 1, 0.7).cyl(0.3, 0.2, 1.5, 0, 0.82, 0, 0, 0, 0, 7);
+    b.sph(0.17, 0, 1.76, 0, 0, 0, 0, 6, 4);
+  });
+  group.add(proxy);
+  group.scale.set(C.scale[0], C.scale[1], C.scale[2]);
+
+  let t = Math.random() * 20, wTalk = 0, wHam = 0, lastHam = 0;
+  const gOff = Math.random();
+  function update(dt, st) {
+    dt = dt > 0 ? (dt < 0.1 ? dt : 0.1) : 0;
+    st = st || MDL_NOSTATE;
+    t += dt;
+    if (t > 7200) t -= 7200;
+    let hp = R === 'smith' ? +st.hammer : 0;
+    if (!(hp > 0)) hp = 0; else if (hp > 1) hp -= Math.floor(hp);
+    wTalk = damp(wTalk, st.talk ? 1 : 0, 6, dt);
+    wHam = damp(wHam, hp > 0 ? 1 : 0, 9, dt);
+    if (hp > 0) lastHam = hp;
+    const br = Math.sin(t * 1.6);
+    let spX = 0.03 + br * 0.012, spY = Math.sin(t * 0.33) * 0.04, spZ = Math.sin(t * 0.5) * 0.012;
+    let nkX = -0.03 - br * 0.008 + Math.sin(t * 0.21 + 2) * 0.03, nkY = Math.sin(t * 0.27 + 1.3) * 0.2, nkZ = Math.sin(t * 0.17) * 0.03;
+    let aX = C.arm[0] + br * 0.012, aY = C.arm[1], aZ = C.arm[2] - br * 0.01, eX = C.arm[3] + Math.sin(t * 0.7) * 0.02;
+    // occasional idle gesture (sip, inspect the hammer, scratch the beard, scan the horizon)
+    const gp = t * C.gRate + gOff, g = MDL_win(gp - Math.floor(gp), 0.6, 0.7, 0.88, 0.98) * (1 - wTalk) * (1 - wHam);
+    if (g > 0.001) {
+      aX = lerp(aX, C.idle[0], g); eX = lerp(eX, C.idle[1], g);
+      nkX += C.idle[2] * g; nkY = lerp(nkY, C.idle[3], g);
+      if (R === 'inn') aY = lerp(aY, 0.55, g); else if (R !== 'smith') aY = lerp(aY, 0.5, g);
+    }
+    if (wTalk > 0.001) {
+      const w = wTalk;
+      nkY *= 1 - w;
+      nkX += (0.05 + Math.sin(t * 3.1) * 0.06) * w;
+      nkZ += Math.sin(t * 1.3) * 0.04 * w;
+      spX += 0.035 * w; spY *= 1 - 0.7 * w;
+      aX = lerp(aX, C.talk[0] + Math.sin(t * 2.3) * 0.1, w);
+      eX = lerp(eX, C.talk[1] + Math.sin(t * 3.7 + 1) * 0.16, w);
+      aY = lerp(aY, 0.25 + Math.sin(t * 1.9) * 0.12, w);
+    }
+    if (wHam > 0.001) {
+      // phase 0 → 0.5 raise, 0.5 → 0.72 strike (impact at 0.72), 0.72 → 1 rebound and settle
+      const u = hp > 0 ? hp : lastHam, w = wHam;
+      const up = MDL_ease(u / 0.5), dn = MDL_ease((u - 0.5) / 0.22), rb = MDL_win(u, 0.72, 0.8, 0.84, 1);
+      const sX = lerp(lerp(-0.674, -2.3, up), -0.674, dn) - rb * 0.3;
+      const el = lerp(lerp(-0.87, -1.6, up), -0.87, dn) - rb * 0.1;
+      const lean = lerp(lerp(0.15, 0.0, up), 0.15, dn);
+      aX = lerp(aX, sX, w); eX = lerp(eX, el, w); aY = lerp(aY, lerp(lerp(0.36, 0.12, up), 0.36, dn), w); aZ = lerp(aZ, -0.06, w);
+      spX = lerp(spX, lean, w); spY = lerp(spY, lerp(0, -0.12, up) * (1 - dn), w);
+      nkX = lerp(nkX, 0.34 - lean * 0.5, w); nkY = lerp(nkY, -0.05, w);
+    }
+    body.position.y = br * 0.004;
+    body.rotation.z = Math.sin(t * 0.19 + gOff * 6) * 0.012;
+    spine.rotation.set(spX, spY, spZ);
+    neck.rotation.set(nkX, nkY, nkZ);
+    shR.rotation.set(aX - spX * 0.0, aY, aZ);
+    elR.rotation.x = eX;
+  }
+  update(0, null);
+  return { group, role: R, height: 1.95 * C.scale[1], radius: 0.45, hammerImpact: 0.72, update };
+}
+
+function MDL_makeVillageProp(kind, opts) {
+  const o = opts || MDL_NOSTATE;
+  switch (kind) {
+    case 'tavern': return MDL_vpTavern();
+    case 'smithy': return MDL_vpSmithy();
+    case 'stable': return MDL_vpStable();
+    case 'palisade': return MDL_vpPalisade(o);
+    case 'gate': return MDL_vpGate(o);
+    case 'brazier': return MDL_vpBrazier();
+    case 'torch': return MDL_vpTorch();
+    case 'questStone': return MDL_vpQuestStone();
+    case 'treasureChest': return MDL_vpChest(o);
+    case 'stall': return MDL_vpStall(o);
+    case 'barrels': return MDL_vpBarrels(o);
+    case 'crates': return MDL_vpCrates(o);
+    case 'bench': return MDL_vpBench();
+    case 'banner': return MDL_vpBanner(o);
+    case 'rack': return MDL_vpRack();
+    case 'well': return MDL_vpWell();
+    case 'gangplank': return MDL_vpGangplank(o);
+    case 'pier': return MDL_vpPier(o);
+    default: return MDL_prop(String(kind), 0, 0, 0);          // unknown kind: empty, harmless prop
+  }
+}
+
+
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 //  PUBLIC API (CONTRACT §8)
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -2425,11 +4722,22 @@ const Models = {
   createBoat() { return MDL_makeBoat(); },
 
   // Grip at the origin, tool along +Y. Tools, weapons, torch (with flame), food and a generic pouch for everything else.
+  // userData: itemId, tool (ITEMS[id].tool or null), hold ('cup' for drinks / bowls that are carried upright).
   createHeldItem(itemId) { return MDL_makeHeldItem(itemId); },
 
   // Points along +Z, ~0.8 m.
   createArrow(tranq = false) { return MDL_makeArrow(!!tranq); },
 
   // Extension: fraction of an action's duration at which the blow / release lands (for hit timing).
-  actionImpact: Object.freeze({ swing: 0.45, chop: 0.5, stab: 0.45, shoot: 0.58 })
+  actionImpact: Object.freeze({ swing: 0.45, chop: 0.5, stab: 0.45, shoot: 0.58 }),
+
+  // ── Kattegat outpost (CONTRACT §19.7) ──
+  // -> { group, size, solids, blockers, anchors, flames, update(dt, t, state) }   (see notes/30-models.js.md for all kinds)
+  createVillageProp(kind, opts) { return MDL_makeVillageProp(kind, opts); },
+
+  // opts = { sail: [hexA, hexB], shields: [hex, ...] } -> { group, length, beam, deckY, solids, blockers, update(dt, t) } (+ deckSolids, deck)
+  createLongship(opts) { return MDL_makeLongship(opts); },
+
+  // role: 'smith' | 'stable' | 'inn' | 'captain' -> { group, height, update(dt, { talk, hammer }) }  (+ role, radius, hammerImpact)
+  createVillager(role) { return MDL_makeVillager(role); }
 };

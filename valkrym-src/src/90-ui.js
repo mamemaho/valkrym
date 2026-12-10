@@ -1,6 +1,7 @@
 // VALKRYM — 90-ui.js
 // HUD, start screen, pause / death screens and all menus (character menu with five tabs, station crafting, chest,
-// companion / taming view). Pure DOM: the markup lives in ui.html, the look in ui.css.
+// companion / taming view, and the v2 village menus: trader, tavern, sea captain, quest stone).
+// Pure DOM: the markup lives in ui.html, the look in ui.css.
 // TAG for private top-level helpers: UI_
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -17,7 +18,7 @@ const UI_TAB_ICON = { inventory: 'carry', craft: 'workbench', engrams: 'engram',
 const UI_TAB_SUB = { inventory: 'Ausrüstung & Vorräte', craft: 'Werkzeug, Waffen & Rüstung fertigen', engrams: 'Wissen der vier Ären',
   character: 'Attribute & Fertigkeiten', companions: 'Deine gezähmten Tiere' };
 const UI_TYPE_LABEL = { resource: 'Rohstoff', food: 'Nahrung', drink: 'Getränk', tool: 'Werkzeug', weapon: 'Waffe', ammo: 'Munition',
-  shield: 'Schild', armor: 'Rüstung', saddle: 'Sattel' };
+  shield: 'Schild', armor: 'Rüstung', saddle: 'Sattel', currency: 'Währung' };
 const UI_TOOL_LABEL = { axe: 'Axt', pick: 'Spitzhacke', club: 'Keule', sword: 'Schwert', spear: 'Speer', bow: 'Bogen', torch: 'Lichtquelle' };
 const UI_SLOT_LABEL = { head: 'Kopf', body: 'Körper', shield: 'Schild' };
 const UI_SLOT_GHOST = { head: 'iron_helmet', body: 'leather_armor', shield: 'round_shield' };
@@ -28,7 +29,7 @@ const UI_DIET_LABEL = { herb: 'Pflanzenfresser', meat: 'Fleischfresser' };
 const UI_STATIONS = [null, 'campfire', 'workbench', 'furnace'];
 const UI_STATION_TITLE = { campfire: ['Lagerfeuer', 'Braten & Abkochen'], workbench: ['Wikinger-Werkbank', 'Waffen, Rüstungen & Sättel'],
   furnace: ['Schmelzofen', 'Erz zu Eisen'] };
-const UI_NOTE_LIFE = { item: 4.2, skill: 5.5, level: 7, tame: 6.5, warn: 5, info: 5 };
+const UI_NOTE_LIFE = { item: 4.2, skill: 5.5, level: 7, tame: 6.5, warn: 5, info: 5, quest: 7.5 };
 const UI_FOOT = {
   inventory: '<span><kbd>Klick</kbd> benutzen · anlegen · aufnehmen</span><span><kbd>Ziehen</kbd> verschieben</span><span><kbd>Shift</kbd>+<kbd>Klick</kbd> Schnellleiste ⇄ Rucksack</span><span><kbd>Rechtsklick</kbd> Stapel teilen</span>',
   craft: '<span><kbd>Klick</kbd> Rezept wählen</span><span><kbd>Doppelklick</kbd> sofort herstellen</span><span>Goldene Rezepte sind herstellbar</span>',
@@ -36,8 +37,46 @@ const UI_FOOT = {
   character: '<span>Jede Stufe gewährt einen Attributspunkt</span><span>Fertigkeiten wachsen durch Benutzung</span>',
   companions: '<span><kbd>F</kbd> wechselt den Befehl aller Gefährten in der Nähe</span><span><kbd>E</kbd> am Tier öffnet sein Menü</span>',
   chest: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Rechtsklick</kbd> halben Stapel</span><span><kbd>Ziehen</kbd> gezielt ablegen</span>',
-  tame: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Rechtsklick</kbd> halben Stapel</span><span><kbd>Ziehen</kbd> gezielt ablegen</span>'
+  tame: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Rechtsklick</kbd> halben Stapel</span><span><kbd>Ziehen</kbd> gezielt ablegen</span>',
+  trader: '<span><kbd>1×</kbd> verkauft ein Stück</span><span><kbd>Shift</kbd>+<kbd>Klick</kbd> oder <kbd>Alle</kbd> verkauft den ganzen Vorrat</span><span>100 Hacksilber sind eine Goldmünze</span>',
+  tavern: '<span>Eine Rast füllt Leben, Ausdauer, Hunger und Durst</span><span>Met und Eintopf wirken eine Weile nach</span><span>100 Hacksilber sind eine Goldmünze</span>',
+  captain: '<span>Die Drachenboote werden noch ausgerüstet</span><span>Lege Goldmünzen für die große Überfahrt zurück</span>',
+  quests: '<span>Stets drei Aufträge: Jagd · Sammeln · Zähmen</span><span>Erfüllte Aufträge löst du hier am Queststein ein</span>'
 };
+// ── v2: Kattegat-Außenposten (CONTRACT §19.10). All content comes from G.craft; these are only fallbacks and UI-owned texts. ──
+// [fallback name, fallback title, fallback greeting] per NPC id
+const UI_NPC = {
+  smith: ['Schmied', 'Waffenschmied', 'Stahl lügt nicht, Fremder. Zeig mir dein Silber – oder bring mir Erz und Felle.'],
+  stable: ['Stallmeister', 'Stallmeister', 'Ein gutes Tier verdient einen guten Sattel. Sieh dich nur um.'],
+  inn: ['Wirt', 'Tavernenwirt', 'Setz dich ans Feuer, Wanderer. Der Met ist süß und der Eintopf heiß.'],
+  captain: ['Kapitän', 'Kapitän', 'Die See ruft – doch noch liegen meine Schiffe am Steg.']
+};
+const UI_CAPTAIN_TALK = [
+  'Jenseits des Fjords liegt mehr Welt, als ein Mann in einem Leben besegeln kann. Ich habe die Nebelinseln im Morgendunst liegen sehen und das blaue Eis der Fjorde im hohen Norden.',
+  'Und einmal, weit im Westen, stand ein Leuchten über dem Wasser. Die Alten nennen es die Asgard-Küste – wer dort anlegt, heißt es, kehrt als ein anderer heim.',
+  'Noch werden Planken geteert, Segel genäht und Vorräte verstaut. Leg dein Gold beiseite, Freund: Wenn die Drachenboote bereit sind, nehme ich nur mit, wer die Überfahrt bezahlen kann.'
+];
+const UI_VOYAGE_NOTE = 'In Vorbereitung – Schiffe werden für die große Überfahrt ausgerüstet';
+const UI_DANGER = ['keine', 'gering', 'mäßig', 'hoch', 'sehr hoch', 'tödlich'];
+// tavern services: [data-act, icon, price field of G.craft.tavern, title, description, button label]
+const UI_TAVERN = [
+  ['tavern-rest', 'rest', 'restPrice', 'Warme Mahlzeit & Nachtlager', 'Ein Platz am Herdfeuer und eine volle Schüssel: Leben, Ausdauer, Hunger und Durst sind sofort wieder aufgefüllt. Wer mag, bleibt über Nacht – siehe unten.', 'Rasten'],
+  ['tavern-sleep', 'moon', 'sleepPrice', 'Nachtlager: bis zum Morgen schlafen', 'Mahlzeit und ein Lager aus Fellen im Langhaus. Du erwachst gestärkt beim ersten Tageslicht.', 'Schlafen'],
+  ['tavern-rumor', 'rumor', 'rumorPrice', 'Gerüchte', 'Für ein paar Münzen verrät der Wirt, wo ein Alpha-Tier gesichtet wurde. Die Spur erscheint eine Weile auf deiner Karte.', 'Zuhören']
+];
+const UI_QUEST_CAT = { hunt: 'Jagdauftrag', gather: 'Sammelauftrag', tame: 'Zähmauftrag' };
+const UI_QUEST_TODO = { hunt: 'zu erlegen', gather: 'zu sammeln', tame: 'zu zähmen' };
+const UI_QUEST_LINES = 3;                 // HUD tracker lines (slot 0 hunt, 1 gather, 2 tame)
+const UI_BUFF_IDS = ['berserker', 'skald'];
+const UI_BUFF_POOL = 4;                   // pooled HUD buff badges
+// [name, effect] — only for item tooltips and as a fallback; active buffs bring their own name / desc (G.craft.activeBuffs())
+const UI_BUFF_INFO = { berserker: ['Berserkerwut', 'Nahkampfschaden +25 %'], skald: ['Skaldenlied', 'Hunger und Durst sinken nur halb so schnell'] };
+const UI_BUFF_COLOR = { berserker: '#ff8a5c', skald: '#8fd9c8' };
+const UI_RES_OK = { ok: true, reason: '' };
+const UI_RES_POOR = { ok: false, reason: 'Nicht genug Silber' };
+const UI_NONE = [];
+const UI_VILLAGE_VIEWS = ['trader', 'tavern', 'captain', 'quests'];
+const UI_VILLAGE_GAP = 0.05;              // seconds between two rebuilds of a village view (first one after an event: next update)
 const UI_CONTROLS = [
   ['<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Bewegen'],
   ['<kbd>Maus</kbd>', 'Umsehen'],
@@ -99,6 +138,53 @@ function UI_keyText(text) { return UI_esc(text).replace(/\[([^\]\[]{1,14})\]/g, 
 
 function UI_stackMax(id) { const it = ITEMS[id]; return it && it.stack > 0 ? it.stack : 1; }
 
+// ── money (v2): the wallet lives in G.craft.silver (total in Hacksilber); 100 Hacksilber = 1 Goldmünze ──────────────
+function UI_silver() { const cr = G.craft; return cr ? Math.max(0, Math.floor(UI_num(cr.silver))) : 0; }
+
+// A price / reward as coin chips: Goldmünzen = floor(silver / 100), Hacksilber = remainder.
+function UI_moneyHTML(silver, cls) {
+  silver = Math.max(0, Math.round(UI_num(silver)));
+  const g = Math.floor(silver / 100), s = silver - g * 100;
+  let h = '<span class="money' + (cls ? ' ' + cls : '') + '">';
+  if (g > 0) h += '<span class="coin gold"><span class="ico">' + UI_icon('gold_coin') + '</span><b>' + g + '</b></span>';
+  if (s > 0 || g === 0) h += '<span class="coin silver"><span class="ico">' + UI_icon('hacksilver') + '</span><b>' + s + '</b></span>';
+  return h + '</span>';
+}
+
+// German plain text ("3 Goldmünzen 45 Hacksilber") for tooltips and footer lines.
+function UI_moneyText(silver) {
+  silver = Math.max(0, Math.round(UI_num(silver)));
+  if (typeof formatMoney === 'function') return String(formatMoney(silver));
+  const g = Math.floor(silver / 100), s = silver - g * 100;
+  return (g > 0 ? g + (g === 1 ? ' Goldmünze' : ' Goldmünzen') : '') + (g > 0 && s > 0 ? ' ' : '') + (s > 0 || g === 0 ? s + ' Hacksilber' : '');
+}
+
+// The purse: always both denominations, with captions. `label` adds the "Geldbeutel" caption in front.
+function UI_walletHTML(silver, label = true) {
+  silver = Math.max(0, Math.round(UI_num(silver)));
+  const g = Math.floor(silver / 100), s = silver - g * 100;
+  return '<div class="wallet" data-silver="' + silver + '">' + (label ? '<span class="w-lbl">Geldbeutel</span>' : '') +
+    '<span class="coin gold" data-tip="item:gold_coin"><span class="ico">' + UI_icon('gold_coin') + '</span><b>' + g + '</b><em>' + (g === 1 ? 'Goldmünze' : 'Goldmünzen') + '</em></span>' +
+    '<span class="coin silver" data-tip="item:hacksilver"><span class="ico">' + UI_icon('hacksilver') + '</span><b>' + s + '</b><em>Hacksilber</em></span></div>';
+}
+
+// 272 s → "4:32"
+function UI_clock(sec) {
+  sec = Math.max(0, Math.ceil(UI_num(sec)));
+  const m = Math.floor(sec / 60), s = sec - m * 60;
+  return m + (s < 10 ? ':0' : ':') + s;
+}
+
+// 300 s → "5 Min", 90 s → "1:30 Min", 45 s → "45 Sek"
+function UI_duration(sec) {
+  sec = Math.max(0, Math.round(UI_num(sec)));
+  if (sec < 60) return sec + ' Sek';
+  return (sec % 60 === 0 ? String(sec / 60) : UI_clock(sec)) + ' Min';
+}
+
+// An NPC line in German quotation marks (quotes that the text already carries are dropped first).
+function UI_quote(s) { return '„' + UI_esc(String(s).replace(/^[\s„“”"»«]+|[\s„“”"»«]+$/g, '')) + '“'; }
+
 // Cost chips with have/need colouring (reads G.inv).
 function UI_costChips(cost, mult = 1) {
   let h = '';
@@ -124,6 +210,7 @@ function UI_itemRows(it) {
   if (t === 'tool' || t === 'weapon') {
     if (it.tool === 'bow') rows.push(['Schaden', 'je nach Pfeil', '']);
     else if (it.dmg > 0) rows.push(['Schaden', String(it.dmg), '']);
+    if (it.frost > 0) rows.push(['Frostschaden', '+' + it.frost, 'frost']);
     if (it.torpor > 0) rows.push(['Betäubung', '+' + it.torpor, 'good']);
     if (it.range > 0) rows.push(['Reichweite', UI_dec(it.range) + ' m', '']);
     if (it.cooldown > 0) rows.push(['Angriffszeit', UI_dec(it.cooldown, 2) + ' s', '']);
@@ -136,6 +223,13 @@ function UI_itemRows(it) {
     if (it.thirst) rows.push(['Durst', '+' + it.thirst, 'good']);
     if (it.hp > 0) rows.push(['Leben', '+' + it.hp, 'good']);
     else if (it.hp < 0) rows.push(['Leben', String(it.hp).replace('-', '−'), 'bad']);
+    if (it.buff && it.buff.id) {
+      const cr = G.craft, bs = cr && typeof cr.buffInfo === 'function' ? cr.buffInfo(it.buff.id) : null, bi = UI_BUFF_INFO[it.buff.id];
+      rows.push([UI_esc((bs && bs.name) || (bi ? bi[0] : 'Wirkung')), UI_esc((bs && bs.desc) || (bi ? bi[1] : it.buff.id)), 'good']);
+      if (it.buff.duration > 0) rows.push(['Wirkdauer', UI_duration(it.buff.duration), '']);
+    }
+  } else if (t === 'currency') {
+    if (it.value > 1) rows.push(['Wert', it.value + ' Hacksilber', '']);
   } else if (t === 'drink') {
     if (it.thirst > 0) rows.push(['Durst', '+' + it.thirst, 'good']);
   } else if (t === 'ammo') {
@@ -255,12 +349,13 @@ class UI_SlotGrid {
 class UIManager {
   constructor() {
     // public state
-    this.modal = null;                  // null | 'menu' | 'station' | 'chest' | 'tame'
+    this.modal = null;                  // null | 'menu' | 'station' | 'chest' | 'tame' | 'trader' | 'tavern' | 'captain' | 'quests'
     this.tab = 'inventory';             // active tab of the character menu
     this.station = null;                // 'campfire' | 'workbench' | 'furnace' (station view)
     this.stationPiece = null;
     this.chest = null;                  // building piece with .inv
     this.creature = null;               // creature shown in the companion view
+    this.trader = null;                 // trader id of the open trade view ('smith' | 'stable'; 'inn' while the tavern is open)
     this.ready = false;                 // setReady() was called
     this.pauseOpen = false;
     this.dead = false;                  // death screen is up
@@ -303,6 +398,8 @@ class UIManager {
     this._dHot = true; this._dAmmo = true; this._dXp = true; this._dBuild = true; this._dBuildCost = true;
     this._dSlots = true; this._dEquip = true; this._dCraft = true; this._dEng = true; this._dChar = true;
     this._dComp = true; this._dTame = true; this._dTabs = true; this._dWeight = true; this._dHead = true;
+    this._dTrade = true; this._dTavern = true; this._dCaptain = true; this._dQuest = true;      // v2 village views
+    this._dWallet = true; this._dQuestHud = true; this._dBuffs = true;                          // purse pane, HUD tracker, HUD buff badges
     this._heavyT = 0;
     this._frame = 0; this._openFrame = -9;
 
@@ -315,6 +412,15 @@ class UIManager {
     this._compRefs = [];
     this._releaseArm = 0;
     this._foot = []; this._footDirty = false;
+
+    // v2: wallet / quests / buffs
+    this._walletShown = -1;             // silver shown in the purse of the shared inventory pane
+    this._noteCalls = 0;                // notify() counter: lets a trade action see whether the economy already reported it
+    this._rumor = '';                   // last rumour bought in the tavern (this session)
+    this._qp = { have: 0, need: 1, ready: false };      // scratch result of _questProg()
+    this._hqN = -1; this._hqUid = [null, null, null]; this._hqHave = [-1, -1, -1]; this._hqNeed = [-1, -1, -1]; this._hqReady = [false, false, false];
+    this._buffs = []; this._buffN = 0; this._buffKnown = -1;
+    this._tavBuffRefs = [];
 
     // slot interaction
     this._press = null;                 // { el, key, idx, x, y, shift, drag }
@@ -336,7 +442,7 @@ class UIManager {
       root,
       hud: UI_id('hud'), float: UI_id('hud-float'), cross: UI_id('hud-crosshair'),
       tr: UI_id('hud-tr'), map: UI_id('hud-map'), clockGlyph: UI_id('hud-clock-glyph'), clockText: UI_id('hud-clock-text'), mute: UI_id('hud-mute'),
-      feed: UI_id('hud-feed'), status: UI_id('hud-status'),
+      feed: UI_id('hud-feed'), status: UI_id('hud-status'), quests: UI_id('hud-quests'), buffs: UI_id('hud-buffs'),
       mount: UI_id('hud-mount'), mountIcon: UI_id('hud-mount-icon'), mountName: UI_id('hud-mount-name'), mountLvl: UI_id('hud-mount-lvl'),
       mountBars: UI_id('hud-mount-bars'), mountAb: UI_id('hud-mount-ability'), mountAbName: UI_id('hud-mount-ability-name'),
       bars: UI_id('hud-bars'), prompt: UI_id('hud-prompt'), build: UI_id('hud-build'), bbName: UI_id('bb-name'), bbDesc: UI_id('bb-desc'),
@@ -349,7 +455,8 @@ class UIManager {
       titleSub: UI_id('ui-title-sub'), tabs: UI_id('ui-tabs'), close: UI_id('ui-close'), foot: UI_id('ui-foot'),
       views: {
         inventory: UI_id('view-inventory'), craft: UI_id('view-craft'), engrams: UI_id('view-engrams'), character: UI_id('view-character'),
-        companions: UI_id('view-companions'), chest: UI_id('view-chest'), tame: UI_id('view-tame')
+        companions: UI_id('view-companions'), chest: UI_id('view-chest'), tame: UI_id('view-tame'),
+        trader: UI_id('view-trader'), tavern: UI_id('view-tavern'), captain: UI_id('view-captain'), quests: UI_id('view-quests')
       },
       invStats: UI_id('inv-stats'), craftList: UI_id('craft-list'), craftDetail: UI_id('craft-detail'),
       chestLeft: UI_id('chest-left'), tameLeft: UI_id('tame-left'),
@@ -365,6 +472,9 @@ class UIManager {
     };
     for (const k in d) {
       if (!d[k]) { console.error('[UI] ui.html is missing the element for "' + k + '"'); return; }
+    }
+    for (const k in d.views) {
+      if (!d.views[k]) { console.error('[UI] ui.html is missing the view "' + k + '"'); return; }
     }
     this._inited = true;
     this._v = new THREE.Vector3();
@@ -412,6 +522,14 @@ class UIManager {
       thirst: mkBadge('thirst', 'Durst', '#74bdf0'), weight: mkBadge('carry', 'Überladen', '#e0c890')
     };
 
+    // buff badges (v2): pooled, filled from G.craft.activeBuffs(); everything is visible text (the HUD takes no pointer events)
+    for (let i = 0; i < UI_BUFF_POOL; i++) {
+      const el = UI_el('div', 'buff-badge ui-hidden', '<span class="ico"></span><div><b></b><span class="bf-time"></span></div><i class="bf-bar"><i></i></i>');
+      d.buffs.appendChild(el);
+      this._buffs.push({ el, ico: el.firstChild, name: el.querySelector('b'), time: el.querySelector('.bf-time'), bar: el.querySelector('.bf-bar i'),
+        id: null, s: -1, q: -1, total: 1, low: false });
+    }
+
     // notification pool
     for (let i = 0; i < UI_FEED_POOL; i++) {
       const el = UI_el('div', 'note ui-hidden', '<span class="note-txt"></span><span class="note-n"></span><span class="note-ico"></span>');
@@ -449,7 +567,9 @@ class UIManager {
       '<span class="ico">' + UI_icon('carry') + '</span><b></b><em></em><span class="wbar"><i></i></span></span>' +
       '<button class="vk-btn sm" type="button" data-act="sort">Sortieren</button></div>' +
       '<div class="pane-label">Schnellleiste</div><div class="slots" data-grid="hot"></div>' +
-      '<div class="pane-label">Rucksack</div><div class="slots" data-grid="pack"></div>';
+      '<div class="pane-label">Rucksack</div><div class="slots" data-grid="pack"></div>' +
+      '<div class="pane-label">Geldbeutel</div><div class="wallet-row"></div>';
+    d.walletRow = p.querySelector('.wallet-row');
     d.weight = p.querySelector('.weight');
     d.weightB = d.weight.querySelector('b');
     d.weightEm = d.weight.querySelector('em');
@@ -553,8 +673,14 @@ class UIManager {
     const ev = G.events;
     ev.on('invChanged', (inv) => {
       this._dSlots = true;
-      if (inv === G.inv) { this._dHot = true; this._dCraft = true; this._dBuildCost = true; this._dWeight = true; this._dAmmo = true; }
+      if (inv === G.inv) {
+        this._dHot = true; this._dCraft = true; this._dBuildCost = true; this._dWeight = true; this._dAmmo = true;
+        this._dTrade = true; this._dTavern = true;          // sell list, materials / room of offers (gather quests: 5 Hz check in _updQuests)
+      }
     });
+    ev.on('walletChanged', () => { this._dWallet = true; this._dTrade = true; this._dTavern = true; this._dCaptain = true; this._dQuest = true; });
+    ev.on('questsChanged', () => { this._dQuest = true; this._dQuestHud = true; });
+    ev.on('buffsChanged', () => { this._dBuffs = true; this._dTavern = true; });
     ev.on('equipChanged', () => { this._dEquip = true; this._dChar = true; });
     ev.on('hotbarChanged', () => { this._dHot = true; this._dAmmo = true; });
     ev.on('xpChanged', () => { this._dXp = true; this._dChar = true; this._dEng = true; this._dTabs = true; });
@@ -569,6 +695,7 @@ class UIManager {
     ev.on('playerDied', () => { if (!this.dead) this.showDeath(); });
     ev.on('playerRespawned', () => { if (this.dead) this._hideDeath(); });
     ev.on('loaded', () => {
+      this._rumor = '';
       this._dirtyAll();
       this._syncAudioUi(true);
       const p = G.player;
@@ -581,6 +708,7 @@ class UIManager {
     this._dHot = this._dAmmo = this._dXp = this._dBuild = this._dBuildCost = true;
     this._dSlots = this._dEquip = this._dCraft = this._dEng = this._dChar = true;
     this._dComp = this._dTame = this._dTabs = this._dWeight = this._dHead = true;
+    this._dTrade = this._dTavern = this._dCaptain = this._dQuest = this._dWallet = this._dQuestHud = this._dBuffs = true;
     this._hbSel = -1; this._heldId = null;
     this._tameSig = '';
   }
@@ -870,6 +998,8 @@ class UIManager {
     this._badge(sb.hunger, p.hunger < 25 && !p.dead, p.hunger <= 0.5);
     this._badge(sb.thirst, p.thirst < 25 && !p.dead, p.thirst <= 0.5);
     this._badge(sb.weight, !!p.overweight && !p.dead, false);
+    this._updBuffs();
+    this._updQuests();
 
     const free = G.input.gameplay() && !G.input.locked;
     if (free) this._unlockT += 0.2; else this._unlockT = 0;
@@ -880,6 +1010,101 @@ class UIManager {
   _badge(b, on, crit) {
     if (on !== b.on) { b.on = on; b.el.classList.toggle('ui-hidden', !on); }
     if (crit !== b.crit) { b.crit = crit; b.el.classList.toggle('crit', crit); }
+  }
+
+  // ── v2 HUD: buff badges (5 Hz) ────────────────────────────────────────────────────────────────
+  // Active buffs as the economy reports them; [] while that part of G.craft is missing.
+  _buffList() {
+    const cr = G.craft;
+    if (!cr || typeof cr.activeBuffs !== 'function') return UI_NONE;
+    const l = cr.activeBuffs();
+    return Array.isArray(l) ? l : UI_NONE;
+  }
+
+  _updBuffs() {
+    const cr = G.craft, pool = this._buffs;
+    if (!cr || typeof cr.buffLeft !== 'function') {
+      if (this._buffN > 0) { for (let i = 0; i < pool.length; i++) pool[i].el.classList.add('ui-hidden'); this._buffN = 0; }
+      return;
+    }
+    // presence poll of the known buffs: keeps the badges right even if a 'buffsChanged' was missed
+    let known = 0;
+    for (let i = 0; i < UI_BUFF_IDS.length; i++) if (cr.buffLeft(UI_BUFF_IDS[i]) > 0) known++;
+    if (known !== this._buffKnown) { this._buffKnown = known; this._dBuffs = true; }
+    if (this._dBuffs) {
+      this._dBuffs = false;
+      const list = this._buffList();
+      let n = 0;
+      for (let i = 0; i < list.length && n < pool.length; i++) {
+        const b = list[i];
+        if (!b || !b.id || !(b.left > 0)) continue;
+        const bd = pool[n++], info = UI_BUFF_INFO[b.id];
+        bd.id = b.id; bd.s = -1; bd.q = -1; bd.low = false;
+        bd.total = Math.max(1, UI_num(b.total, b.left));
+        bd.ico.innerHTML = UI_icon(b.icon || ('buff_' + b.id));
+        bd.name.textContent = b.name || (info ? info[0] : String(b.id));
+        bd.el.style.setProperty('--sc', UI_BUFF_COLOR[b.id] || '#e0c890');
+        bd.el.className = 'buff-badge';
+      }
+      for (let i = n; i < this._buffN; i++) { pool[i].el.className = 'buff-badge ui-hidden'; pool[i].id = null; }
+      this._buffN = n;
+    }
+    for (let i = 0; i < this._buffN; i++) {
+      const bd = pool[i], left = UI_num(cr.buffLeft(bd.id));
+      if (!(left > 0)) { this._dBuffs = true; continue; }
+      const sec = Math.ceil(left);
+      if (sec !== bd.s) { bd.s = sec; bd.time.textContent = UI_clock(sec); }
+      const q = Math.round(UI_frac(left, bd.total) * 100) / 100;
+      if (q !== bd.q) { bd.q = q; bd.bar.style.transform = 'scaleX(' + q + ')'; }
+      const low = left <= 30;
+      if (low !== bd.low) { bd.low = low; bd.el.classList.toggle('low', low); }
+    }
+  }
+
+  // ── v2 HUD: quest tracker (5 Hz change check; the DOM is rebuilt only when a number or a quest changed) ──────────
+  // Progress of one quest into the scratch object this._qp.
+  _questProg(q) {
+    const cr = G.craft, out = this._qp;
+    const r = cr && typeof cr.questProgress === 'function' ? cr.questProgress(q) : null;
+    const need = Math.max(1, Math.round(UI_num(r ? r.need : q.need, 1)));
+    let have = Math.max(0, Math.floor(UI_num(r ? r.have : q.have)));
+    if (have > need) have = need;
+    out.have = have; out.need = need;
+    out.ready = r ? !!r.ready : have >= need;
+    return out;
+  }
+
+  _updQuests() {
+    const d = this._d, cr = G.craft, qs = cr && Array.isArray(cr.quests) ? cr.quests : null;
+    const n = qs ? Math.min(UI_QUEST_LINES, qs.length) : 0;
+    let changed = this._dQuestHud || n !== this._hqN;
+    this._dQuestHud = false;
+    for (let i = 0; i < n; i++) {
+      const q = qs[i];
+      if (!q) { if (this._hqUid[i] !== null) { this._hqUid[i] = null; changed = true; } continue; }
+      const pr = this._questProg(q);
+      if (q.uid !== this._hqUid[i] || pr.have !== this._hqHave[i] || pr.need !== this._hqNeed[i] || pr.ready !== this._hqReady[i]) {
+        this._hqUid[i] = q.uid; this._hqHave[i] = pr.have; this._hqNeed[i] = pr.need; this._hqReady[i] = pr.ready;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this._hqN = n;
+    this._dQuest = true;                                   // the quest-stone view shows the same numbers
+    let h = '', ready = 0;
+    for (let i = 0; i < n; i++) {
+      const q = qs[i];
+      if (!q) continue;
+      const rdy = this._hqReady[i], have = this._hqHave[i], need = this._hqNeed[i];
+      if (rdy) ready++;
+      h += '<div class="hq-line' + (rdy ? ' ready' : '') + '"><span class="ico">' + UI_icon(q.icon || ('quest_' + q.cat)) + '</span><span class="hq-title">' +
+        UI_esc(q.title || UI_QUEST_CAT[q.cat] || 'Auftrag') + '</span><b class="hq-n">' + have + '/' + need + '</b>' + (rdy ? '<span class="hq-ok">' + UI_SVG_CHECK + '</span>' : '') +
+        '<i class="hq-bar"><i style="transform:scaleX(' + UI_frac(have, need).toFixed(3) + ')"></i></i></div>';
+    }
+    if (!h) { d.quests.classList.add('ui-hidden'); d.quests.innerHTML = ''; return; }
+    d.quests.innerHTML = '<div class="hq-head"><span class="ico">' + UI_icon('quest') + '</span>Aufträge' +
+      (ready > 0 ? '<em>Zum Queststein!</em>' : '') + '</div>' + h;
+    d.quests.classList.remove('ui-hidden');
   }
 
   // Shows the name of the newly selected / changed held item for a moment.
@@ -989,6 +1214,7 @@ class UIManager {
     text = String(text);
     if (!text) return;
     if (!UI_NOTE_LIFE[kind]) kind = 'info';
+    this._noteCalls++;
     if (!this._inited) {
       if (this._pendingNotes.length < 8) this._pendingNotes.push([text, kind]);
       return;
@@ -1036,6 +1262,7 @@ class UIManager {
     if (kind === 'warn') return UI_SVG_WARN;
     if (kind === 'level') return UI_icon('xp');
     if (kind === 'tame') return UI_icon('beastmaster');
+    if (kind === 'quest') return UI_icon('quest');
     if (kind === 'skill') {
       for (const id in SKILLS) if (text.indexOf(SKILLS[id].name) === 0) return UI_icon(id);
       return UI_icon('xp');
@@ -1223,7 +1450,7 @@ class UIManager {
     if (!this._canOpen()) return;
     if (UI_TABS.indexOf(tab) < 0) tab = 'inventory';
     this.tab = tab;
-    this.station = null; this.stationPiece = null; this.chest = null; this.creature = null;
+    this.station = null; this.stationPiece = null; this.chest = null; this.creature = null; this.trader = null;
     this._openModal('menu');
   }
 
@@ -1231,7 +1458,7 @@ class UIManager {
     if (!this._canOpen()) return;
     if (!UI_STATION_TITLE[type]) { this.openMenu('craft'); return; }
     this.station = type; this.stationPiece = piece || null;
-    this.chest = null; this.creature = null;
+    this.chest = null; this.creature = null; this.trader = null;
     this._recipe = null;
     this._openModal('station');
   }
@@ -1239,7 +1466,7 @@ class UIManager {
   openChest(piece) {
     if (!this._canOpen() || !piece || !piece.inv) return;
     this.chest = piece;
-    this.station = null; this.creature = null;
+    this.station = null; this.stationPiece = null; this.creature = null; this.trader = null;
     this._openModal('chest');
   }
 
@@ -1247,10 +1474,56 @@ class UIManager {
     if (!this._canOpen() || !creature || !creature.inv || creature.alive === false) return;
     if (!creature.tamed && creature.state !== 'unconscious') return;      // an awake wild animal has no menu
     this.creature = creature;
-    this.station = null; this.chest = null;
+    this.station = null; this.stationPiece = null; this.chest = null; this.trader = null;
     this._tameSig = '';
     this._releaseArm = 0;
     this._openModal('tame');
+  }
+
+  // ── v2 village menus (CONTRACT §19.10). They live on the same panel chrome as every other kind; with the economy part
+  //    of G.craft missing they open with a placeholder instead of failing. ─────────────────────────────────────────
+  // Trade view of 'smith' / 'stable' (any id of G.craft.traders works). 'inn' and 'captain' have views of their own.
+  openTrader(traderId) {
+    if (!this._canOpen()) return;
+    if (traderId === 'inn') { this.openTavern(); return; }
+    if (traderId === 'captain') { this.openCaptain(); return; }
+    this._clearCtx();
+    this.trader = typeof traderId === 'string' && traderId ? traderId : 'smith';
+    this._openModal('trader');
+  }
+
+  openTavern() {
+    if (!this._canOpen()) return;
+    this._clearCtx();
+    this.trader = 'inn';                                   // the tavern menu sells the innkeeper's offers
+    this._openModal('tavern');
+  }
+
+  openCaptain() {
+    if (!this._canOpen()) return;
+    this._clearCtx();
+    this._openModal('captain');
+  }
+
+  openQuests() {
+    if (!this._canOpen()) return;
+    this._clearCtx();
+    this._openModal('quests');
+  }
+
+  // Drops the context of every modal kind (an open* call may replace another kind without closing it first).
+  _clearCtx() {
+    this.station = null; this.stationPiece = null; this.chest = null; this.creature = null; this.trader = null;
+  }
+
+  // Empties the village views: a hidden view must not keep stale buttons / prices, and every opening starts at the top.
+  _clearVillageViews() {
+    const views = this._d.views;
+    for (let i = 0; i < UI_VILLAGE_VIEWS.length; i++) {
+      const v = views[UI_VILLAGE_VIEWS[i]];
+      if (v.firstChild) v.innerHTML = '';
+    }
+    this._tavBuffRefs.length = 0;
   }
 
   closeMenus() {
@@ -1280,6 +1553,7 @@ class UIManager {
     this._foot.length = 0; this._footDirty = false;
     this._layoutModal();
     this._dSlots = this._dEquip = this._dCraft = this._dEng = this._dChar = this._dComp = this._dTame = this._dTabs = this._dWeight = true;
+    this._dTrade = this._dTavern = this._dCaptain = this._dQuest = this._dWallet = true;
     this._heavyT = 0;
     this._renderModal();
   }
@@ -1292,7 +1566,8 @@ class UIManager {
     const ae = document.activeElement;
     if (ae && ae !== document.body && d.modal.contains(ae) && typeof ae.blur === 'function') ae.blur();
     this.modal = null; this._view = null;
-    this.station = null; this.stationPiece = null; this.chest = null; this.creature = null;
+    this._clearCtx();
+    this._clearVillageViews();
     this._tameBars = null; this._tameRefs = null; this._compRefs.length = 0;
     d.modal.classList.add('ui-hidden');
     G.state.menuOpen = false;
@@ -1308,6 +1583,7 @@ class UIManager {
   _layoutModal() {
     const d = this._d, view = this._viewOf();
     this._view = view;
+    this._clearVillageViews();
     for (const k in d.views) d.views[k].classList.toggle('ui-hidden', k !== view);
     const menu = this.modal === 'menu';
     d.tabs.classList.toggle('ui-hidden', !menu);
@@ -1331,6 +1607,17 @@ class UIManager {
       const c = this.creature;
       icon = c.species; main = c.tamed && c.name ? c.name : c.def.name;
       sub = c.tamed ? 'Gefährte · Stufe ' + (c.level | 0) : 'Zähmung · Stufe ' + (c.level | 0);
+    } else if (this.modal === 'trader') {
+      const n = this._npcInfo(this.trader);
+      icon = n.icon; main = n.name; sub = n.title + ' · ' + this._villageName();
+    } else if (this.modal === 'tavern') {
+      const n = this._npcInfo('inn');
+      icon = n.icon; main = 'Langhaus-Taverne'; sub = n.name + ' · ' + n.title;
+    } else if (this.modal === 'captain') {
+      const n = this._npcInfo('captain');
+      icon = n.icon; main = 'Fernfahrten'; sub = n.name + ' · ' + n.title;
+    } else if (this.modal === 'quests') {
+      icon = 'quest'; main = 'Queststein'; sub = 'Aufträge des Außenpostens';
     }
     d.titleIco.innerHTML = UI_icon(icon);
     d.titleMain.textContent = main;
@@ -1365,11 +1652,17 @@ class UIManager {
         if (this._picked && !this._slotItem(this._picked.key, this._picked.idx)) this._setPicked(null);
       }
       if (this._dWeight) { this._dWeight = false; this._renderWeight(); }
+      if (this._dWallet) { this._dWallet = false; this._renderWallet(); }
       if (v === 'inventory' && this._dEquip) { this._dEquip = false; this._renderEquip(); }
       if (v === 'tame' && this._dTame) { this._dTame = false; this._renderTame(); }
       return;
     }
-    if (this._heavyT > 0) return;                          // innerHTML rebuilds: at most ~8 per second
+    if (this._heavyT > 0) return;                          // innerHTML rebuilds: at most ~8 per second (village views: see UI_VILLAGE_GAP)
+    // v2 village views: rebuilt on the next update after an event (trades, wallet, bag, quest progress, buffs)
+    if (v === 'trader') { if (this._dTrade) { this._dTrade = false; this._heavyT = UI_VILLAGE_GAP; this._renderTrader(); } return; }
+    if (v === 'tavern') { if (this._dTavern) { this._dTavern = false; this._heavyT = UI_VILLAGE_GAP; this._renderTavern(); } return; }
+    if (v === 'captain') { if (this._dCaptain) { this._dCaptain = false; this._heavyT = UI_VILLAGE_GAP; this._renderCaptain(); } return; }
+    if (v === 'quests') { if (this._dQuest) { this._dQuest = false; this._heavyT = UI_VILLAGE_GAP; this._renderQuests(); } return; }
     if (v === 'craft' && this._dCraft) { this._dCraft = false; this._heavyT = 0.12; this._renderCraft(); }
     else if (v === 'engrams' && this._dEng) { this._dEng = false; this._heavyT = 0.12; this._renderEngrams(); }
     else if (v === 'character' && this._dChar) { this._dChar = false; this._heavyT = 0.12; this._renderCharacter(); }
@@ -1403,6 +1696,8 @@ class UIManager {
       }
     } else if (v === 'companions') {
       this._liveCompanions();
+    } else if (v === 'tavern') {
+      this._liveTavern();
     }
     if (this._releaseArm > 0) {
       this._releaseArm -= 0.2;
@@ -1434,7 +1729,7 @@ class UIManager {
     if (this.modal === null) return;
     if (!f.length) { d.foot.innerHTML = UI_FOOT[this._view] || ''; return; }
     let h = '';
-    for (let i = 0; i < f.length; i++) h += '<span class="foot-note k-' + f[i].kind + '">' + UI_esc(f[i].text) + '</span>';
+    for (let i = 0; i < f.length; i++) h += '<span class="foot-note k-' + f[i].kind + '"><span>' + UI_esc(f[i].text) + '</span></span>';
     d.foot.innerHTML = h;
   }
 
@@ -1448,6 +1743,14 @@ class UIManager {
     d.weightEm.textContent = ' / ' + Math.round(cap) + ' kg';
     d.weightBar.style.transform = 'scaleX(' + UI_frac(w, cap).toFixed(3) + ')';
     d.weight.classList.toggle('over', w > cap);
+  }
+
+  // The purse row of the shared player pane (inventory tab, chest, companion view).
+  _renderWallet() {
+    const s = UI_silver();
+    if (s === this._walletShown) return;
+    this._walletShown = s;
+    this._d.walletRow.innerHTML = UI_walletHTML(s, false);
   }
 
   _renderEquip() {
@@ -1880,12 +2183,326 @@ class UIManager {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v2 village menus: trader, tavern, sea captain, quest stone (CONTRACT §19.10)
+  // Every access to the economy API of G.craft is guarded: a missing part shows a placeholder, nothing throws.
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Name / title / greeting of an NPC: the world's NPC entry (the name the [E] prompt showed), then the trader table, then fallbacks.
+  _npcInfo(id) {
+    const base = UI_NPC[id] || UI_NPC.smith, cr = G.craft, w = G.world;
+    const t = id === 'captain' ? (cr && cr.captain ? cr.captain : null) : (cr && cr.traders && id ? cr.traders[id] : null);
+    const npcs = w && w.village && Array.isArray(w.village.npcs) ? w.village.npcs : null;
+    let name = '', title = '';
+    if (npcs) {
+      for (let i = 0; i < npcs.length; i++) {
+        if (npcs[i] && npcs[i].id === id) { name = npcs[i].name || ''; title = npcs[i].title || ''; break; }
+      }
+    }
+    return {
+      icon: 'npc_' + (UI_NPC[id] ? id : 'smith'),
+      name: String(name || (t && t.name) || base[0]),
+      title: String((t && t.title) || title || base[1]),
+      say: String((t && t.greeting) || base[2])
+    };
+  }
+
+  _villageName() {
+    const w = G.world;
+    return w && w.village && w.village.name ? String(w.village.name) : 'Kattegat-Außenposten';
+  }
+
+  _npcBarHTML(info) {
+    return '<span class="npc-portrait">' + UI_icon(info.icon) + '</span><div class="npc-id"><div class="npc-name">' + UI_esc(info.name) +
+      '</div><div class="npc-title">' + UI_esc(info.title) + '</div></div>';
+  }
+
+  // One offer card (trader view and tavern menu). The button is disabled with the reason of G.craft.canBuy().
+  _offerHTML(tid, o, silver, maxChips) {
+    const cr = G.craft;
+    let first = null, n = 0, kinds = 0;
+    if (o.give) for (const gid in o.give) { if (!first) { first = gid; n = o.give[gid]; } kinds++; }
+    const it = first ? ITEMS[first] : null;
+    const price = Math.max(0, Math.round(UI_num(o.price)));
+    let res = cr && typeof cr.canBuy === 'function' ? cr.canBuy(tid, o.id) : null;
+    if (!res) res = silver >= price ? UI_RES_OK : UI_RES_POOR;
+    const ok = !!res.ok, oid = UI_esc(o.id), desc = o.desc || (it ? it.desc : '');
+    const name = String(o.name || (it ? it.name : o.id));
+    let h = '<div class="offer' + (ok ? ' can' : '') + '" data-offer="' + oid + '"><span class="o-ico"' + (it ? ' data-tip="item:' + UI_esc(first) + '"' : '') + '>' +
+      UI_icon(o.icon || first || 'pouch') + '</span><div class="o-main"><div class="o-name">' + UI_esc(name) +
+      (kinds === 1 && n > 1 && name.indexOf('×' + n) < 0 ? '<small>×' + n + '</small>' : '') + '</div>';
+    if (desc) h += '<div class="o-desc">' + UI_esc(desc) + '</div>';
+    if (it && kinds === 1 && n === 1 && maxChips > 0) {            // stats of a single piece of gear / food; bundles speak for themselves
+      const rows = UI_itemRows(it);
+      if (rows.length) {
+        h += '<div class="o-chips">';
+        for (let i = 0, c = 0; i < rows.length && c < maxChips; i++, c++) {
+          const dur = i + 1 < rows.length && rows[i + 1][0] === 'Wirkdauer' ? ' · ' + rows[i + 1][1] : '';     // buff + its duration in one chip
+          h += '<span class="chip' + (rows[i][2] === 'frost' ? ' frost' : '') + '">' + rows[i][0] + ' <b>' + rows[i][1] + '</b>' + dur + '</span>';
+          if (dur) i++;
+        }
+        h += '</div>';
+      }
+    }
+    if (o.needs) h += '<div class="o-needs"><span class="lbl">Material</span>' + UI_costChips(o.needs) + '</div>';
+    if (!ok) h += '<div class="o-reason">' + UI_esc(res.reason || 'Nicht möglich') + '</div>';
+    return h + '<div class="o-foot">' + UI_moneyHTML(price, silver < price ? 'miss' : '') + '<button class="vk-btn sm' + (ok ? ' primary' : '') +
+      '" type="button" data-act="buy" data-trader="' + UI_esc(tid) + '" data-offer="' + oid + '"' + (ok ? '' : ' disabled') + '>Kaufen</button></div></div></div>';
+  }
+
+  // ── trader: NPC bar + purse, "Verkaufen" (what the trader buys) and "Kaufen" (offers) ──────────────────────────
+  _renderTrader() {
+    const d = this._d, view = d.views.trader, tid = this.trader, cr = G.craft;
+    const t = cr && cr.traders && tid ? cr.traders[tid] : null;
+    const info = this._npcInfo(tid), silver = UI_silver();
+    const sl = view.querySelector('.sell-list'), ol = view.querySelector('.offer-list');
+    const st = sl ? sl.scrollTop : 0, ot = ol ? ol.scrollTop : 0;
+    let h = '<div class="npc-bar">' + this._npcBarHTML(info) + '<div class="npc-say">' + UI_quote(info.say) + '</div>' + UI_walletHTML(silver) + '</div>';
+    if (!t) {
+      view.innerHTML = h + '<div class="empty"><div class="ico">' + UI_icon(info.icon) + '</div><h3>Heute kein Handel</h3>' + UI_esc(info.name) +
+        ' hat die Waren noch nicht ausgelegt. Komm später wieder.</div>';
+      return;
+    }
+    // what the trader buys: owned goods first, the rest greyed out (so you know what to bring next time)
+    const buys = t.buys || null;
+    let own = '', none = '', worth = 0;
+    if (buys) {
+      for (const id in buys) {
+        const it = ITEMS[id], price = Math.round(UI_num(buys[id]));
+        if (!it || !(price > 0)) continue;
+        const have = G.inv.count(id), eid = UI_esc(id), dis = have > 0 ? '' : ' disabled';
+        const row = '<div class="sell-row' + (have > 0 ? '' : ' none') + '" data-item="' + eid + '"><span class="ico" data-tip="item:' + eid + '">' + UI_icon(id) +
+          '</span><div class="s-main"><div class="s-name">' + UI_esc(it.name) + '</div><div class="s-have">' + (have > 0 ? 'Im Gepäck: <b>' + have + '</b>' : 'Nicht im Gepäck') +
+          '</div></div><span class="s-price">' + UI_moneyHTML(price) + '<em>je Stück</em></span>' +
+          '<button class="vk-btn sm" type="button" data-act="sell" data-item="' + eid + '"' + dis + '>1×</button>' +
+          '<button class="vk-btn sm" type="button" data-act="sell-all" data-item="' + eid + '"' + dis +
+          (have > 0 ? ' data-tip="text:Alle verkaufen|' + have + ' × ' + UI_esc(it.name) + ' für ' + UI_esc(UI_moneyText(have * price)) + '"' : '') + '>Alle</button></div>';
+        if (have > 0) { own += row; worth += have * price; } else none += row;
+      }
+    }
+    h += '<div class="trade-cols"><div class="trade-col sell"><div class="trade-head"><h3>Verkaufen</h3><span class="line"></span><span class="hint">Ankauf zu festen Preisen</span></div>';
+    if (own || none) {
+      h += '<div class="sell-list">' + own + none + '</div><div class="sell-sum">' +
+        (worth > 0 ? '<span>Dein Gepäck bringt hier</span>' + UI_moneyHTML(worth) : '<span>Du trägst nichts bei dir, was ' + UI_esc(info.name) + ' ankauft.</span>') + '</div>';
+    } else h += '<div class="empty">' + UI_esc(info.name) + ' kauft nichts an.</div>';
+    h += '</div><div class="trade-col buy"><div class="trade-head"><h3>Kaufen</h3><span class="line"></span><span class="hint">Gekauftes ist ohne Engramm nutzbar</span></div>';
+    const offers = Array.isArray(t.offers) ? t.offers : UI_NONE;
+    let cards = '';
+    for (let i = 0; i < offers.length; i++) if (offers[i] && offers[i].id) cards += this._offerHTML(tid, offers[i], silver, 3);
+    h += cards ? '<div class="offer-list">' + cards + '</div>' : '<div class="empty">Die Auslage ist leer.</div>';
+    view.innerHTML = h + '</div></div>';
+    const sl2 = view.querySelector('.sell-list'), ol2 = view.querySelector('.offer-list');
+    if (sl2 && st) sl2.scrollTop = st;
+    if (ol2 && ot) ol2.scrollTop = ot;
+  }
+
+  // ── tavern: services at the hearth, the last rumour, food & drink of the innkeeper (trader id 'inn') ────────────
+  _renderTavern() {
+    const d = this._d, view = d.views.tavern, cr = G.craft;
+    const t = cr && cr.traders ? cr.traders.inn : null, tv = cr && cr.tavern ? cr.tavern : null;
+    const info = this._npcInfo('inn'), silver = UI_silver();
+    const ol = view.querySelector('.offer-list'), ot = ol ? ol.scrollTop : 0;
+    let h = '<div class="tav-left"><div class="npc-bar">' + this._npcBarHTML(info) + '</div><div class="npc-say">' + UI_quote(info.say) + '</div>' +
+      '<div class="trade-head"><h3>Herd &amp; Lager</h3><span class="line"></span></div><div class="svc-list">';
+    for (let i = 0; i < UI_TAVERN.length; i++) {
+      const sv = UI_TAVERN[i], fn = sv[0] === 'tavern-rumor' ? 'buyRumor' : 'rest';
+      let sheet = null;
+      const list = tv && Array.isArray(tv.services) ? tv.services : UI_NONE;
+      for (let k = 0; k < list.length; k++) if (list[k] && list[k].act === sv[0]) { sheet = list[k]; break; }
+      const price = tv ? Math.max(-1, Math.round(UI_num(tv[sv[2]], sheet ? UI_num(sheet.price, -1) : -1))) : -1;
+      const live = price >= 0 && typeof cr[fn] === 'function', can = live && silver >= price;
+      h += '<div class="svc' + (can ? ' can' : '') + '"><span class="ico">' + UI_icon(sv[1]) + '</span><div class="svc-main"><div class="svc-name">' + UI_esc(sv[3]) +
+        '</div><div class="svc-desc">' + UI_esc((sheet && sheet.desc) || sv[4]) + '</div></div><div class="svc-side">' +
+        (price > 0 ? UI_moneyHTML(price, can ? '' : 'miss') : '<span class="svc-free">' + (live ? 'frei' : '—') + '</span>') +
+        '<button class="vk-btn sm' + (can ? ' primary' : '') + '" type="button" data-act="' + sv[0] + '"' + (live ? '' : ' disabled') + '>' + sv[5] + '</button></div></div>';
+    }
+    // the rumour stays on the board while its trail is warm
+    let cold = false;
+    const cs = G.creatures, rumor = (cr && typeof cr.lastRumor === 'string' && cr.lastRumor) || this._rumor;
+    if (rumor && cs && typeof cs.rumorTarget === 'function') cold = !cs.rumorTarget();
+    h += '</div><div class="rumor-box"><div class="rumor-head"><span class="ico">' + UI_icon('rumor') + '</span>Zuletzt gehört</div>' +
+      (rumor ? '<div class="rumor-text">' + UI_quote(rumor) + '</div>' + (cold ? '<div class="rumor-cold">Die Spur ist inzwischen erkaltet.</div>' : '')
+        : '<div class="rumor-text none">Noch hat dir niemand etwas zugeflüstert. Am Herdfeuer wird viel geredet – für ein paar Münzen auch mit dir.</div>') +
+      '</div></div>';
+    // menu
+    h += '<div class="tav-right trade-col"><div class="trade-head"><h3>Speis &amp; Trank</h3><span class="line"></span>' + UI_walletHTML(silver) + '</div><div class="tav-buffs">';
+    const buffs = this._buffList();
+    let chips = '';
+    for (let i = 0; i < buffs.length; i++) {
+      const b = buffs[i];
+      if (!b || !b.id || !(b.left > 0)) continue;
+      const bi = UI_BUFF_INFO[b.id];
+      chips += '<span class="buff-chip" style="--sc:' + (UI_BUFF_COLOR[b.id] || '#e0c890') + '"><span class="ico">' + UI_icon(b.icon || ('buff_' + b.id)) + '</span><b>' +
+        UI_esc(b.name || (bi ? bi[0] : b.id)) + '</b><em data-buff="' + UI_esc(b.id) + '">' + UI_clock(b.left) + '</em><small>' + UI_esc(b.desc || (bi ? bi[1] : '')) + '</small></span>';
+    }
+    h += (chips ? '<span class="lbl">Wirkt gerade</span>' + chips : '<span class="lbl none">Nichts wirkt gerade – Met und Eintopf stärken dich für eine Weile.</span>') + '</div>';
+    const offers = t && Array.isArray(t.offers) ? t.offers : UI_NONE;
+    let cards = '';
+    for (let i = 0; i < offers.length; i++) if (offers[i] && offers[i].id) cards += this._offerHTML('inn', offers[i], silver, 5);
+    h += cards ? '<div class="offer-list">' + cards + '</div>'
+      : '<div class="empty"><div class="ico">' + UI_icon(info.icon) + '</div><h3>Die Küche ist kalt</h3>Heute steht nichts auf dem Brett. Komm später wieder.</div>';
+    view.innerHTML = h + '</div>';
+    const ol2 = view.querySelector('.offer-list');
+    if (ol2 && ot) ol2.scrollTop = ot;
+    // live refs: remaining buff times
+    const refs = this._tavBuffRefs, els = view.querySelectorAll('[data-buff]');
+    refs.length = 0;
+    for (let i = 0; i < els.length; i++) refs.push({ id: els[i].dataset.buff, el: els[i], s: -1 });
+  }
+
+  _liveTavern() {
+    const cr = G.craft, refs = this._tavBuffRefs;
+    if (!cr || typeof cr.buffLeft !== 'function') return;
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i], left = UI_num(cr.buffLeft(r.id));
+      if (!(left > 0)) { this._dTavern = true; continue; }
+      const sec = Math.ceil(left);
+      if (sec !== r.s) { r.s = sec; r.el.textContent = UI_clock(sec); }
+    }
+  }
+
+  // ── sea captain: his talk about the far lands + the sea chart with one card per voyage ─────────────────────────
+  _renderCaptain() {
+    const d = this._d, cr = G.craft, vs = cr && Array.isArray(cr.voyages) ? cr.voyages : UI_NONE;
+    const info = this._npcInfo('captain'), silver = UI_silver();
+    const talk = cr && cr.captain && Array.isArray(cr.captain.talk) && cr.captain.talk.length ? cr.captain.talk : UI_CAPTAIN_TALK;
+    let h = '<div class="cap-left"><div class="npc-bar">' + this._npcBarHTML(info) + '</div><div class="cap-talk"><p class="lead">' + UI_quote(info.say) + '</p>';
+    for (let i = 0; i < talk.length; i++) if (talk[i]) h += '<p>' + UI_quote(talk[i]) + '</p>';
+    h += '</div>' + UI_walletHTML(silver) + '</div><div class="sea-chart"><div class="chart-head"><h3>Seekarte</h3><span>Ziele jenseits des Fjords</span></div>';
+    let cards = '';
+    for (let i = 0; i < vs.length; i++) {
+      const v = vs[i];
+      if (!v || !v.id) continue;
+      const vid = UI_esc(v.id), gold = Math.max(0, Math.round(UI_num(v.priceGold)));
+      const days = typeof v.days === 'number' ? (v.days === 1 ? '1 Tag' : UI_dec(v.days) + ' Tage') : UI_esc(v.days || '—');
+      // danger: a 1..5 scale (`danger` as a number, or `dangerLevel` beside a word) drawn as pips, plus the word (`dangerText` / `danger`)
+      const lvRaw = typeof v.danger === 'number' ? v.danger : v.dangerLevel;
+      const word = typeof v.dangerText === 'string' && v.dangerText ? v.dangerText : (typeof v.danger === 'string' ? v.danger : '');
+      let danger = '';
+      if (typeof lvRaw === 'number') {
+        const lv = clamp(Math.round(UI_num(lvRaw)), 0, 5);
+        danger = '<span class="v-pips">';
+        for (let k = 1; k <= 5; k++) danger += '<i' + (k <= lv ? ' class="on"' : '') + '></i>';
+        danger += '</span>' + (word ? UI_esc(word) : UI_DANGER[lv]);
+      } else danger = UI_esc(word || '—');
+      cards += '<div class="voyage' + (silver >= gold * 100 ? ' afford' : '') + '" data-voyage="' + vid + '"><div class="v-head"><span class="v-ico">' + UI_icon(v.icon || 'voyage') +
+        '</span><div class="v-name">' + UI_esc(v.name || v.id) + '</div><div class="v-sub">' + (v.status === 'prep' || !v.status ? 'Fernes Ziel · in Vorbereitung' : 'Fernes Ziel') + '</div></div>' +
+        '<div class="v-desc">' + UI_esc(v.desc || '') + '</div>' + (v.lure ? '<div class="v-lure"><span>Es locken</span> ' + UI_esc(v.lure) + '</div>' : '') + '<div class="v-facts">' +
+        '<span>Überfahrt</span><b><span class="coin gold"><span class="ico">' + UI_icon('gold_coin') + '</span><b>' + gold + '</b><em>' + (gold === 1 ? 'Goldmünze' : 'Goldmünzen') + '</em></span></b>' +
+        '<span>Reisedauer</span><b>' + days + '</b><span>Gefahr</span><b>' + danger + '</b></div>' +
+        '<div class="v-note">' + UI_esc(v.note || UI_VOYAGE_NOTE) + '</div>' +
+        '<button class="vk-btn sm" type="button" data-act="voyage" data-voyage="' + vid + '">Überfahrt buchen</button></div>';
+    }
+    h += cards ? '<div class="voyages">' + cards + '</div>'
+      : '<div class="chart-empty"><div class="ico">' + UI_icon('voyage') + '</div><h3>Die Karte ist noch leer</h3>' + UI_esc(UI_VOYAGE_NOTE) + '.</div>';
+    d.views.captain.innerHTML = h + '</div>';
+  }
+
+  // ── quest stone: three rune-stone cards (hunt, gather, tame) ───────────────────────────────────────────────────
+  _renderQuests() {
+    const d = this._d, cr = G.craft, qs = cr && Array.isArray(cr.quests) ? cr.quests : UI_NONE;
+    let h = '<div class="q-top"><div class="q-intro"><h3>Die Runen des Queststeins</h3><p>Drei Aufträge stehen stets im Stein: eine Jagd, eine Sammlung und eine Zähmung. ' +
+      'Erfülle sie und kehre zurück, um deinen Lohn zu fordern.</p></div>' + UI_walletHTML(UI_silver()) + '</div>';
+    let cards = '';
+    for (let i = 0; i < qs.length; i++) {
+      const q = qs[i];
+      if (!q) continue;
+      const pr = this._questProg(q), have = pr.have, need = pr.need, rdy = pr.ready;
+      const uid = UI_esc(q.uid), cat = UI_QUEST_CAT[q.cat] ? q.cat : '', rw = q.reward || null;
+      const xp = rw ? Math.round(UI_num(rw.xp)) : 0, sv = rw ? Math.round(UI_num(rw.silver)) : 0;
+      const catIcon = cat ? 'quest_' + cat : 'quest';
+      cards += '<div class="quest' + (rdy ? ' ready' : '') + '" data-quest="' + uid + '" data-cat="' + cat + '"><div class="q-ico">' + UI_icon(catIcon) +
+        (q.icon && q.icon !== catIcon ? '<span class="q-target">' + UI_icon(q.icon) + '</span>' : '') + '</div>' +
+        '<div class="q-cat">' + (UI_QUEST_CAT[cat] || 'Auftrag') + '</div><div class="q-title">' + UI_esc(q.title || '') + '</div><div class="q-desc">' + UI_esc(q.desc || '') + '</div>' +
+        '<div class="q-prog"><div class="q-prog-lbl"><span>Fortschritt</span><b>' + have + ' / ' + need + '</b></div>' + UI_barHTML(rdy ? 'bar-st' : 'bar-xp', UI_frac(have, need)) + '</div>' +
+        '<div class="q-reward"><span class="lbl">Belohnung</span>' + (xp > 0 ? '<span class="xp-chip"><span class="ico">' + UI_icon('xp') + '</span>+' + xp + ' EP</span>' : '') +
+        (sv > 0 ? UI_moneyHTML(sv) : '') + (xp > 0 || sv > 0 ? '' : '<span class="q-state">Ruhm und Ehre</span>') + '</div><div class="q-action">' +
+        (rdy ? '<button class="vk-btn primary" type="button" data-act="quest-claim" data-quest="' + uid + '">Belohnung abholen</button>'
+          : '<span class="q-state">Noch ' + (need - have) + ' ' + (UI_QUEST_TODO[cat] || 'ausstehend') + '</span>') + '</div></div>';
+    }
+    h += cards ? '<div class="q-cards">' + cards + '</div><div class="q-foot">Nach der Abgabe ritzen die Runen einen neuen Auftrag derselben Art in den Stein.</div>'
+      : '<div class="empty"><div class="ico">' + UI_icon('quest') + '</div><h3>Der Stein schweigt</h3>Noch sind keine Aufträge in die Runen geritzt. Kehre später zurück.</div>';
+    d.views.quests.innerHTML = h;
+  }
+
+  // ── actions of the village menus ───────────────────────────────────────────────────────────────────────────────
+  // Common tail of a trade action: failure → reason in the footer (unless the economy already notified), success → `okText`.
+  _tradeDone(res, calls, okText, kind) {
+    const ok = !!(res && res.ok);
+    if (!ok) {
+      if (this._noteCalls === calls) this._deny((res && res.reason) || 'Nicht möglich');
+      else this._sfx('error', 0.6);
+    } else if (okText && this._noteCalls === calls) this._footNote(okText, kind || 'item');
+    this._dTrade = this._dTavern = this._dWallet = true;
+    return ok;
+  }
+
+  _findOffer(tid, oid) {
+    const cr = G.craft, t = cr && cr.traders ? cr.traders[tid] : null, list = t && Array.isArray(t.offers) ? t.offers : UI_NONE;
+    for (let i = 0; i < list.length; i++) if (list[i] && list[i].id === oid) return list[i];
+    return null;
+  }
+
+  _buy(tid, oid) {
+    const cr = G.craft;
+    if (!cr || typeof cr.buy !== 'function' || !tid || !oid) { this._deny('Der Handel ruht gerade.'); return; }
+    const o = this._findOffer(tid, oid), calls = this._noteCalls;
+    let name = o && o.name ? o.name : '';
+    if (!name && o && o.give) for (const gid in o.give) { name = itemName(gid); break; }
+    this._tradeDone(cr.buy(tid, oid), calls, 'Gekauft: ' + (name || oid), 'item');
+  }
+
+  _sell(itemId, count) {
+    const cr = G.craft, tid = this.trader, it = ITEMS[itemId];
+    if (!cr || typeof cr.sell !== 'function' || !tid || !it) { this._deny('Der Handel ruht gerade.'); return; }
+    const have = G.inv.count(itemId), n = count === Infinity ? have : Math.min(Math.max(1, Math.floor(UI_num(count, 1))), have);
+    if (n <= 0) { this._deny('Davon trägst du nichts bei dir.'); return; }
+    const calls = this._noteCalls, res = cr.sell(tid, itemId, n);
+    const gained = res ? Math.round(UI_num(res.gained)) : 0;
+    this._tradeDone(res, calls, 'Verkauft: ' + (n > 1 ? n + ' × ' : '') + it.name + (gained > 0 ? ' für ' + UI_moneyText(gained) : ''), 'item');
+  }
+
+  _tavernAct(what) {
+    const cr = G.craft, calls = this._noteCalls;
+    if (!cr || typeof cr[what === 'rumor' ? 'buyRumor' : 'rest'] !== 'function') { this._deny('Der Wirt hat gerade keine Zeit für dich.'); return; }
+    if (what === 'rumor') {
+      const res = cr.buyRumor();
+      if (res && res.ok && res.text) this._rumor = String(res.text);
+      this._tradeDone(res, calls, 'Der Wirt beugt sich vor und senkt die Stimme …', 'info');
+    } else {
+      this._tradeDone(cr.rest({ sleep: what === 'sleep' }), calls,
+        what === 'sleep' ? 'Du erwachst ausgeruht im ersten Tageslicht.' : 'Satt, warm und ausgeruht.', 'info');
+    }
+  }
+
+  // The far lands cannot be reached yet: the button reports the reason as a notification.
+  _voyage(vid) {
+    const cr = G.craft, calls = this._noteCalls;
+    const res = cr && typeof cr.travel === 'function' && vid ? cr.travel(vid) : null;
+    if (res && res.ok) { this.closeMenus(); return; }
+    let reason = res && res.reason ? String(res.reason) : '';
+    if (!reason) {
+      const vs = cr && Array.isArray(cr.voyages) ? cr.voyages : UI_NONE;
+      for (let i = 0; i < vs.length; i++) if (vs[i] && vs[i].id === vid && vs[i].note) { reason = String(vs[i].note); break; }
+    }
+    if (this._noteCalls === calls) this.notify(reason || UI_VOYAGE_NOTE, 'info');
+    this._sfx('ui', 0.6);
+  }
+
+  _claimQuests() {
+    const cr = G.craft;
+    if (!cr || typeof cr.claimQuests !== 'function') { this._deny('Der Stein schweigt.'); return; }
+    const calls = this._noteCalls, n = cr.claimQuests();
+    if (!(n > 0) && this._noteCalls === calls) this._deny('Noch ist kein Auftrag erfüllt.');
+    this._dQuest = this._dQuestHud = this._dWallet = true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
   // modal events
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   _onModalClick(e) {
     const t = e.target;
     if (!(t instanceof Element)) return;
     const d = this._d;
+    if (this.modal === null) return;
     if (t === d.modal) {                                   // click on the dark backdrop closes the panel
       if (this._backdropDown) this.closeMenus();
       this._backdropDown = false;
@@ -1894,7 +2511,7 @@ class UIManager {
     const act = t.closest('[data-act]');
     if (act) {
       if (act.disabled) return;
-      this._act(act.dataset.act, act);
+      this._act(act.dataset.act, act, e);
       return;
     }
     const tab = t.closest('[data-tab]');
@@ -1923,7 +2540,7 @@ class UIManager {
     if (rc && rc.dataset.recipe === this._recipe && G.craft && G.craft.isRecipeUnlocked(this._recipe)) this._craft(1);
   }
 
-  _act(name, el) {
+  _act(name, el, e) {
     const cs = G.creatures;
     switch (name) {
       case 'craft': this._craft(parseInt(el.dataset.n, 10) || 1); break;
@@ -1955,6 +2572,15 @@ class UIManager {
         break;
       }
       case 'saddle': case 'release': case 'feed': this._tameAct(name, el); break;
+      // v2 village menus
+      case 'buy': this._buy(el.dataset.trader || this.trader, el.dataset.offer); break;
+      case 'sell': this._sell(el.dataset.item, e && e.shiftKey ? Infinity : 1); break;
+      case 'sell-all': this._sell(el.dataset.item, Infinity); break;
+      case 'tavern-rest': this._tavernAct('rest'); break;
+      case 'tavern-sleep': this._tavernAct('sleep'); break;
+      case 'tavern-rumor': this._tavernAct('rumor'); break;
+      case 'voyage': this._voyage(el.dataset.voyage); break;
+      case 'quest-claim': this._claimQuests(); break;
       default: break;
     }
   }
@@ -2303,7 +2929,8 @@ class UIManager {
         const st = this._slotItem(slot.dataset.inv === 'h' ? 'p' : slot.dataset.inv, this._slotIdx(slot.dataset.inv, slot));
         if (st) count = st.count;
       }
-      rows.push(['Gewicht', UI_dec(it.weight, 2) + ' kg' + (count > 1 ? ' (Stapel ' + UI_dec(it.weight * count) + ' kg)' : ''), '']);
+      if (it.type === 'currency') rows.push(['Im Geldbeutel', UI_moneyText(UI_silver()), 'good']);     // coins weigh nothing and never fill a slot
+      else rows.push(['Gewicht', UI_dec(it.weight, 2) + ' kg' + (count > 1 ? ' (Stapel ' + UI_dec(it.weight * count) + ' kg)' : ''), '']);
       h += UI_rowsHTML(rows);
       if (kind === 'recipe') {
         const r = RECIPES[id];
@@ -2377,7 +3004,7 @@ class UIManager {
     if (key !== 'p' && key !== 'o') return '';
     if (this.modal === 'chest' || this.modal === 'tame') return '<kbd>Klick</kbd> Übertragen · <kbd>Rechtsklick</kbd> Hälfte';
     if (it.type === 'armor' || it.type === 'shield') return '<kbd>Klick</kbd> Anlegen';
-    if (it.type === 'food') return '<kbd>Klick</kbd> Essen';
+    if (it.type === 'food') return '<kbd>Klick</kbd> ' + (!(it.hunger > 0) && it.thirst > 0 ? 'Trinken' : 'Essen');
     if (it.type === 'drink' && it.drinkable !== false && it.thirst > 0) return '<kbd>Klick</kbd> Trinken';
     return '<kbd>Klick</kbd> Aufnehmen · <kbd>Shift</kbd>+<kbd>Klick</kbd> Schnellleiste ⇄ Rucksack';
   }

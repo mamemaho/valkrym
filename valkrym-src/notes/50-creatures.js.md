@@ -100,3 +100,62 @@ Contract §10 is implemented as written (`class Creature`, `class MountAndTaming
 - Night: the nearest wolf pack hunts the player (`_nightHunt`); wolves do not attack targets in firelight (lit fire in
   warming range, or the player's burning hand torch) unless they were just hurt. Packs take turns biting.
 - Shift+E (menu) only counts while standing; Bestienmeister reduces gallop drain and ability cost of mounts.
+
+## v2 – Kattegat (CONTRACT §19.9)
+
+**Delivered API / fields**
+- `spawn(species, x, z, { …, alpha: true })` → alpha beast (wild only; ignored together with `tamed`). Per-creature
+  fields: `alpha` (bool), `scl` (1.25), `rad` / `hgt` / `atkR` (= `def.radius` / `def.height` / `def.attackRange` scaled
+  for THIS animal), `told`. `Creature.setAlpha(on, fill)`; `displayName()` → `"Alpha-<def.name>"`. `c.def` is still the
+  shared `CREATURE_DEFS` entry and is never written. Stats: hp × 2.4 (inside `setLevel`, so level changes keep it),
+  `dmgValue()` × 1.5, default level 3–6, kill XP × 3, knockback taken × 0.6, leash × 1.5, no fear of fire, never loses
+  its nerve, not scared by the bear roar, **torpor is ignored** (`damage()` never knocks it out → not tameable; combat
+  shows „Immun“ by checking `c.alpha`). Loot: every `chance` entry is guaranteed, trophy (`wolf_pelt` / `bear_pelt` /
+  `mammoth_tusk`) at least ×2, plus Hacksilber on top of the normal roll (wolf 60–95, bear 80–120, mammoth 100–140;
+  other species 60–90 and no trophy). Look: model scale 1.25 (kept while the corpse sinks), darker coat with a faint
+  ember sheen (cached clones of the shared species materials; ivory and eyes untouched), ember eyes (two unlit spheres +
+  two additive sprites on the `head` pivot — eye offsets per species are a table here that mirrors 30-models), name tag
+  with crown glyph in ember orange, **always shown within 60 m** (ordinary bars: 35 m). Announcements: once
+  `"Alpha-… stellt sich dir zum Kampf!"` (`'warn'`) when it takes the player as target; float text „Alpha erlegt!“.
+- Alphas live on their own pack object (`pack.alpha = true`): no ordinary animal joins it (respawn skips it), an alpha
+  never joins a pack, it is not counted against `def.count`, its ground does not drift, the night hunt ignores it.
+- `revealAlpha(duration = 300) → { creature, species, name, x, z } | null` — reuses the current rumour target, else the
+  living alpha nearest to the player, else spawns one (wolf / bear / mammoth; weights by `G.craft.level`: < 6 → 70/30/0,
+  < 12 → 45/40/15, else 30/40/30; own biome, ≥ 140 m from the village centre, ≥ 90 m from the player, ≥ 95 m from the
+  landing beach, preferably 190–340 m from the village). `rumorTarget() → Creature | null`, extra `rumorLeft() → s`.
+  The timer ticks in `update()` while `G.state.started`; on expiry: notify `"Die Fährte ist erkaltet – …"` (the alpha
+  itself stays and is reused by the next rumour); death ends it.
+- `'creatureKilled'` `{ creature, species, alpha, byPlayer: true, killer /*Creature|null*/, level }` — emitted in `_kill`
+  right after loot + XP, only for kills of untamed animals by the player / his animals (mount abilities included).
+- Drops: optional `chance` (0..1) per `CREATURE_DEFS[..].drops` entry; a roll of 0 items is skipped.
+- Save: `serialize()` additionally writes `alphas: [ …_saveCreature fields, alpha: true, told, hx, hz ]` and
+  `rumor: { id, left }` (only while a rumour runs). `deserialize()` restores alphas with their ids (awake, own ground)
+  before the wild is repopulated, then the rumour; missing fields (old saves) = no alphas, no rumour.
+
+**Safe zone** — everything goes through one cached analytic test (`CRT_inSafe`: bounding circle from `G.world.village`
+first, then `G.world.inSafeZone`; without that function the plain `safeRadius` circle; without a village: off — re-probed
+once per second and on load). Applied to: `_findSpawnPoint` (before `fallback`; 12 m margin for everybody, predators keep
+`safeRadius + 45` m), `_spawnGroup` scatter, respawn incl. the join-a-pack path, pack-home drift, flee-settle, `_nightHunt`
+(a player inside ends the stalk; new ground never within 8 m of the zone), `_pickWander`, `_acquire` (player, companions,
+deer inside are no prey), boar irritation, `_wake`, per-think target validation (target inside → `_breakOff`), and as a hard
+border in `Creature._advance` / `_probe` for every non-tamed animal (also in the 5 Hz far LOD and against knockback).
+An animal that is inside anyway is driven out (`_evict`: flees radially, its ground moves out; after 10 s it is put outside).
+Tamed animals are not restricted.
+
+**Deviations / decisions not spelled out in §19**
+- `spawn()` of a *wild* animal requested inside the zone does not fail: the animal appears at the nearest decent ground
+  outside (radial exit). Tests that spawn wild animals next to a player standing in the village will find them at the border.
+- `release(c)` inside the zone is refused (`false`, `'warn'` „Im Dorf kannst du kein Tier freilassen – führe … vor die Tore.“).
+- A wild animal hit from inside the zone (archer on the palisade) flees for 7–10 s together with its pack / herd instead
+  of taking the attacker as target.
+- Hit circle of an alpha: `creaturesInRadius`, separation, bars and its own bite reach use the scaled `c.rad` / `c.atkR`;
+  code in other modules that reads `c.def.radius` / `c.def.height` directly (arrow hit test, float text of combat, minimap
+  dot) still sees the normal size.
+- Loot of a companion far from the player (≥ 40 m, not ridden) still goes silently into its own pack; currency cannot
+  (core books it into the wallet), so that part is reported: `"<Name> hat Beute gemacht: +7 Hacksilber"` (`'item'`, sound `coin`).
+- **Kill assists (fix for scenario 4b "wolf earned xp"):** it was a real game weakness, not only a flaky test — companion
+  XP went to the last bite alone; in 4b the tamed boar (mode `stay`, defending the wolf) usually lands it, so the wolf that
+  started and fought the fight got nothing (10/10 in a reduced repro on the untouched build). Now every other companion
+  that drew blood from the victim within 12 s gets 60 % of the companion XP (`hitWho` / `hitAt` on the companion); the
+  killer still gets 100 %, the player's share is unchanged.
+

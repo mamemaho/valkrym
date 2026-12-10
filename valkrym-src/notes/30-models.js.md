@@ -47,3 +47,84 @@ Top-level names: `Models` + `MDL_*` only. No scene/G access, no lights, no per-f
 
 boar 12/22, wolf 13/26, deer 12/23, horse 13/21, bear 13/23, mammoth 20/33 (war saddle: 24/56),
 Viking 17/30 in tunic, up to 19/~48 fully armoured, boat 5/28 (~7.5k triangles). All geometry is shared between instances.
+
+## v2 – Kattegat (CONTRACT §19.7)
+
+New API: `Models.createVillageProp(kind, opts)`, `Models.createLongship(opts)`, `Models.createVillager(role)`, held items
+`war_axe`, `frostbite_axe`, `heal_mead`, `berserker_mead`, `skald_stew`. All factories are pure (no scene / G access),
+may be called any number of times and share their merged geometry through `MDL_GEO`.
+
+Conventions (all kinds): origin on the ground (y = 0), front = +Z, `solids` / `blockers` / `anchors` in the prop's LOCAL
+frame — a prop placed at (px, pz) with `group.rotation.y = θ` maps local (x, z) to
+`(px + x·cos θ + z·sin θ, pz − x·sin θ + z·cos θ)`; a blocker's / anchor's `ry` just adds θ. Posts and walls reach
+0.5–0.9 m below y = 0 so the props survive gently sloping ground. `update(dt, t, state)` wants the absolute time `t`
+in seconds; it also flickers the prop's own flame meshes (`flames[]` are the Object3Ds, e.g. to hide them or to hang a
+pooled light next to them — the props never create lights).
+
+Draw calls = material groups of the visible meshes (+1 no-op draw for the shadow proxy) / shadow-pass draws:
+
+| kind | size x·y·z | draws main / shadow | solids | blockers | anchors |
+|---|---|---|---|---|---|
+| tavern | 9 · 8.7 · 16 (walls; eaves reach x ±5.4, z −8.7 … +9.0) | 10 / 1 | 124 | 14 | npc, hearth, door, inside, bar |
+| smithy | 5.8 · 5.3 · 5.8 (roof to x ±3.7, z −3.4 … 3.6) | 8 / 1 | 28 | 7 | npc, anvil, forge, front |
+| stable | 9 · 4.1 · 13 | 5 / 1 | 102 | 5 | npc, penCenter, gate, shelter |
+| palisade | length · 3.76 · 0.9 | 1 / 1 | one per ≤ 0.7 m | 1 per ≈ 6 m | – |
+| gate | 8.8 · 6.7 · 3.9 (dragon beam ends reach x ±5.7 above y 5) | 7 / 1 | 16 | 5 | passage, outside, inside, torchL, torchR |
+| brazier | 1.25 · 2.2 · 1.25 | 4 / 0 | 1 | 0 | flame |
+| torch | 0.7 · 3.15 · 0.7 | 3 / 0 | 1 | 0 | flame |
+| questStone | 5.4 · 3.75 · 5.4 | 4 / 1 | 8 | 0 | top, front |
+| treasureChest | 1.05 · 0.78 · 0.66 | 7 / 1 | 1 | 0 | front |
+| stall | 3.5 · 2.9 · 2.6 | 5 / 1 | 7 | 0 | npc, front |
+| barrels | 1.8 · 1.0 · 1.5 | 2 / 2 | 3 | 0 | – |
+| crates | 1.9 · 1.3 · 1.3 | 2 / 2 | 2 | 0 | – |
+| bench | 2.0 · 0.5 · 0.5 | 1 / 1 | 3 | 0 | – |
+| banner | 1.3 · 4.9 · 0.5 | 3 / 1 | 1 | 0 | top |
+| rack | 3.2 · 2.3 · 1.3 | 3 / 3 | 5 | 0 | – |
+| well | 2.3 · 3.0 · 2.3 | 6 / 1 | 1 | 0 | – |
+| pier | 5 · 3.4 · 48 (default) | 6 / 1 | 28 | 0 | head, land, bollardL/R, bollardL0–2/R0–2, lantern0–3 |
+| gangplank | 1.2 · 0.16 · 4.2 (default) | 2 / 0 | 0 | 0 | start, end |
+| longship | 26.3 long, beam 5, mast top 13.7 | 13 / 1 | 17 | 5 | – |
+| villager | 1.89–2.03 tall | 13 / 1 | – | – | – |
+
+Options: `palisade { length }` (straight, along X, centred on the origin, outside = +Z) or `{ radius, arc | length }`
+(curved; origin = centre of the ring, the run is centred on +Z, i.e. on the direction (sin θ, cos θ) once the group is
+rotated by θ; one mesh per call, so a whole ring minus the gate gap costs 2 draw calls); `pier { length, width, stairs,
+stairsZ, stairsSide }`; `gangplank { length, width }`; `banner { color }`, `stall { color }`; `barrels { variant 0..2 }`,
+`crates { variant 0..1 }`; `treasureChest { open }` (already open and looted).
+
+Deviations / additions to §19.7:
+
+- Shadow proxies: the big props do not cast shadows with their detailed mesh. An invisible low-poly stand-in
+  (`name === 'shadowProxy'`, material without colour / depth write) casts instead → 1 shadow draw call per prop. Do not
+  set `castShadow` on the other meshes and do not hide the proxy (it is the only caster).
+- `blockers[]` entries carry an extra `tag` ('wall' | 'roof' | 'gable' | 'tower' | 'leaf' | 'lintel' | 'forge' | 'palisade' |
+  'hull' | 'mast' | 'sail'), e.g. to let the camera ignore roofs.
+- Extra anchors beyond the documented ones (tavern `inside`, `bar`; smithy `front`; stable `gate`, `shelter`; gate
+  `outside`, `inside`, `torchL`, `torchR`; questStone `front`; stall `npc`, `front`; treasureChest `front`; banner `top`;
+  pier `land`, `bollardL0..2`, `bollardR0..2`, `lantern0..n`; gangplank `start`, `end`).
+- Extra fields: questStone `runeMaterial` (per-instance, blue → gold when `state.ready`); pier `stairs`
+  (`{ x0, x1, z0, z1, zLanding, yLanding }`: walkable ramp from the deck at z0 down to `yLanding` = −1.5 at zLanding, then a
+  flat landing to z1 — a boat landing; default on the +X side) and `lanterns` (`[{x, y, z}]`, unlit lantern bodies);
+  longship `deckSolids` (rail / mast / cargo circles for somebody walking ON the deck, with `kind`), `deck`
+  (`{ y, z0, z1, halfWidth(z) }`), `hullLength` 22.4, `mastZ`, `mastTop`; villager `role`, `radius` 0.45, `hammerImpact` 0.72.
+- An unknown `kind` returns an empty prop (empty group, no solids) instead of throwing.
+- Treasure chest: `update(dt, t, { open: true })` springs the lid open (≈ 0.5 s), shows the hoard with a glint for 1.6 s and
+  then the looted, empty chest; `opts.open` or an update with dt > 0.5 snaps straight to the looted state.
+- Villager `state.hammer`: 0 / missing = not hammering; a phase in (0, 1] drives one blow: raise until 0.5, strike, impact
+  at exactly `hammerImpact` = 0.72 (play the clang / spawn sparks there), rebound until 1. With the smith on the smithy's
+  `npc` anchor (facing `ry`) the hammer head lands on the workpiece at the `anvil` anchor. Only the smith hammers.
+  Legs and the left arm are static (cost), `talk` nods the head and gestures with the right arm.
+- Held drinks / bowls set `userData.hold = 'cup'` and are carried upright (`MDL_HOLD.cup`); `userData.tool` stays
+  `ITEMS[id].tool` or null. The five new ids have models even if `ITEMS` lacks them.
+- `MDL_Builder`: `push()` now nests (stack), `sheet()` takes optional texture offsets — existing callers are unaffected.
+
+Assumptions:
+
+- Sizes are the collision footprint (walls / towers); roofs overhang as noted in the table.
+- Tavern: door opening 4.4 m wide × 3.2 m high in the +Z gable, floor at y = 0 (no step), clear aisles ≥ 2 m on both sides
+  of the long hearth, inner posts at x = ±2.85. Roof blockers are stepped boxes above 2.25 m, none crosses the door.
+- Gate: leaves stand open inwards (−Z), clear passage ≈ 4.9 m wide × 4.8 m high; palisade runs should end at x = ±4.4.
+- Longship: forward = +Z, waterline at y = 0, deck at y = 0.5, draught 1.4 m, yard / sail 11.8 m wide (bbox x ±5.9);
+  `opts.shields[0]` also paints the top strake. Default sail red / cream.
+- Pier: origin = centre of the land end, deck top at y = 0 (place the group at the wanted deck height, e.g. sea level
+  + 1.2); posts reach 4.7 m below the deck.

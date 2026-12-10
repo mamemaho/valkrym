@@ -3,7 +3,14 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { chromium } = require('playwright');
+let chromium;
+try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('playwright-core')); }
+// Portable launch: bundled Chromium if present, else the installed Google Chrome (set VALKRYM_CHANNEL to force one).
+async function launch() {
+  const ch = process.env.VALKRYM_CHANNEL;
+  if (ch) return chromium.launch({ channel: ch });
+  try { return await chromium.launch(); } catch (e) { return chromium.launch({ channel: 'chrome' }); }
+}
 const ROOT = path.resolve(__dirname, '..');
 const THREE_DIR = path.join(__dirname, 'node_modules', 'three');
 
@@ -21,7 +28,7 @@ async function routeThree(page) {
   await page.route('https://unpkg.com/**', handler);
   await page.route('https://cdn.jsdelivr.net/**', handler);
 }
-module.exports = { routeThree, arg, flag };
+module.exports = { routeThree, arg, flag, launch, chromium };
 
 if (require.main === module) (async () => {
   const files = (arg('files', '') || '').split(',').filter(Boolean);
@@ -44,7 +51,7 @@ window.__harnessDone = true;
 </script></body></html>`;
   const tmp = path.join(os.tmpdir(), `valkrym-harness-${process.pid}.html`);
   fs.writeFileSync(tmp, page_html);
-  const browser = await chromium.launch();
+  const browser = await launch();
   const page = await browser.newPage({ viewport: { width: w, height: h } });
   let errors = 0;
   page.on('console', (m) => { const t = m.type(); if (/GPU stall due to ReadPixels/.test(m.text())) return; if (t === 'error' || t === 'warning') errors++; console.log(`[console.${t}] ${m.text()}`); });

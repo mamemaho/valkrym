@@ -73,3 +73,16 @@ everything visual is built in `init()` (≈ 0.4–0.8 s in the headless harness)
   within 1.1 m. After demolition grass returns at once, plants regrow after the normal 2 min. Nothing of this is saved.
 - Runestone halos are decals cut out of the terrain mesh (`WLD_terrainPatch`), not flat quads.
 - `_touch()` keeps a pending full instance-matrix upload sticky until three reports the upload (`onUpload`).
+
+## v2 – Kattegat-Außenposten (CONTRACT §19.6)
+
+Written by the integrator: the world owner was interrupted before writing its notes. Facts below are taken from the code.
+
+- **Site.** The village centre is (−100, 369) (`WLD_VX/VZ`). The plateau sits at 2.8 m (`WLD_VY`), exactly flat up to 38.5 m (`WLD_VFLAT`) and blended smoothly beyond that by `WLD_vilShape`. The palisade radius is 32 m (`WLD_VR`) and the safe radius is 46 m (`WLD_VSAFE`). The land gate faces bearing 1.745 rad (east, slightly north, towards the spawn beach); the harbour gate faces south. All of this is pure maths in the constructor (`_layoutVillage`), so `G.world.village` exists before any `init()`. Outside the bounded box around the village, `WLD_terrain` is unchanged from v1.
+- **Pier and ships.** The pier is 48 m long with a 1.5 m deck (`WLD_VDECK`). A swimmer landing with stairs is on its east side (`WLD_VSTAIRS`). Two longships lie left and right of the outer half; their decks are reachable by gangplank. The decks are walkable through `getHeight`, `getBiome` and `isWater`, using the deck rectangles from `_vilDecks`. The road from the land gate to the landing beach is `WLD_VPATH` (painted into the ground texture).
+- **Node ids.** v1 node ids and positions are unchanged. Nodes on built-up ground, and under water after the bay was carved, get `_gone = true`, `alive = false` and `solid = false`, and are removed from the spatial hash, so they never respawn or interact (`_vilClearNodes`). Surviving nodes are re-seated on the shaped ground. Decor instances, standing stones and boulders are scaled to 0 or re-seated the same way.
+- **Solids and raycast.** Prop-local solids are transformed into `_addSolid` circles (r ≤ 2.4). Blockers are stored flat in `_blk` (9 floats per oriented box with a bounding radius). `raycastStatic` rejects any ray farther than 72 m plus maxDist from (VX, VZ + 31), and ignores boxes that contain the ray origin.
+- **Interactions.** NPCs, the quest stone and treasure chests are scored in `getInteractable` alongside nodes, runes and water, allocation-free with pre-bound actions. While its runestone is unread and in reach, a chest scores 0.9 m worse (`WLD_CHEST_RUNE_BIAS`), so standing at the stone reads the runes.
+- **Life.** `_updateVillage` animates flames, the quest stone (brighter when `G.craft.questsReady() > 0`), the ships (bob and roll from `waveHeight`), sails and banners, the villagers (they turn to the player within 7 m) and the smith's hammer (`anvil` sound with `pos`). The group is hidden beyond about 330 m, and animation stops beyond about 150 m.
+- **Save.** `serialize()` adds `treasures: [ids opened]`. A missing field means every chest is closed.
+- **Integration changes.** The bench at bearing 98° was moved to 128°, because it blocked the road from the land gate to the quest stone.

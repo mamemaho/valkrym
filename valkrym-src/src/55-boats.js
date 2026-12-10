@@ -1011,6 +1011,13 @@ class BoatSystem {
         const yaw = BOT_wrap(BOT_num(e.yaw, 0));
         let id = Math.floor(BOT_num(e.id, 0));
         if (!(id > 0) || seen.has(id)) id = 0;
+        // v2: a karve saved where the Kattegat harbour is now (pier, longships) is moved out of the village's waters first
+        const w = G.world, v = w && w.village;
+        if (v && typeof w.inSafeZone === 'function' && w.inSafeZone(x, z)) {
+          let dx = x - v.x, dz = z - v.z;
+          const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+          for (let k = 0; k < 60 && w.inSafeZone(x, z); k++) { x += dx * 3; z += dz * 3; }
+        }
         this._findWater(x, z, yaw);                            // a boat saved on (now) dry ground goes back to sea
         const b = this._create(this._fx, this._fz, yaw, id);
         if (id > 0) { seen.add(id); if (id > maxId) maxId = id; }

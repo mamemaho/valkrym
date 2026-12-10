@@ -17,6 +17,7 @@ const WLD_BUSH_RESPAWN = 120;             // s (bushes, plants, pickups)
 const WLD_SPRING_BIAS = 1.4;             // m added to a spring's interaction distance (things at hand win E)
 const WLD_SEA_DIST = 3.15;                // interaction "distance" of sea scooping: just inside the player's reach
 const WLD_TAU = Math.PI * 2;
+const WLD_CHEST_RUNE_BIAS = 0.9;           // m added to a treasure chest's interaction distance while its unread runestone is in reach
 
 // Fjord axes: flat triples (x, z, half-width) from the open sea towards the head of the fjord.
 const WLD_FJORDS = [
@@ -49,6 +50,25 @@ const WLD_PEAKS = [
 const WLD_basins = [];
 // The walkable pier of the ruined dock (axis-aligned, runs south). Filled by the constructor.
 const WLD_pier = { on: false, x0: 0, x1: 0, z0: 0, z1: 0, zb: 0, deck: 1.28, cx: 0, zr: 0 };
+
+// ── Kattegat outpost (CONTRACT §19.6): site constants. Bearings: 0 = south (+Z), π/2 = east (+X) — a prop turned by
+// `rotation.y = bearing` looks along (sin, cos), which is also how the curved palisade runs are laid out.
+const WLD_VX = -100, WLD_VZ = 369;        // centre of the village square
+const WLD_VY = 2.8;                       // plateau height (m above the sea)
+const WLD_VR = 32;                        // palisade radius
+const WLD_VFLAT = 38.5;                   // the plateau is exactly flat up to this radius
+const WLD_VSAFE = WLD_VR + 14;            // safe zone radius
+const WLD_VDECK = 1.5;                    // deck of the harbour pier above the sea
+const WLD_VPIER_L = 48, WLD_VPIER_HW = 2.6;   // pier length / half width of the walkable planks
+const WLD_VLAND = 1.745;                  // bearing of the land gate: east, a touch north (towards the landing beach)
+const WLD_VGAP = 0.139;                   // half opening of the ring at a gate (the palisade ends 4.4 m off the gate axis)
+// Terrain shaping switch: off while the v1 placement code runs (node ids / rng sequences stay bit-identical).
+const WLD_vil = { on: false };
+// Walkable decks of the harbour: bounding box + flat septuples (x0, x1, z0, z1, yA, yB, axis) — axis 0: yA at z0 → yB at
+// z1, axis 1: yA at x0 → yB at x1 — and the two ship decks (x, z, y, z half length, half-width table of 33 samples).
+const WLD_harbor = { x0: 0, x1: 0, z0: 0, z1: 0 };
+const WLD_decks = [];
+const WLD_shipDecks = [];
 
 // Side outputs of the last WLD_terrain() call (no allocation): coast distance, north factor, peak mask.
 let WLD_oS = 0, WLD_oNf = 0, WLD_oPm = 0;
@@ -113,8 +133,57 @@ function WLD_ss(t) { return t <= 0 ? 0 : (t >= 1 ? 1 : t * t * (3 - 2 * t)); }
 // Forest density field (0..1): > 0.5 = forest, below = meadow.
 function WLD_forest(x, z) { return fbm2(x * 0.0062 + 50.3, z * 0.0062 + 80.1, 3, 71) - 0.03; }
 
-// Pure terrain height (without the pier). Also writes WLD_oS / WLD_oNf / WLD_oPm.
+// Pure terrain height (without the piers). Also writes WLD_oS / WLD_oNf / WLD_oPm (always those of the natural island).
 function WLD_terrain(x, z) {
+  const h = WLD_terrain0(x, z);
+  if (!WLD_vil.on) return h;
+  const dx = x - WLD_VX, dz = z - WLD_VZ;
+  if (dx > 70 || dx < -70 || dz > 104 || dz < -66) return h;      // everything else on the island stays bit-identical
+  return WLD_vilShape(dx, dz, h);
+}
+
+// The outpost's ground, blended into the natural height h (dx, dz relative to the village centre): a flat plateau for
+// the ring wall and the square, two low sandy headlands that shelter the harbour, a berth for the longships.
+// Smooth everywhere (features ≥ 15 m wide, slopes < 0.65), so the 3.75 m terrain mesh and the physics agree.
+function WLD_vilShape(dx, dz, h) {
+  const d2 = dx * dx + dz * dz;
+  let out = h;
+  if (d2 < 3970) {                                                // plateau: flat to WLD_VFLAT, 24 m skirt (20 m towards the beach)
+    const d = Math.sqrt(d2);
+    if (d <= WLD_VFLAT) out = WLD_VY;
+    else {
+      let fall = 24;
+      const c = dz / d;
+      if (c > 0.3) fall -= 4 * WLD_ss((c - 0.3) * 2);
+      const t = (d - WLD_VFLAT) / fall;
+      if (t < 1) out = h + (WLD_VY - h) * (1 - t * t * (3 - 2 * t));
+    }
+  }
+  const v = dz - WLD_VR;                                          // metres south of the harbour gate
+  if (v > 2) {
+    const au = dx < 0 ? -dx : dx;
+    // headlands: two spits either side of the harbour, bending slightly inwards at their tips
+    if (au > 16 && au < 54 && v < 68) {
+      const du = (au - (38 - 6 * WLD_ss((v - 20) / 28))) / 15;
+      if (du > -1 && du < 1) {
+        const g = (1 - du * du) * (1 - du * du);
+        const k = g * WLD_ss((v - 2) / 14) * (1 - WLD_ss((v - 44) / 24));
+        const top = 2.3 - 0.6 * WLD_ss((v - 8) / 30);
+        const t = out + (top - out) * k;
+        if (t > out) out = t;
+      }
+    }
+    // berth: at least 2.6 m of water beside the outer pier (the natural floor is deeper almost everywhere already)
+    if (au < 22 && v > 24 && out > -2.6) {
+      const w = (1 - WLD_ss((au - 13) / 9)) * WLD_ss((v - 24) / 10);
+      out += (-2.6 - out) * w;
+    }
+  }
+  return out;
+}
+
+// The natural island (v1 terrain). Also writes WLD_oS / WLD_oNf / WLD_oPm.
+function WLD_terrain0(x, z) {
   const cn = fbm2(x * 0.0052 + 31.7, z * 0.0052 - 12.3, 3, 11);        // coast shape (λ ≈ 190 m)
   const cv = valueNoise2(x * 0.015 + 7.1, z * 0.015 + 3.3, 23);        // coves and headlands (λ ≈ 67 m)
 
@@ -237,6 +306,168 @@ function WLD_slope(x, z) {
   const h = WLD_terrain(x, z);
   const dx = (WLD_terrain(x + 1.5, z) - h) / 1.5, dz = (WLD_terrain(x, z + 1.5) - h) / 1.5;
   return Math.sqrt(dx * dx + dz * dz);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Kattegat outpost: pure helpers (footprint, harbour decks, longship lines)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Trodden path from the land gate towards the landing beach (world x, z pairs).
+const WLD_VPATH = [-68.5, 363.45, -60.5, 362.2, -50, 363.4, -38, 367.5, -27.5, 372.5];
+// Stair flight + low landing of the pier prop (pier-local; replaced by the prop's own `stairs` when it is built).
+const WLD_VSTAIRS = { x0: 2.5, x1: 3.86, z0: 11.52, z1: 16.22, zLanding: 14.52, yLanding: -1.5 };
+const WLD_NOSTATE = Object.freeze({});
+const WLD_OPEN = Object.freeze({ open: true });
+const WLD_SHUT = Object.freeze({ open: false });
+const WLD_NPC_ROLE = { smith: 'Waffenschmied', stable: 'Stallmeister', inn: 'Tavernenwirt', captain: 'Kapitän' };
+// What a villager says while his menu is not available (UI module missing / not ready).
+const WLD_NPC_LINES = {
+  smith: 'Die Esse braucht noch Glut. Komm wieder, wenn der Amboss singt.',
+  stable: 'Die Tiere sind unruhig heute. Lass uns später handeln.',
+  inn: 'Das Fass ist noch nicht angestochen – hab einen Augenblick Geduld.',
+  captain: 'Noch liegt Nebel über dem Fjord. Die Schiffe laufen aus, wenn die Götter es wollen.'
+};
+
+// Prop-local (lx, lz) of something standing at (s.x, s.z) and turned by s.rot → world. Result in the shared WLD_v4 (x, z).
+function WLD_toWorld(s, lx, lz) {
+  const c = Math.cos(s.rot), sn = Math.sin(s.rot);
+  return WLD_v4.set(s.x + lx * c + lz * sn, 0, s.z - lx * sn + lz * c);
+}
+
+// Is (x, z) built-up ground of the outpost (inside the ring wall, the harbour apron and beach ramp, the trodden path
+// outside the land gate)? `pad` widens all of it (crown radius of a tree, size of a boulder …).
+function WLD_vilKeep(x, z, pad) {
+  const dx = x - WLD_VX, dz = z - WLD_VZ;
+  if (dx > 82 || dx < -45 || dz > 62 || dz < -45) return false;
+  const r = WLD_VR + 1.2 + pad;
+  if (dx * dx + dz * dz < r * r) return true;
+  if (dz > 0 && dz < WLD_VR + 20 && dx > -6 - pad && dx < 6 + pad) return true;
+  const P = WLD_VPATH, w = 2.3 + pad, w2 = w * w;
+  for (let i = 0; i + 3 < P.length; i += 2) {
+    const ax = P[i], az = P[i + 1], bx = P[i + 2] - ax, bz = P[i + 3] - az;
+    let t = ((x - ax) * bx + (z - az) * bz) / (bx * bx + bz * bz);
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    const ex = x - ax - bx * t, ez = z - az - bz * t;
+    if (ex * ex + ez * ez < w2) return true;
+  }
+  return false;
+}
+
+// Highest walkable deck of the harbour at (x, z) — pier, stair, landing, gangplanks, ship decks — or h if none is higher.
+function WLD_deckH(x, z, h) {
+  const D = WLD_decks;
+  for (let i = 0; i < D.length; i += 7) {
+    if (x < D[i] || x > D[i + 1] || z < D[i + 2] || z > D[i + 3]) continue;
+    const ya = D[i + 4], yb = D[i + 5];
+    let y = ya;
+    if (ya !== yb) y = D[i + 6] ? ya + (yb - ya) * (x - D[i]) / (D[i + 1] - D[i]) : ya + (yb - ya) * (z - D[i + 2]) / (D[i + 3] - D[i + 2]);
+    if (y > h) h = y;
+  }
+  const SD = WLD_shipDecks;
+  for (let i = 0; i < SD.length; i++) {
+    const s = SD[i], lz = z - s.z;
+    if (lz <= -s.hl || lz >= s.hl) continue;
+    const f = (lz + s.hl) / (2 * s.hl) * 32, k = f | 0, w = s.hw[k] + (s.hw[k + 1] - s.hw[k]) * (f - k), lx = x - s.x;
+    if ((lx < 0 ? -lx : lx) < w && s.y > h) h = s.y;
+  }
+  return h;
+}
+
+// Lines of the moored longships (same curves as Models.createLongship): half beam at the gunwale, height of the
+// gunwale and half width of the deck, lz metres from amidships.
+function WLD_shipBeam(lz) { const a = Math.abs(lz / 11.2); return a >= 1 ? 0 : 2.5 * Math.pow(1 - Math.pow(a, 2.3), 0.72); }
+function WLD_shipSheer(lz) { return 1.2 + 1.7 * Math.pow(Math.abs(lz / 11.2), 3.2); }
+function WLD_shipDeckHalf(lz) {
+  const t = lz / 11.2, keel = -0.95 + 2.2 * t * t * t * t, sheer = WLD_shipSheer(lz);
+  const q = clamp((0.5 - keel) / (sheer - keel), 0, 1), c = 1 - Math.pow(q, 1 / 1.15);
+  return Math.max(0, WLD_shipBeam(lz) * Math.pow(Math.max(0, 1 - c * c), 0.375) - 0.06);
+}
+
+// Trampled earth of the outpost as one RGBA map (yard inside the ring, paths, worn spots), drawn in world metres:
+// the texture spans the square of half size `half` around (pcx, pcz); u → +x, v → +z (flipY off).
+function WLD_vilGroundTexture(S, pcx, pcz, half) {
+  const tex = makeCanvasTexture(1024, 1024, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    const k = w / (2 * half), X = (x) => (x - pcx) * k + w / 2, Z = (z) => (z - pcz) * k + h / 2;
+    const rng = new SeededRNG(3391);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    // the whole yard is worn, darker towards the middle
+    const cxp = X(WLD_VX), czp = Z(WLD_VZ), R = WLD_VR * k;
+    const yard = ctx.createRadialGradient(cxp, czp, R * 0.1, cxp, czp, R * 1.12);
+    yard.addColorStop(0, 'rgba(112,94,66,0.5)'); yard.addColorStop(0.7, 'rgba(112,96,68,0.36)');
+    yard.addColorStop(0.93, 'rgba(110,96,70,0.26)'); yard.addColorStop(1, 'rgba(110,96,70,0)');
+    ctx.fillStyle = yard;
+    ctx.beginPath(); ctx.arc(cxp, czp, R * 1.12, 0, WLD_TAU); ctx.fill();
+    // a path = the same polyline stroked several times, wide and faint to narrow and dense (soft, uneven edge)
+    const path = (pts, width, dens) => {
+      const pass = [1.7, 0.1, 1.3, 0.16, 1.0, 0.3, 0.66, 0.34];
+      for (let p = 0; p < pass.length; p += 2) {
+        ctx.strokeStyle = 'rgba(104,86,60,' + (pass[p + 1] * dens).toFixed(3) + ')';
+        ctx.lineWidth = width * pass[p] * k;
+        ctx.beginPath();
+        ctx.moveTo(X(pts[0]), Z(pts[1]));
+        for (let i = 2; i + 3 < pts.length; i += 2) {
+          const mx = (pts[i] + pts[i + 2]) / 2, mz = (pts[i + 1] + pts[i + 3]) / 2;
+          ctx.quadraticCurveTo(X(pts[i]), Z(pts[i + 1]), X(mx), Z(mz));
+        }
+        ctx.lineTo(X(pts[pts.length - 2]), Z(pts[pts.length - 1]));
+        ctx.stroke();
+      }
+    };
+    const blob = (x, z, r, dens) => {
+      const g = ctx.createRadialGradient(X(x), Z(z), 0, X(x), Z(z), r * k);
+      g.addColorStop(0, 'rgba(98,82,58,' + dens + ')'); g.addColorStop(0.6, 'rgba(100,84,60,' + (dens * 0.7).toFixed(3) + ')'); g.addColorStop(1, 'rgba(104,88,62,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(X(x), Z(z), r * k, 0, WLD_TAU); ctx.fill();
+    };
+    const L = (s, lx, lz) => { const p = WLD_toWorld(s, lx, lz); return [p.x, p.z]; };
+    const cx = WLD_VX, cz = WLD_VZ, gl = S.gateLand, gs = S.gateSea;
+    // main road: landing beach → land gate → around the quest stone → harbour gate → pier
+    const road = [];
+    for (let i = WLD_VPATH.length - 2; i >= 0; i -= 2) road.push(WLD_VPATH[i], WLD_VPATH[i + 1]);
+    road.push(...L(gl, 0, -5), cx + 16, cz - 3.2, cx + 8.2, cz + 2.6, cx + 4.6, cz + 8.5, cx + 1.2, cz + 16, cx, cz + 24, gs.x, gs.z, cx, gs.z + 7, cx, S.pier.z + 1.5);
+    path(road, 3.4, 1);
+    // ring around the quest stone, branches to the tavern door, the smithy and the pen gate
+    ctx.strokeStyle = 'rgba(104,86,60,0.34)'; ctx.lineWidth = 3.4 * k;
+    ctx.beginPath(); ctx.arc(cxp, czp, 5.6 * k, 0, WLD_TAU); ctx.stroke();
+    ctx.strokeStyle = 'rgba(104,86,60,0.2)'; ctx.lineWidth = 6 * k;
+    ctx.beginPath(); ctx.arc(cxp, czp, 5.6 * k, 0, WLD_TAU); ctx.stroke();
+    path([cx - 4.8, cz - 0.4, ...L(S.tavern, 0, 13), ...L(S.tavern, 0, 9)], 3.0, 0.9);
+    path([cx + 2.4, cz - 5, ...L(S.smithy, 0.4, 9), ...L(S.smithy, 0.5, 3.4)], 2.4, 0.85);
+    path([cx - 2.2, cz - 5.2, ...L(S.stable, 0.6, 13), ...L(S.stable, 0.3, 7.4)], 2.4, 0.85);
+    // worn spots: forge floor, pen (mud), tavern front, gates, market, pier head on the beach
+    blob(...L(S.smithy, 0.3, 0.8), 4.6, 0.62);
+    blob(...L(S.stable, 0, 2.6), 6.2, 0.6); blob(...L(S.stable, 1.4, 4.2), 3.4, 0.4);
+    blob(...L(S.tavern, 0, 10.5), 4.6, 0.5);
+    blob(...L(gl, 0, 0.5), 4.4, 0.5); blob(...L(gs, 0, 0.5), 4.4, 0.5);
+    blob(cx + 14, cz + 11, 6.5, 0.34); blob(cx - 13, cz + 15, 5.5, 0.3); blob(cx - 9, cz + 9, 3.6, 0.3);
+    blob(cx, S.pier.z + 0.5, 4.2, 0.45);
+    // grass creeping back in, pebbles and darker damp patches
+    ctx.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 5200; i++) {
+      const a = rng.range(0, WLD_TAU), d = Math.sqrt(rng.next()) * (WLD_VR + 4);
+      const x = i % 5 === 0 ? rng.range(pcx - half, pcx + half) : cx + Math.cos(a) * d, z = i % 5 === 0 ? rng.range(pcz - half, pcz + half) : cz + Math.sin(a) * d;
+      ctx.fillStyle = 'rgba(0,0,0,' + rng.range(0.1, 0.34).toFixed(2) + ')';
+      ctx.beginPath(); ctx.ellipse(X(x), Z(z), rng.range(1.2, 5.5), rng.range(1, 3.2), rng.range(0, 3.1), 0, WLD_TAU); ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'source-atop';
+    for (let i = 0; i < 2600; i++) {
+      const a = rng.range(0, WLD_TAU), d = Math.sqrt(rng.next()) * (WLD_VR + 2);
+      ctx.fillStyle = rng.next() < 0.55 ? 'rgba(58,46,32,' + rng.range(0.1, 0.3).toFixed(2) + ')' : 'rgba(150,132,100,' + rng.range(0.08, 0.26).toFixed(2) + ')';
+      ctx.beginPath(); ctx.ellipse(X(cx + Math.cos(a) * d), Z(cz + Math.sin(a) * d), rng.range(0.8, 4.5), rng.range(0.7, 2.4), rng.range(0, 3.1), 0, WLD_TAU); ctx.fill();
+    }
+    // nothing under the tavern's plank floor (it lies at the same height)
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = '#000';
+    ctx.save();
+    ctx.translate(X(S.tavern.x), Z(S.tavern.z)); ctx.rotate(-S.tavern.rot);
+    ctx.fillRect(-4.3 * k, -7.8 * k, 8.6 * k, 15.6 * k);
+    ctx.restore();
+    ctx.globalCompositeOperation = 'source-over';
+  }, { anisotropy: 8 });
+  tex.flipY = false;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -942,6 +1173,8 @@ class WorldGenerator {
     this.springs = [];                    // { pos, radius }
     this.runestones = [];                 // { pos, read, id, ... }
     this.nodes = [];
+    this.village = null;                  // Kattegat outpost (CONTRACT §19.6), filled by _layout()
+    this.treasures = [];                  // { id, pos, opened } — one chest beside every runestone (filled by init())
     this.sunDir = new THREE.Vector3(0.4, 0.7, 0.6).normalize();     // from the ground towards the sun
     this.moonDir = new THREE.Vector3(-0.4, 0.6, -0.5).normalize();
     this.group = null;
@@ -974,6 +1207,14 @@ class WorldGenerator {
     this._actRune = () => this._readRune(this._interRune);
     this._actSpring = () => this._useSpring(this._interSpring);
     this._actSea = () => this._scoopSea();
+    this._interNpc = null; this._interChest = null;
+    this._actNpc = () => this._talkNpc(this._interNpc);
+    this._actStone = () => this._useQuestStone();
+    this._actChest = () => this._openTreasure(this._interChest);
+    this._npcLabel = {};
+    this._vsite = null;                   // site table of the outpost (pure layout)
+    this._vil = null;                     // its scene objects (init)
+    this._blk = null; this._blkN = 0;     // static ray blockers: 9 floats per box
     this._focus = new THREE.Vector3();
     this._cand = {};
     this._waveT = 0;
@@ -997,6 +1238,7 @@ class WorldGenerator {
   _layout() {
     WLD_basins.length = 0;
     WLD_pier.on = false;
+    WLD_vil.on = false;                                  // v1 layout on the natural island
     const dx = WLD_BEACH_X + 6;
     let zr = 360;
     while (zr < 520 && WLD_terrain(dx, zr) > 1.05) zr += 0.5;
@@ -1037,6 +1279,7 @@ class WorldGenerator {
       if (bestScore < 1e8) this.springs.push({ pos: new THREE.Vector3(bx, bh - 0.25, bz), radius: 18 * 0.44 });
     }
     for (const sp of this.springs) WLD_basins.push(sp.pos.x, sp.pos.z, sp.pos.y, 18);
+    this._layoutVillage();
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -1049,12 +1292,22 @@ class WorldGenerator {
     this.group.name = 'world';
     this._buildMaterials();
     this._buildTerrain();
+    // v1 placement runs on the natural island (identical rng sequences → identical node ids and positions); what
+    // ends up on the outpost's ground is removed afterwards, the rest around it is re-seated on the shaped terrain
+    WLD_vil.on = false;
     this._planLandmarks();
     this._placeNodes();
+    WLD_vil.on = true;
+    this._vilClearNodes();
     this._buildNodeMeshes();
+    WLD_vil.on = false;
     this._buildDecor();
+    WLD_vil.on = true;
+    this._vilClearLandmarks();
+    this._planTreasures();
     this._buildLandmarks();
     this._buildDock();
+    this._buildVillage();
     this._buildWater();
     this._buildSky();
     this._buildCandidates();
@@ -1127,7 +1380,7 @@ class WorldGenerator {
     const cMeadow = WLD_col(0x5c6a41), cMeadow2 = WLD_col(0x7b7b55), cHeather = WLD_col(0x76606b);
     const cForest = WLD_col(0x425235), cForest2 = WLD_col(0x524b33);
     const cRock = WLD_col(0x5d6165), cRock2 = WLD_col(0x474a4e), cTundra = WLD_col(0x8b8a6f), cSnow = WLD_col(0xe6edf3), cSnow2 = WLD_col(0xc3d1de);
-    const cMud = WLD_col(0x4a4434);
+    const cMud = WLD_col(0x4a4434), cEarth = WLD_col(0x6c5c42);
     const c = new THREE.Color(), t2 = new THREE.Color();
     for (let j = 0; j < n1; j++) {
       const ju = Math.max(j - 1, 0), jd = Math.min(j + 1, N);
@@ -1170,6 +1423,9 @@ class WorldGenerator {
           const dd = ddx * ddx + ddz * ddz;
           if (dd < 150) c.lerp(cMud, (1 - dd / 150) * 0.85);
         }
+        // Kattegat: trampled earth inside the ring wall, fading out just beyond it
+        const vx = x - WLD_VX, vz = z - WLD_VZ, vd = vx * vx + vz * vz;
+        if (vd < 1700 && h > 0.15) c.lerp(cEarth, (1 - smoothstep(WLD_VR - 4, WLD_VR + 7, Math.sqrt(vd))) * (0.3 + 0.2 * m2));
         const v = 0.92 + 0.16 * hash2(i, j, 5);
         col[k * 3] = c.r * v; col[k * 3 + 1] = c.g * v; col[k * 3 + 2] = c.b * v;
       }
@@ -1641,7 +1897,7 @@ class WorldGenerator {
       const isTree = name.startsWith('tree');
       for (let i = 0; i < count; i++) {
         const n = k.list[i];
-        this._nodeMatrix(n, 1);
+        this._nodeMatrix(n, n._gone ? 0 : 1);            // nodes on the outpost's ground: scale 0 for good
         k.mesh.setMatrixAt(i, WLD_m4);
         if (k.extra) k.extra.setMatrixAt(i, WLD_m4);
         const t = n._tint;
@@ -1705,6 +1961,7 @@ class WorldGenerator {
       const tone = nf > 0.4 ? 2 : (fd > 0.5 ? 1 : 0);
       tufts.push(x, h, z, rng.range(0.8, 1.7), rng.range(0, WLD_TAU), tone);
     }
+    this._vilSeat(tufts, 6, 0);
     this._tufts = this._instanced(WLD_plantGeo('tuft'), this._grassMat, tufts.length / 6, false, false);
     fill(this._tufts, tufts, 6, (o) => {
       const s = tufts[o + 3], tone = tufts[o + 5];
@@ -1723,6 +1980,7 @@ class WorldGenerator {
       if (WLD_forest(x, z) < 0.5 || this._isReserved(x, z, -3)) continue;
       ferns.push(x, h, z, rng.range(0.8, 1.6), rng.range(0, WLD_TAU));
     }
+    this._vilSeat(ferns, 5, 0);
     this._ferns = this._instanced(WLD_plantGeo('fern'), this._grassMat, ferns.length / 5, false, false);
     fill(this._ferns, ferns, 5, (o) => {
       const s = ferns[o + 3];
@@ -1740,6 +1998,7 @@ class WorldGenerator {
       if (h < 0.35 || h > 1.7 || WLD_oS > 40 || this._isReserved(x, z, 0) || WLD_slope(x, z) > 0.3) continue;
       drift.push(x, h, z, rng.range(0.6, 1.25), rng.range(0, WLD_TAU));
     }
+    this._vilSeat(drift, 5, 1);
     this._drift = this._instanced(WLD_driftwoodGeo(), Mats.color(0x8d877a), drift.length / 5, true, true);
     fill(this._drift, drift, 5, (o) => {
       const s = drift[o + 3];
@@ -2237,6 +2496,7 @@ class WorldGenerator {
         const b = this.getBiome(x, z);
         if (b === 'ocean') { if (x * x + z * z < 540 * 540) cand.ocean.push(x, z); continue; }
         if (WLD_slope(x, z) > 0.5) continue;
+        if (this.inSafeZone(x - 5, z - 5) || this.inSafeZone(x + 5, z - 5) || this.inSafeZone(x - 5, z + 5) || this.inSafeZone(x + 5, z + 5)) continue;
         cand[b].push(x, z);
       }
     }
@@ -2268,6 +2528,7 @@ class WorldGenerator {
     this._updateNodes(dt);
     this._updateRunes();
     this._updateBanner();
+    this._updateVillage(dt);
     if (this._prewarm > 0 && --this._prewarm === 0) {
       for (const f of this._falls) if (!f.active) f.mesh.visible = false;
     }
@@ -2477,6 +2738,8 @@ class WorldGenerator {
       const d = WLD_pierH(z);
       return d > h ? d : h;
     }
+    const H = WLD_harbor;                                // Kattegat: pier, stair, gangplanks, ship decks
+    if (z > H.z0 && z < H.z1 && x > H.x0 && x < H.x1 && WLD_vil.on) return WLD_deckH(x, z, h);
     return h;
   }
 
@@ -2488,7 +2751,13 @@ class WorldGenerator {
     if (h < WATER_LEVEL - 0.15) {
       const P = WLD_pier;
       if (z > P.z0 && z < P.z1 && x > P.x0 && x < P.x1 && P.on && WLD_pierH(z) >= WATER_LEVEL - 0.15) return 'beach';
+      const H = WLD_harbor;
+      if (z > H.z0 && z < H.z1 && x > H.x0 && x < H.x1 && WLD_vil.on && WLD_deckH(x, z, h) >= WATER_LEVEL - 0.15) return 'beach';
       return 'ocean';
+    }
+    if (WLD_vil.on) {                                    // the outpost's plateau is open meadow whatever the forest field says
+      const dx = x - WLD_VX, dz = z - WLD_VZ;
+      if (dx * dx + dz * dz < 1640) return 'meadow';
     }
     if (h < 2.3 && WLD_oS < 70) return 'beach';
     if (WLD_oPm > 0.6 || h > 52) return 'mountain';
@@ -2557,6 +2826,7 @@ class WorldGenerator {
       if (b !== 'ocean') {
         if (WLD_slope(x, z) > 0.55) continue;
         if (z > WLD_pier.z0 - 2 && Math.abs(x - WLD_pier.cx) < 4) continue;     // not on the pier
+        if (this.inSafeZone(x, z)) continue;             // never inside the Kattegat outpost
       }
       return { x, z };
     }
@@ -2977,6 +3247,33 @@ class WorldGenerator {
       const d = Math.max(0, Math.sqrt(d2) - 0.7);
       if (d < bestD) { bestD = d; kind = 2; this._interRune = rs; }
     }
+    // Kattegat: villagers (within 2.6 m they also beat every water prompt below), the quest stone, treasure chests
+    const V = this.village, hx = px - V.x, hz = pz - V.z - 31;
+    if (hx * hx + hz * hz < 5200) {
+      const npcs = V.npcs;
+      for (let i = 0; i < npcs.length; i++) {
+        const n = npcs[i], dx = n.x - px, dz = n.z - pz, d2 = dx * dx + dz * dz;
+        if (d2 > 9.3 || pos.y - n.y > 1.6 || n.y - pos.y > 1.6) continue;
+        const d = Math.max(0, Math.sqrt(d2) - 0.45);
+        if (d < bestD) { bestD = d; kind = 5; this._interNpc = n; }
+      }
+      const q = V.questStone, dx = q.x - px, dz = q.z - pz, d2 = dx * dx + dz * dz;
+      if (d2 < 17.5) {
+        const d = Math.max(0, Math.sqrt(d2) - 1.5);
+        if (d < bestD) { bestD = d; kind = 6; }
+      }
+    }
+    // A chest stands right beside its runestone: while that stone is unread and in reach, the chest scores 0.9 m worse,
+    // so standing at the stone reads it and only stepping up to the chest itself opens the chest.
+    const chests = this.treasures, runeNear = kind === 2;
+    for (let i = 0; i < chests.length; i++) {
+      const c = chests[i];
+      if (c.opened) continue;
+      const dx = c.pos.x - px, dz = c.pos.z - pz, d2 = dx * dx + dz * dz;
+      if (d2 > 7.3 || pos.y - c.pos.y > 2 || c.pos.y - pos.y > 2) continue;
+      const d = Math.max(0, Math.sqrt(d2) - 0.5) + (runeNear ? WLD_CHEST_RUNE_BIAS : 0);
+      if (d < bestD) { bestD = d; kind = 7; this._interChest = c; }
+    }
     // Water is everywhere around a pond / along the shore, so it must never take E away from a concrete thing:
     // a spring scores as if it were at least WLD_SPRING_BIAS away (plants, pick-ups and stations within arm's
     // reach win; wading in with nothing at hand drinks), and one the viking has no use for right now (not
@@ -3004,7 +3301,13 @@ class WorldGenerator {
     else if (kind === 3) {
       out.label = skins > 0 ? '[E] Trinkschlauch füllen' : '[E] Trinken';
       out.action = this._actSpring;
-    } else { out.label = '[E] Meerwasser schöpfen'; out.action = this._actSea; }
+    } else if (kind === 4) { out.label = '[E] Meerwasser schöpfen'; out.action = this._actSea; }
+    else if (kind === 5) { out.label = this._npcLabel[this._interNpc.id]; out.action = this._actNpc; }
+    else if (kind === 6) {
+      const c = G.craft;
+      out.label = c && typeof c.questsReady === 'function' && c.questsReady() > 0 ? '[E] Queststein – Belohnung abholen' : '[E] Queststein';
+      out.action = this._actStone;
+    } else { out.label = '[E] Schatztruhe öffnen'; out.action = this._actChest; }
     return out;
   }
 
@@ -3078,6 +3381,740 @@ class WorldGenerator {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Kattegat outpost (CONTRACT §19.6)
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // ── pure layout: fills this.village, the site table and the walkable harbour decks ─────────
+  _layoutVillage() {
+    const cx = WLD_VX, cz = WLD_VZ, R = WLD_VR, Y = WLD_VY, DECK = WLD_VDECK;
+    WLD_vil.on = true;
+    const S = this._vsite = { fires: [], ships: [] };
+    // buildings stand at a bearing / distance from the centre and face the square
+    const polar = (b, d) => ({ x: cx + Math.sin(b) * d, z: cz + Math.cos(b) * d, rot: b + Math.PI });
+    S.tavern = polar(4.625, 19.5);                       // west: the open gable catches the morning sun
+    S.stable = polar(3.49, 20.5);                        // north
+    S.smithy = polar(2.583, 21.5);                       // north-east, next to the land gate
+    S.gateLand = { x: cx + Math.sin(WLD_VLAND) * R, z: cz + Math.cos(WLD_VLAND) * R, rot: WLD_VLAND };
+    S.gateSea = { x: cx, z: cz + R, rot: 0 };
+    S.stone = { x: cx, z: cz, rot: 0.87 };               // rune face towards the road between the two gates
+    // pier: starts where the beach ramp meets the deck height and runs straight south
+    let zr = cz + R + 5;
+    while (zr < cz + R + 40 && WLD_terrain(cx, zr) > DECK + 0.05) zr += 0.25;
+    S.pier = { x: cx, z: Math.round((zr - 1.25) * 2) / 2, rot: 0 };
+    const pz0 = S.pier.z;
+    // two longships, bows to the open sea, left and right of the outer half (side: where the pier lies, in ship +X)
+    S.ships.push({ x: cx - 8.6, z: pz0 + 30, yaw: 0, side: 1, gz: -1.925, walk: true, sail: [0xa8322a, 0xe6dcc0], shields: [0xa8322a, 0xe6dcc0, 0x2e3138] });
+    S.ships.push({ x: cx + 8.6, z: pz0 + 33.5, yaw: 0, side: -1, gz: -1.925, walk: true, sail: [0x2c5878, 0xe2d6b4], shields: [0x2c5878, 0xd2a63c, 0xe2d6b4] });
+    this._vilDecks(null);
+
+    // villagers stand on anchors of their buildings (Models.createVillageProp: npc / pier head)
+    const npc = (id, name, s, lx, lz, y, ry) => {
+      const p = WLD_toWorld(s, lx, lz), yaw = s.rot + ry;
+      return { id, name, title: WLD_NPC_ROLE[id], x: p.x, y, z: p.z, yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)) };
+    };
+    const npcs = [
+      npc('smith', 'Brokk Eisenhand', S.smithy, 0.55, -0.5, Y, 0),
+      npc('stable', 'Hjalti Rossbändiger', S.stable, 2.6, 7.6, Y, 0),
+      npc('inn', 'Gunnar Metbrauer', S.tavern, 0, -4.3, Y + 0.03, 0),
+      npc('captain', 'Leif Sturmfahrer', S.pier, 0, WLD_VPIER_L - 2.2, DECK, Math.PI)
+    ];
+    // fires: gate torches, braziers at the quest stone / tavern door / pier head, the hearth and the forge
+    const fire = (prop, s, lx, lz, y, fy, kind) => {
+      const p = WLD_toWorld(s, lx, lz);
+      S.fires.push({ prop, x: p.x, z: p.z, y, fy, kind, rot: s.rot });
+    };
+    fire('torch', S.gateLand, 3.55, 1.75, Y, 2.56, 'torch_stand'); fire('torch', S.gateLand, -3.55, 1.75, Y, 2.56, 'torch_stand');
+    fire('torch', S.gateSea, 3.55, 1.75, Y, 2.56, 'torch_stand'); fire('torch', S.gateSea, -3.55, 1.75, Y, 2.56, 'torch_stand');
+    fire('brazier', S.stone, 4.6, 0, Y, 1.27, 'campfire'); fire('brazier', S.stone, -4.6, 0, Y, 1.27, 'campfire');
+    fire(null, S.tavern, 0, -0.2, Y, 0.4, 'campfire');
+    fire(null, S.smithy, -1.45, -2.0, Y, 1.1, 'campfire');
+    fire('brazier', S.tavern, 4.4, 10.4, Y, 1.27, 'campfire');
+    fire('brazier', S.pier, -1.45, WLD_VPIER_L - 1.0, DECK, 1.27, 'campfire');
+
+    this.village = {
+      x: cx, z: cz, y: Y, radius: R, safeRadius: WLD_VSAFE, name: 'Kattegat-Außenposten',
+      npcs,
+      questStone: { x: cx, y: Y, z: cz },
+      pier: { x0: cx - 2.5, x1: cx + 2.5, z0: pz0, z1: pz0 + WLD_VPIER_L, deck: DECK },
+      ships: S.ships.map((s) => ({ x: s.x, z: s.z, yaw: s.yaw, length: 26.3, beam: 5 })),
+      fires: S.fires.map((f) => ({ x: f.x, y: f.y + f.fy, z: f.z, kind: f.kind })),
+      gates: [{ x: S.gateLand.x, z: S.gateLand.z }, { x: S.gateSea.x, z: S.gateSea.z }]
+    };
+    this._npcLabel = {};
+    for (const n of npcs) this._npcLabel[n.id] = '[E] ' + n.name + ' – ' + n.title;
+  }
+
+  // (Re)builds the walkable deck table of the harbour: pier, stair flight + landing, and per walkable ship a
+  // gangplank, a boarding step and the deck itself. `stairs`: the pier prop's stair record (pier-local) or null.
+  _vilDecks(stairs) {
+    const S = this._vsite, cx = S.pier.x, pz0 = S.pier.z, DECK = WLD_VDECK, D = WLD_decks, H = WLD_harbor;
+    const st = stairs || WLD_VSTAIRS;
+    D.length = 0;
+    D.push(cx - WLD_VPIER_HW, cx + WLD_VPIER_HW, pz0 - 0.3, pz0 + WLD_VPIER_L + 0.1, DECK, DECK, 0);
+    const sx0 = cx + Math.min(st.x0, st.x1), sx1 = cx + Math.max(st.x0, st.x1), low = DECK + st.yLanding;
+    D.push(sx0 - 0.12, sx1 + 0.12, pz0 + st.z0, pz0 + st.zLanding, DECK, low, 0);
+    D.push(sx0 - 0.12, sx1 + 0.12, pz0 + st.zLanding, pz0 + st.z1, low, low, 0);
+    H.x0 = Math.min(cx - WLD_VPIER_HW, sx0) - 0.5; H.x1 = Math.max(cx + WLD_VPIER_HW, sx1) + 0.5;
+    H.z0 = pz0 - 0.5; H.z1 = pz0 + WLD_VPIER_L + 0.5;
+    WLD_shipDecks.length = 0;
+    for (const sh of S.ships) {
+      if (!sh.walk) continue;
+      const dir = sh.side, zg = sh.z + sh.gz, deckY = WATER_LEVEL + 0.5;
+      // plank: from the pier deck over the gunwale to a boarding step inside the rail (≤ 0.45 m per step)
+      const xa = cx - dir * 2.0, ya = DECK + 0.03, gx = sh.x + dir * WLD_shipBeam(sh.gz), gy = WATER_LEVEL + WLD_shipSheer(sh.gz) + 0.18;
+      const xb = gx - dir * 0.47, yb = ya + (gy - ya) * (xb - xa) / (gx - xa);
+      const xs = xb - dir * 0.56, ys = (yb + deckY) / 2;
+      sh.plank = { xa, ya, xb, yb, z: zg };
+      sh.step = { x0: Math.min(xb, xs), x1: Math.max(xb, xs), y: ys, z: zg };
+      if (dir > 0) D.push(xb, xa, zg - 0.68, zg + 0.68, yb, ya, 1); else D.push(xa, xb, zg - 0.68, zg + 0.68, ya, yb, 1);
+      D.push(sh.step.x0, sh.step.x1, zg - 0.68, zg + 0.68, ys, ys, 0);
+      if (!sh.hw) {
+        sh.hl = 9.85; sh.hw = new Float32Array(33);
+        for (let k = 0; k <= 32; k++) sh.hw[k] = WLD_shipDeckHalf(-sh.hl + k * sh.hl / 16);
+      }
+      WLD_shipDecks.push({ x: sh.x, z: sh.z, y: deckY, hl: sh.hl, hw: sh.hw });
+      H.x0 = Math.min(H.x0, sh.x - 3); H.x1 = Math.max(H.x1, sh.x + 3);
+      H.z1 = Math.max(H.z1, sh.z + sh.hl + 0.5);
+    }
+  }
+
+  // ── placement clean-up: v1 nodes / decor that stand on the outpost's ground ─────────────────
+  // Nodes keep their ids and positions (old saves); the ones on built-up ground are gone for good: never alive, not
+  // solid, invisible, out of the spatial hash (so nodesNear / collide / cover / respawn never see them again).
+  _vilClearNodes() {
+    const cells = this._cellNodes;
+    let gone = 0;
+    for (let i = 0; i < this.nodes.length; i++) {
+      const n = this.nodes[i], dx = n.pos.x - WLD_VX, dz = n.pos.z - WLD_VZ;
+      if (dx > 82 || dx < -70 || dz > 104 || dz < -66) continue;
+      const tree = n.type === 'tree' || n.type === 'apple_tree';
+      const h = WLD_terrain(n.pos.x, n.pos.z);
+      if (h < 0.4 || WLD_vilKeep(n.pos.x, n.pos.z, tree ? 3.4 : (n.solid ? 2 : 1.2))) {
+        n._gone = true; n.alive = false; n.solid = false;
+        const a = cells[this._cellIndex(n.pos.x, n.pos.z)], k = a ? a.indexOf(n) : -1;
+        if (k >= 0) a.splice(k, 1);
+        gone++;
+      }
+      n.pos.y = h;
+    }
+    return gone;
+  }
+
+  // Decor instance lists (x, h, z, scale, …) were laid out on the natural island: what stands on built-up ground gets
+  // scale 0 (instance indices stay), the rest is re-seated on the shaped ground.
+  _vilSeat(list, stride, pad) {
+    for (let o = 0; o < list.length; o += stride) {
+      const dx = list[o] - WLD_VX, dz = list[o + 2] - WLD_VZ;
+      if (dx > 82 || dx < -70 || dz > 104 || dz < -66) continue;
+      if (WLD_vilKeep(list[o], list[o + 2], pad)) { list[o + 3] = 0; continue; }
+      if (dx > 70) continue;
+      const h = WLD_vilShape(dx, dz, list[o + 1]);
+      if (h < 0.3 && list[o + 1] >= 0.3) list[o + 3] = 0; else list[o + 1] = h;
+    }
+  }
+
+  _dropSolid(x, z) {
+    const a = this._cellSolids[this._cellIndex(x, z)];
+    if (!a) return;
+    for (let i = a.length - 1; i >= 0; i--) if (a[i].x === x && a[i].z === z) a.splice(i, 1);
+  }
+
+  // Standing stones and decor boulders (planned on the natural island): removed inside the outpost, re-seated around it.
+  _vilClearLandmarks() {
+    const fix = (L, stride, pad) => {
+      for (let o = 0; o < L.length; o += stride) {
+        const x = L[o], z = L[o + 2], dx = x - WLD_VX, dz = z - WLD_VZ;
+        if (dx > 82 || dx < -70 || dz > 104 || dz < -66) continue;
+        if (WLD_vilKeep(x, z, pad)) {
+          L[o + 3] = 0;
+          if (stride === 6) L[o + 4] = 0;
+          this._dropSolid(x, z);
+        } else {
+          WLD_vil.on = false;
+          const h0 = WLD_terrain(x, z);
+          WLD_vil.on = true;
+          L[o + 1] += WLD_terrain(x, z) - h0;
+        }
+      }
+    };
+    fix(this._monoliths, 7, 2);
+    fix(this._decorRocks, 6, 1.5);
+    // boulders on the two headlands that shelter the harbour
+    const sea = this._vsite.gateSea;
+    for (let side = -1; side <= 1; side += 2) {
+      for (let i = 0; i < 9; i++) {
+        const q = hash2(i * 7 + 3, side * 5 + 11, 77), q2 = hash2(i * 3 + 1, side * 9 + 4, 78);
+        const v = 12 + i * 4.4 + q * 2.5, u = 38 - 6 * smoothstep(20, 48, v) + (q2 - 0.5) * 9;
+        const x = sea.x + side * u, z = sea.z + v, h = WLD_terrain(x, z);
+        if (h < -0.6 || h > 2.6) continue;
+        const s = 0.35 + q * q * 1.25;
+        this._decor(x, z, s, s * (0.65 + 0.4 * q2), 0.22);
+        if (s > 0.7) this._addSolid(x, z, s * 0.7);
+      }
+    }
+  }
+
+  // One iron-bound chest ≈ 2 m beside every runestone (beside the slab, so both carved faces stay free), on dry and
+  // level ground clear of nodes, facing the stone.
+  _planTreasures() {
+    const T = this.treasures;
+    T.length = 0;
+    const tries = [0, 2.1, Math.PI, 2.1, 0.6, 2.2, Math.PI - 0.6, 2.2, -0.6, 2.2, Math.PI + 0.6, 2.2, 1.15, 2.4, Math.PI + 1.15, 2.4, 0, 2.9, Math.PI, 2.9];
+    for (let i = 0; i < this.runestones.length; i++) {
+      const rs = this.runestones[i], side = rs.rot + Math.PI / 2;
+      let bx = rs.pos.x + Math.sin(side) * 2.1, bz = rs.pos.z + Math.cos(side) * 2.1;
+      for (let k = 0; k < tries.length; k += 2) {
+        const a = side + tries[k], x = rs.pos.x + Math.sin(a) * tries[k + 1], z = rs.pos.z + Math.cos(a) * tries[k + 1];
+        const h = WLD_terrain(x, z);
+        if (h < 0.8 || Math.abs(h - rs.pos.y) > 0.7 || WLD_slope(x, z) > 0.45 || !this._isFree(x, z, 1.0)) continue;
+        bx = x; bz = z;
+        break;
+      }
+      T.push({
+        id: rs.id, pos: new THREE.Vector3(bx, WLD_terrain(bx, bz), bz), opened: false,
+        _rot: Math.atan2(rs.pos.x - bx, rs.pos.z - bz), _prop: null, _anim: 0
+      });
+      this._addSolid(bx, bz, 0.5);
+    }
+  }
+
+  // ── construction ───────────────────────────────────────────────────────────────────────────
+  _buildVillage() {
+    const S = this._vsite, V = this.village, Y = WLD_VY, cx = WLD_VX, cz = WLD_VZ;
+    const root = new THREE.Group();
+    root.name = 'village';
+    this.group.add(root);
+    const vil = this._vil = { group: root, anim: [], ships: [], npcs: [], stone: null, stoneState: { ready: false }, poll: 0, stats: {} };
+    const M = typeof Models !== 'undefined' && Models && typeof Models.createVillageProp === 'function' ? Models : null;
+    if (!M) {
+      // isolated harness without the model fragment: the outpost is logic only (villagers and stone stay solid)
+      for (const n of V.npcs) this._addSolid(n.x, n.z, 0.45);
+      this._addSolid(V.questStone.x, V.questStone.z, 1.5);
+      for (const sh of S.ships) sh.walk = false;
+      this._vilDecks(null);
+      return;
+    }
+    const blk = [], statics = [], extra = [];
+    let nSolid = 0;
+    const solid = (list, s) => {
+      for (let i = 0; i < list.length; i++) { const p = WLD_toWorld(s, list[i].x, list[i].z); this._addSolid(p.x, p.z, Math.min(list[i].r, 2.4)); nSolid++; }
+    };
+    const block = (list, s, y) => {
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (b.tag === 'sail') continue;                           // cloth stops neither the camera nor an arrow
+        const p = WLD_toWorld(s, b.x, b.z);
+        blk.push(p.x, y + b.y, p.z, b.hx, b.hy, b.hz, s.rot + (b.ry || 0));
+      }
+    };
+    const put = (kind, s, opts, y) => {
+      const p = M.createVillageProp(kind, opts || undefined);
+      p.group.position.set(s.x, y === undefined ? Y : y, s.z);
+      p.group.rotation.y = s.rot;
+      solid(p.solids, s);
+      block(p.blockers, s, p.group.position.y);
+      statics.push(p);
+      return p;
+    };
+    const at = (s, lx, lz, turn) => { const p = WLD_toWorld(s, lx, lz); return { x: p.x, z: p.z, rot: s.rot + (turn || 0) }; };
+    const polar = (deg, d, turn) => { const b = deg * Math.PI / 180; return { x: cx + Math.sin(b) * d, z: cz + Math.cos(b) * d, rot: b + Math.PI + (turn || 0) }; };
+    const ring = { x: cx, z: cz, rot: 0 };
+
+    // ring wall: three curved runs between the two gates
+    const gap = WLD_VGAP, a1 = WLD_VLAND - 2 * gap, a2 = (WLD_TAU - WLD_VLAND - 2 * gap) / 2;
+    ring.rot = gap + a1 / 2; put('palisade', ring, { radius: WLD_VR, arc: a1 });
+    ring.rot = WLD_VLAND + gap + a2 / 2; put('palisade', ring, { radius: WLD_VR, arc: a2 });
+    ring.rot = WLD_VLAND + gap + a2 * 1.5; put('palisade', ring, { radius: WLD_VR, arc: a2 });
+    put('gate', S.gateLand); put('gate', S.gateSea, { color: 0x2c5878 });
+
+    // the three houses; the villagers stand on their anchors
+    const tavern = put('tavern', S.tavern), smithy = put('smithy', S.smithy), stable = put('stable', S.stable);
+    const pier = put('pier', S.pier, { length: WLD_VPIER_L, width: 5, stairsSide: 1 }, WLD_VDECK);
+    const anchor = (id, s, a, y) => {
+      if (!a) return;
+      const n = V.npcs.find((q) => q.id === id), p = WLD_toWorld(s, a.x, a.z), yaw = s.rot + (a.ry || 0);
+      n.x = p.x; n.z = p.z; n.y = y + (a.y || 0); n.yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+    };
+    anchor('smith', S.smithy, smithy.anchors.npc, Y); anchor('stable', S.stable, stable.anchors.npc, Y);
+    anchor('inn', S.tavern, tavern.anchors.npc, Y + 0.03); anchor('captain', S.pier, pier.anchors.head, WLD_VDECK);
+
+    // quest stone (pulsing rune material: stays its own object)
+    const stone = M.createVillageProp('questStone');
+    stone.group.position.set(S.stone.x, Y, S.stone.z);
+    stone.group.rotation.y = S.stone.rot;
+    solid(stone.solids, S.stone);
+    root.add(stone.group);
+    vil.stone = stone;
+
+    // flames that are props of their own (the hearth and the forge belong to their houses)
+    for (const f of S.fires) if (f.prop) put(f.prop, f, null, f.y);
+
+    // dressing: market, benches, banners, stores
+    put('well', polar(322, 12.5, 0.4));
+    put('stall', polar(46, 17.5)); put('stall', polar(69, 19.5), { color: 0x2c5878 }); put('stall', polar(317, 21.5), { color: 0x6b7a35 });
+    put('crates', polar(57, 20.5, 0.5), { variant: 0 }); put('barrels', polar(36, 19.5, -0.4), { variant: 1 });
+    put('barrels', polar(326, 23.5, 0.7), { variant: 2 }); put('crates', polar(308, 23, -0.3), { variant: 1 });
+    put('rack', polar(24, 25.5, 0.15)); put('rack', polar(80, 26, -0.1));
+    put('bench', polar(128, 8.8));                    // (the road from the land gate at ≈ 100° stays free) put('bench', polar(188, 8.4)); put('bench', polar(236, 8.8)); put('bench', polar(292, 8.6));
+    put('bench', at(S.tavern, -3.3, 10.2, 0)); put('barrels', at(S.tavern, -5.9, 8.6, 0.6), { variant: 0 });
+    put('banner', at(S.tavern, -4.6, 10.6, 0)); put('banner', at(S.tavern, 6.2, 9.0, 0), { color: 0xc79a3a });
+    put('banner', at(S.gateLand, 6.3, -3.4, Math.PI)); put('banner', at(S.gateLand, -6.3, -3.4, Math.PI));
+    put('crates', at(S.gateLand, -7.2, -6.2, 0.8), { variant: 0 }); put('barrels', at(S.smithy, 4.9, 2.6, 0.3), { variant: 2 });
+    put('barrels', at(S.gateSea, 6.0, -5.2, 0.5), { variant: 1 }); put('crates', at(S.gateSea, -6.2, -5.4, -0.4), { variant: 1 });
+    put('crates', at(S.gateSea, 5.6, 4.4, 0.3), { variant: 0 }); put('barrels', at(S.gateSea, -5.8, 4.0, -0.5), { variant: 0 });
+    put('banner', at(S.gateSea, -6.6, 2.6, 0), { color: 0x2c5878 }); put('banner', at(S.gateSea, 6.6, 2.6, 0), { color: 0x2c5878 });
+    put('rack', at(S.stable, -6.4, 4.5, Math.PI / 2));
+
+    // signpost at the road outside the land gate: one board towards the landing beach, one back to the gate
+    {
+      const p = at(S.gateLand, -4.6, 10.2, 0), y = WLD_terrain(p.x, p.z), sp = this.spawnPoint;
+      const wood = Mats.get('wood'), plank = Mats.get('plank');
+      extra.push({ geo: new THREE.CylinderGeometry(0.075, 0.1, 3.3, 6), mat: wood, m: new THREE.Matrix4().copy(WLD_mat(p.x, y + 1.25, p.z, 0.03, 0.4, -0.04)), cast: true });
+      const board = (yaw, hgt, len) => {
+        const sh = new THREE.Shape();
+        sh.moveTo(-0.25, -0.17); sh.lineTo(len - 0.3, -0.17); sh.lineTo(len, 0); sh.lineTo(len - 0.3, 0.17); sh.lineTo(-0.25, 0.17); sh.closePath();
+        const geo = new THREE.ExtrudeGeometry(sh, { depth: 0.05, bevelEnabled: false });
+        // board lies in its XY plane, the arrow tip along +X; turn +X towards the bearing `yaw`
+        extra.push({ geo, mat: plank, m: new THREE.Matrix4().copy(WLD_mat(p.x, y + hgt, p.z, 0, yaw - Math.PI / 2, 0)).multiply(new THREE.Matrix4().makeTranslation(0, 0, 0.06)), cast: true });
+      };
+      board(Math.atan2(sp.x - p.x, sp.z - p.z), 2.55, 1.25);
+      board(Math.atan2(S.gateLand.x - p.x, S.gateLand.z - p.z), 2.12, 1.05);
+      this._addSolid(p.x, p.z, 0.25);
+    }
+
+    // longships
+    for (let i = 0; i < S.ships.length; i++) {
+      const sh = S.ships[i], s = { x: sh.x, z: sh.z, rot: sh.yaw };
+      const ship = M.createLongship({ sail: sh.sail, shields: sh.shields });
+      ship.group.position.set(sh.x, WATER_LEVEL, sh.z);
+      ship.group.rotation.y = sh.yaw;
+      root.add(ship.group);
+      block(ship.blockers, s, WATER_LEVEL);
+      const rails = Array.isArray(ship.deckSolids) && ship.deck && typeof ship.deck.halfWidth === 'function' ? ship.deckSolids : null;
+      sh.walk = !!rails;
+      if (rails) {
+        // walkable deck: rails, mast and cargo are solid and the hull ends close it; a gap in the rail takes the gangplank
+        const near = rails.filter((o) => o.kind === 'rail' && o.x * sh.side > 0).sort((a, b) => a.z - b.z);
+        let best = 1e9;
+        for (let k = 0; k + 1 < near.length; k++) {
+          const mid = (near[k].z + near[k + 1].z) / 2;
+          if (Math.abs(mid + 1.925) < best) { best = Math.abs(mid + 1.925); sh.gz = mid; }
+        }
+        sh.hl = Math.min(Math.abs(ship.deck.z0), Math.abs(ship.deck.z1)) - 0.005;
+        sh.hw = new Float32Array(33);
+        for (let k = 0; k <= 32; k++) sh.hw[k] = Math.max(0, ship.deck.halfWidth(-sh.hl + k * sh.hl / 16));
+        solid(rails.filter((o) => !(o.kind === 'rail' && o.x * sh.side > 0 && Math.abs(o.z - sh.gz) < 0.9)), s);
+        solid(ship.solids.filter((o) => Math.abs(o.z) > sh.hl), s);
+      } else solid(ship.solids, s);
+      vil.ships.push({ prop: ship, x: sh.x, z: sh.z, ph: i * 2.3 + 0.7 });
+    }
+    this._vilDecks(pier.stairs || null);
+    for (const sh of S.ships) {
+      if (!sh.walk) continue;
+      // gangplank (pier deck → over the gunwale) and a boarding step inside the rail
+      const pl = sh.plank, len = Math.hypot(pl.xb - pl.xa, pl.yb - pl.ya);
+      const gp = M.createVillageProp('gangplank', { length: len + 0.1, width: 1.15 });
+      gp.group.rotation.order = 'YXZ';
+      gp.group.position.set(pl.xa, pl.ya, pl.z);
+      gp.group.rotation.set(Math.atan2(pl.ya - pl.yb, Math.abs(pl.xb - pl.xa)), pl.xb > pl.xa ? Math.PI / 2 : -Math.PI / 2, 0);
+      statics.push(gp);
+      const st = sh.step, hh = st.y - (WATER_LEVEL + 0.5);
+      extra.push({ geo: new THREE.BoxGeometry(st.x1 - st.x0, hh, 1.2), mat: Mats.get('plank'), m: new THREE.Matrix4().makeTranslation((st.x0 + st.x1) / 2, st.y - hh / 2 - 0.01, st.z), cast: false });
+      // mooring lines from the pier bollards to the gunwale (bow and stern quarter)
+      const rope = Mats.get('rope');
+      for (let q = 0; q < 2; q++) {
+        const a = pier.anchors[(sh.side > 0 ? 'bollardR' : 'bollardL') + q];
+        if (!a) continue;
+        const lz = q === 0 ? -6.6 : 6.4;
+        const ax = S.pier.x + a.x, ay = WLD_VDECK + a.y - 0.25, az = S.pier.z + a.z;
+        const bx = sh.x + sh.side * (WLD_shipBeam(lz) - 0.02), by = WATER_LEVEL + WLD_shipSheer(lz) - 0.02, bz = sh.z + lz;
+        let px = ax, py = ay, pz = az;
+        for (let k = 1; k <= 6; k++) {
+          const t = k / 6, nx = ax + (bx - ax) * t, ny = ay + (by - ay) * t - Math.sin(t * Math.PI) * 0.42, nz = az + (bz - az) * t;
+          const dx = nx - px, dy = ny - py, dz = nz - pz, l = Math.hypot(dx, dy, dz);
+          WLD_q2.setFromUnitVectors(WLD_v1.set(0, 1, 0), WLD_v2.set(dx / l, dy / l, dz / l));
+          extra.push({ geo: new THREE.CylinderGeometry(0.03, 0.03, l + 0.03, 5, 1, true), mat: rope, cast: false,
+            m: new THREE.Matrix4().compose(WLD_v3.set((px + nx) / 2, (py + ny) / 2, (pz + nz) / 2), WLD_q2, WLD_s1.set(1, 1, 1)) });
+          px = nx; py = ny; pz = nz;
+        }
+      }
+    }
+
+    // villagers
+    for (const n of V.npcs) {
+      this._addSolid(n.x, n.z, 0.45);
+      nSolid++;
+      const m = M.createVillager(n.id);
+      m.group.position.set(n.x, n.y, n.z);
+      m.group.rotation.y = n.yaw;
+      root.add(m.group);
+      const rec = { data: n, model: m, yaw: n.yaw, state: { talk: false, hammer: 0 }, ham: 0, blows: 0, rest: 1.2, snd: null };
+      if (n.id === 'smith') {
+        const a = smithy.anchors.anvil, p = a ? WLD_toWorld(S.smithy, a.x, a.z) : null;
+        rec.snd = { pos: p ? new THREE.Vector3(p.x, Y + a.y, p.z) : new THREE.Vector3(n.x, n.y + 1, n.z), volume: 0.85 };
+        rec.impact = m.hammerImpact > 0 && m.hammerImpact < 1 ? m.hammerImpact : 0.72;
+      }
+      vil.npcs.push(rec);
+    }
+
+    // everything that never moves becomes one mesh per material; animated parts stay with their props
+    vil.anim = this._vilMerge(statics, extra, root);
+    vil.stats.solids = nSolid;
+
+    // static blockers for raycastStatic: centre, half sizes, cos / sin of the yaw, bounding radius
+    const nB = blk.length / 7, B = new Float32Array(nB * 9);
+    for (let i = 0; i < nB; i++) {
+      const o = i * 7, d = i * 9;
+      B[d] = blk[o]; B[d + 1] = blk[o + 1]; B[d + 2] = blk[o + 2]; B[d + 3] = blk[o + 3]; B[d + 4] = blk[o + 4]; B[d + 5] = blk[o + 5];
+      B[d + 6] = Math.cos(blk[o + 6]); B[d + 7] = Math.sin(blk[o + 6]);
+      B[d + 8] = Math.sqrt(blk[o + 3] * blk[o + 3] + blk[o + 4] * blk[o + 4] + blk[o + 5] * blk[o + 5]);
+    }
+    this._blk = B; this._blkN = nB;
+    vil.stats.blockers = nB;
+
+    // trampled ground: a decal cut out of the terrain mesh (follows the beach ramp and the road outside the gate)
+    const pcx = cx + 12, pcz = cz + 7, half = 64;
+    const ground = new THREE.Mesh(WLD_terrainPatch(this.terrain.geometry, pcx, pcz, half, 0.03),
+      new THREE.MeshLambertMaterial({ map: WLD_vilGroundTexture(S, pcx, pcz, half), transparent: true, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    ground.name = 'villageGround';
+    ground.receiveShadow = true;
+    ground.matrixAutoUpdate = false;
+    root.add(ground);
+
+    // treasure chests (not part of the village group: they stand all over the island)
+    for (const t of this.treasures) {
+      const c = M.createVillageProp('treasureChest');
+      c.group.position.copy(t.pos);
+      c.group.rotation.y = t._rot;
+      c.group.visible = false;
+      this.group.add(c.group);
+      t._prop = c;
+    }
+  }
+
+  // Merges everything in `props` that never moves into one mesh per material and shadow role (world space): the whole
+  // static outpost then costs one draw call per material instead of one per prop and material. Children that a prop's
+  // update() animates (flames, banners) stay in their prop group, which is added to `root`. `extra`: loose geometries
+  // ({ geo, mat, m: Matrix4, cast }). Returns the props that still need update().
+  _vilMerge(props, extra, root) {
+    const buckets = new Map(), anim = [];
+    const chunk = (geo, mat, start, count, mw, cast) => {
+      const key = mat.uuid + (cast ? '|c' : '');
+      let b = buckets.get(key);
+      if (!b) { b = { mat, cast, list: [] }; buckets.set(key, b); }
+      b.list.push({ geo, start, count, mw });
+    };
+    const takeMesh = (o) => {
+      const geo = o.geometry;
+      if (!geo || !geo.index || !geo.attributes.position) return false;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      const mw = o.matrixWorld.clone();
+      if (geo.groups.length) {
+        for (const g of geo.groups) { const m = mats[g.materialIndex] || mats[0]; if (m) chunk(geo, m, g.start, Math.min(g.count, geo.index.count - g.start), mw, o.castShadow); }
+      } else chunk(geo, mats[0], 0, geo.index.count, mw, o.castShadow);
+      return true;
+    };
+    const objs = [];
+    for (const p of props) {
+      const g = p.group;
+      objs.length = 0;
+      g.traverse((o) => { if (o !== g) objs.push(o); });
+      const snap = () => objs.map((o) => { o.updateMatrix(); return o.matrix.clone(); });
+      const upd = typeof p.update === 'function';
+      const a = snap();
+      if (upd) p.update(0.016, 3.7, WLD_NOSTATE);
+      const b = snap();
+      if (upd) p.update(0.016, 11.3, WLD_NOSTATE);
+      const c = snap();
+      const moving = new Set();
+      for (let i = 0; i < objs.length; i++) {
+        if (!a[i].equals(b[i]) || !b[i].equals(c[i]) || (p.flames && p.flames.indexOf(objs[i]) >= 0)) moving.add(objs[i]);
+      }
+      g.updateMatrixWorld(true);
+      let kept = 0;
+      for (const ch of g.children.slice()) {
+        let dyn = false;
+        ch.traverse((o) => { if (moving.has(o) || !o.visible || (o.isMesh && (!o.geometry || !o.geometry.index))) dyn = true; });
+        if (dyn) { kept++; continue; }
+        ch.traverse((o) => { if (o.isMesh) takeMesh(o); });
+        g.remove(ch);
+      }
+      if (kept) { root.add(g); if (upd) anim.push(p); }
+    }
+    for (const e of extra) {
+      const geo = e.geo;
+      if (!geo.index) {                                             // (ExtrudeGeometry is not indexed)
+        const n = geo.attributes.position.count, idx = new Uint16Array(n);
+        for (let i = 0; i < n; i++) idx[i] = i;
+        geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      }
+      chunk(geo, e.mat, 0, geo.index.count, e.m, !!e.cast);
+    }
+    let tris = 0;
+    buckets.forEach((b) => {
+      let nv = 0, ni = 0;
+      for (const ck of b.list) {
+        const idx = ck.geo.index.array;
+        let lo = Infinity, hi = -1;
+        for (let i = ck.start, e = ck.start + ck.count; i < e; i++) { const v = idx[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+        ck.lo = lo; ck.n = hi - lo + 1;
+        nv += ck.n; ni += ck.count;
+      }
+      if (!ni) return;
+      const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2);
+      const index = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+      let vo = 0, io = 0;
+      for (const ck of b.list) {
+        const P = ck.geo.attributes.position.array, N = ck.geo.attributes.normal ? ck.geo.attributes.normal.array : null;
+        const U = ck.geo.attributes.uv ? ck.geo.attributes.uv.array : null;
+        const e = ck.mw.elements, ne = WLD_m3.getNormalMatrix(ck.mw).elements;
+        for (let i = 0; i < ck.n; i++) {
+          const s = (ck.lo + i) * 3, d = (vo + i) * 3, x = P[s], y = P[s + 1], z = P[s + 2];
+          pos[d] = e[0] * x + e[4] * y + e[8] * z + e[12];
+          pos[d + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+          pos[d + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+          if (N) {
+            const nx = N[s], ny = N[s + 1], nz = N[s + 2];
+            const ax = ne[0] * nx + ne[3] * ny + ne[6] * nz, ay = ne[1] * nx + ne[4] * ny + ne[7] * nz, az = ne[2] * nx + ne[5] * ny + ne[8] * nz;
+            const l = Math.sqrt(ax * ax + ay * ay + az * az) || 1;
+            nor[d] = ax / l; nor[d + 1] = ay / l; nor[d + 2] = az / l;
+          } else nor[d + 1] = 1;
+          if (U) { uv[(vo + i) * 2] = U[(ck.lo + i) * 2]; uv[(vo + i) * 2 + 1] = U[(ck.lo + i) * 2 + 1]; }
+        }
+        const idx = ck.geo.index.array;
+        for (let i = 0; i < ck.count; i++) index[io++] = idx[ck.start + i] - ck.lo + vo;
+        vo += ck.n;
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geo.setIndex(new THREE.BufferAttribute(index, 1));
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, b.mat);
+      mesh.name = 'village:' + (b.mat.name || 'static');
+      mesh.castShadow = b.cast;
+      mesh.receiveShadow = b.mat.colorWrite !== false;            // (the shadow stand-ins draw nothing)
+      mesh.matrixAutoUpdate = false;
+      root.add(mesh);
+      tris += ni / 3;
+    });
+    for (const e of extra) e.geo.dispose();
+    this._vil.stats.meshes = buckets.size;
+    this._vil.stats.tris = tris;
+    return anim;
+  }
+
+  // ── life: flames, rune pulse, ships, villagers, chests ─────────────────────────────────────
+  _updateVillage(dt) {
+    const vil = this._vil;
+    if (!vil) return;
+    const cam = G.camera, t = this.clock;
+    const fx = cam ? cam.position.x : this._focus.x, fz = cam ? cam.position.z : this._focus.z;
+    const hx = fx - WLD_VX, hz = fz - (WLD_VZ + 31), d2 = hx * hx + hz * hz;       // hub of ring + harbour, ≈ 65 m in radius
+    const vis = d2 < 156025;                                       // nearest part within ≈ 330 m
+    if (vil.group.visible !== vis) vil.group.visible = vis;
+    if (vis && d2 < 46225) {                                       // … within ≈ 150 m: animate
+      const anim = vil.anim;
+      for (let i = 0; i < anim.length; i++) anim[i].update(dt, t, WLD_NOSTATE);
+      if (vil.stone) {
+        vil.poll -= dt;
+        if (vil.poll <= 0) {
+          vil.poll = 0.4;
+          const c = G.craft;
+          vil.stoneState.ready = !!(c && typeof c.questsReady === 'function' && c.questsReady() > 0);
+        }
+        vil.stone.update(dt, t, vil.stoneState);
+      }
+      // ships ride the swell: a few centimetres only, the walkable deck height stays what getHeight() says
+      for (let i = 0; i < vil.ships.length; i++) {
+        const s = vil.ships[i], g = s.prop.group;
+        s.prop.update(dt, t);
+        g.position.y = WATER_LEVEL + clamp(this.waveHeight(s.x, s.z) * 0.14, -0.03, 0.03);
+        g.rotation.z = Math.sin(t * 0.83 + s.ph) * 0.011 + Math.sin(t * 0.37 + s.ph * 2) * 0.004;
+        g.rotation.x = Math.sin(t * 0.61 + s.ph * 1.7) * 0.004;
+      }
+      const pl = G.player, pp = pl && pl.pos && !pl.dead ? pl.pos : null;
+      for (let i = 0; i < vil.npcs.length; i++) {
+        const n = vil.npcs[i], data = n.data, g = n.model.group;
+        const cdx = fx - data.x, cdz = fz - data.z, show = cdx * cdx + cdz * cdz < 19600;       // 140 m
+        if (g.visible !== show) g.visible = show;
+        let near = false, talk = false, pd2 = 1e9;
+        if (pp) {
+          const dx = pp.x - data.x, dz = pp.z - data.z;
+          pd2 = dx * dx + dz * dz;
+          near = pd2 < 49 && Math.abs(pp.y - data.y) < 2.5;
+          talk = near && pd2 < 9;
+          if (n.ham > 0) near = false;                              // the smith finishes his blow before he looks up
+          else if (near && pd2 > 0.04) n.yaw += angleDiff(n.yaw, Math.atan2(dx, dz)) * (1 - Math.exp(-5 * dt));
+        }
+        if (!near) n.yaw += angleDiff(n.yaw, data.yaw) * (1 - Math.exp(-3 * dt));
+        g.rotation.y = n.yaw;
+        const st = n.state;
+        st.talk = talk;
+        if (n.snd) {
+          // the smith works while nobody is at his elbow: four blows, a breather, four blows …
+          const home = Math.abs(angleDiff(n.yaw, data.yaw)) < 0.06;
+          if (n.ham > 0) {
+            const prev = n.ham;
+            n.ham += dt / 1.05;
+            if (prev < n.impact && n.ham >= n.impact && pd2 < 1600 && G.audio && typeof G.audio.play === 'function') G.audio.play('anvil', n.snd);
+            if (n.ham >= 1) { n.ham = 0; n.blows++; n.rest = n.blows % 4 === 0 ? 2.6 : 0.12; }
+          } else if (home && !(pd2 < 30)) {
+            n.rest -= dt;
+            if (n.rest <= 0) n.ham = 0.0001;
+          }
+          st.hammer = n.ham;
+        }
+        if (show) n.model.update(dt, st);
+      }
+    }
+    // treasure chests: shown near the camera, the lid animates for a few seconds after opening
+    const T = this.treasures;
+    for (let i = 0; i < T.length; i++) {
+      const c = T[i], p = c._prop;
+      if (!p) continue;
+      const dx = fx - c.pos.x, dz = fz - c.pos.z, show = dx * dx + dz * dz < 16900;             // 130 m
+      if (p.group.visible !== show) p.group.visible = show;
+      if (c._anim > 0) {
+        c._anim -= dt;
+        p.update(c._anim > 0 ? dt : 1, t, c.opened ? WLD_OPEN : WLD_SHUT);
+      }
+    }
+  }
+
+  // ── queries of the outpost ─────────────────────────────────────────────────────────────────
+  // Inside the safe radius, or on / near the pier and the ships (≤ 12 m from the pier rectangle).
+  inSafeZone(x, z) {
+    const v = this.village;
+    if (!v) return false;
+    const dx = x - v.x, dz = z - v.z;
+    if (dx * dx + dz * dz < v.safeRadius * v.safeRadius) return true;
+    const p = v.pier;
+    const ex = x < p.x0 ? p.x0 - x : (x > p.x1 ? x - p.x1 : 0), ez = z < p.z0 ? p.z0 - z : (z > p.z1 ? z - p.z1 : 0);
+    return ex * ex + ez * ez <= 144;
+  }
+
+  // Nearest hit of the ray (origin, normalised direction) against the outpost's solid boxes (house walls and roofs,
+  // ring wall, gate towers, ship hulls and masts) within maxDist → distance, else Infinity. Boxes the origin is
+  // inside of are ignored. No allocation.
+  raycastStatic(ox, oy, oz, dx, dy, dz, maxDist) {
+    const n = this._blkN;
+    if (!n || !(maxDist > 0)) return Infinity;
+    const qx = ox - WLD_VX, qz = oz - (WLD_VZ + 31), reach = 72 + maxDist;
+    if (qx * qx + qz * qz > reach * reach) return Infinity;
+    const B = this._blk;
+    let best = maxDist, hit = false;
+    for (let i = 0, o = 0; i < n; i++, o += 9) {
+      const rx = B[o] - ox, ry = B[o + 1] - oy, rz = B[o + 2] - oz, rad = B[o + 8];
+      const tc = rx * dx + ry * dy + rz * dz;                      // closest approach to the box centre
+      if (tc < -rad || tc > best + rad) continue;
+      if (rx * rx + ry * ry + rz * rz - tc * tc > rad * rad) continue;
+      const c = B[o + 6], s = B[o + 7];
+      const lx = -(rx * c - rz * s), lz = -(rx * s + rz * c);      // origin and direction in the box frame
+      const ldx = dx * c - dz * s, ldz = dx * s + dz * c;
+      let t0 = -1e9, t1 = 1e9, h = B[o + 3];
+      if (ldx > 1e-9 || ldx < -1e-9) {
+        const inv = 1 / ldx, a = (-h - lx) * inv, b = (h - lx) * inv;
+        if (a < b) { t0 = a; t1 = b; } else { t0 = b; t1 = a; }
+      } else if (lx < -h || lx > h) continue;
+      h = B[o + 4];
+      if (dy > 1e-9 || dy < -1e-9) {
+        const inv = 1 / dy, a = (-h + ry) * inv, b = (h + ry) * inv;
+        if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b; } else { if (b > t0) t0 = b; if (a < t1) t1 = a; }
+      } else if (-ry < -h || -ry > h) continue;
+      h = B[o + 5];
+      if (ldz > 1e-9 || ldz < -1e-9) {
+        const inv = 1 / ldz, a = (-h - lz) * inv, b = (h - lz) * inv;
+        if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b; } else { if (b > t0) t0 = b; if (a < t1) t1 = a; }
+      } else if (lz < -h || lz > h) continue;
+      if (t0 > t1 || t0 < 0 || t0 >= best) continue;
+      best = t0; hit = true;
+    }
+    return hit ? best : Infinity;
+  }
+
+  // ── interactions of the outpost ────────────────────────────────────────────────────────────
+  _talkNpc(n) {
+    if (!n) return false;
+    const ui = G.ui;
+    let fn = null;
+    if (ui) fn = n.id === 'inn' ? ui.openTavern : (n.id === 'captain' ? ui.openCaptain : ui.openTrader);
+    if (typeof fn === 'function') {
+      if (n.id === 'smith' || n.id === 'stable') fn.call(ui, n.id); else fn.call(ui);
+      return true;
+    }
+    this._notify(n.name + ': „' + WLD_NPC_LINES[n.id] + '“', 'info');
+    return false;
+  }
+
+  _useQuestStone() {
+    const c = G.craft, ui = G.ui;
+    if (c && typeof c.claimQuests === 'function') c.claimQuests();
+    if (ui && typeof ui.openQuests === 'function') { ui.openQuests(); return true; }
+    this._notify('Die Runen des Queststeins glimmen, doch sie schweigen noch.', 'info');
+    return false;
+  }
+
+  // Loot roll of a treasure chest: silver always, with luck pelts, iron, mead, rarely a gold coin.
+  // Would all non-currency entries of `loot` ([{id, count}]) fit into the player's bag together? (Money goes to the purse.)
+  _lootFits(loot) {
+    const slots = G.inv && G.inv.slots;
+    if (!Array.isArray(slots)) return true;
+    let free = 0;
+    for (let i = 0; i < slots.length; i++) if (!slots[i]) free++;
+    for (let i = 0; i < loot.length; i++) {
+      const def = ITEMS[loot[i].id];
+      if (!def || def.type === 'currency') continue;
+      const stack = Math.max(1, def.stack || 1);
+      let rest = loot[i].count;
+      for (let k = 0; k < slots.length && rest > 0; k++) {
+        const sl = slots[k];
+        if (sl && sl.id === loot[i].id) rest -= Math.max(0, stack - sl.count);
+      }
+      if (rest > 0) free -= Math.ceil(rest / stack);
+    }
+    return free >= 0;
+  }
+
+  _openTreasure(c) {
+    if (!c || c.opened || !G.inv) return false;
+    const r = Math.random, loot = this._tmpDrops;
+    loot.length = 0;
+    this._push(loot, 'hacksilver', 25 + Math.floor(r() * 46));
+    if (r() < 0.4) this._push(loot, 'iron_ingot', 2 + Math.floor(r() * 3));
+    if (r() < 0.32) this._push(loot, 'wolf_pelt', r() < 0.35 ? 2 : 1);
+    if (r() < 0.12) this._push(loot, 'bear_pelt', 1);
+    const mead = r();
+    if (mead < 0.2) this._push(loot, 'heal_mead', r() < 0.4 ? 2 : 1);
+    else if (mead < 0.3) this._push(loot, 'berserker_mead', 1);
+    if (r() < 0.08) this._push(loot, 'gold_coin', 1);
+    // Nothing is handed out unless every item fits: a chest opened with a full bag would lose the rest for good.
+    if (!this._lootFits(loot)) {
+      this._notify('Dein Gepäck ist voll – schaffe erst Platz, bevor du die Truhe öffnest.', 'warn');
+      this._sound('error');
+      return false;
+    }
+    c.opened = true;
+    c._anim = 4.5;
+    let text = '', left = false;
+    for (let i = 0; i < loot.length; i++) {
+      const id = loot[i].id, n = loot[i].count;
+      let took = 0, name = '';
+      if (ITEMS[id]) { took = n - G.inv.add(id, n); name = itemName(id); }
+      else if (id === 'hacksilver' && G.craft && typeof G.craft.addSilver === 'function') { G.craft.addSilver(n, { silent: true }); took = n; name = 'Hacksilber'; }
+      if (took > 0) text += (text ? ', ' : '') + '+' + took + ' ' + name;
+      if (took < n && ITEMS[id]) left = true;
+    }
+    this._sound('chest', c.pos);
+    this._notify(text || 'Die Truhe ist leer – nur Staub und alte Runen.', 'item');
+    if (left) this._notify('Dein Gepäck ist voll – ein Teil der Beute ging verloren.', 'warn');
+    if (G.craft && G.craft.addXP) G.craft.addXP(20);
+    if (G.ui && G.ui.floatText) { WLD_v3.copy(c.pos); WLD_v3.y += 1.5; G.ui.floatText(WLD_v3, '+20 EP', '#ffd27a'); }
+    return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
   // save / load
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   serialize() {
@@ -3089,7 +4126,9 @@ class WorldGenerator {
       if (!n.alive) dead.push(n.id, Math.max(0, Math.round(n.respawnAt - this.clock)));
       else if (!n.fruit) fruit.push(n.id, Math.max(0, Math.round(n.fruitAt - this.clock)));
     }
-    return { time: this.time, day: this.day, runes, dead, fruit };
+    const treasures = [];
+    for (let i = 0; i < this.treasures.length; i++) if (this.treasures[i].opened) treasures.push(this.treasures[i].id);
+    return { time: this.time, day: this.day, runes, dead, fruit, treasures };
   }
 
   deserialize(d) {
@@ -3107,6 +4146,7 @@ class WorldGenerator {
     this._shakes.length = 0;
     for (let i = 0; i < this._falls.length; i++) { this._falls[i].active = false; this._falls[i].mesh.visible = false; }
     for (let i = 0; i < this.runestones.length; i++) this.runestones[i].read = false;
+    for (let i = 0; i < this.treasures.length; i++) this.treasures[i].opened = false;
     for (let i = 0; i < this.nodes.length; i++) { const n = this.nodes[i]; if (n.hp !== n.maxHp) { n.hp = n.maxHp; n._acc = 0; n._acc2 = 0; } }
     this.time = 0.30; this.day = 1;
     if (d && typeof d === 'object') {
@@ -3114,6 +4154,11 @@ class WorldGenerator {
       if (Number.isFinite(d.day)) this.day = Math.max(1, Math.floor(d.day));
       if (Array.isArray(d.runes)) {
         for (let i = 0; i < d.runes.length; i++) { const rs = this.runestones[d.runes[i]]; if (rs) rs.read = true; }
+      }
+      if (Array.isArray(d.treasures)) {
+        for (let i = 0; i < d.treasures.length; i++) {
+          for (let k = 0; k < this.treasures.length; k++) if (this.treasures[k].id === d.treasures[i]) this.treasures[k].opened = true;
+        }
       }
       if (this.ready && Array.isArray(d.dead)) {
         for (let i = 0; i + 1 < d.dead.length; i += 2) {
@@ -3133,6 +4178,12 @@ class WorldGenerator {
           n.fruitAt = this.clock + (Number.isFinite(d.fruit[i + 1]) ? Math.max(0, d.fruit[i + 1]) : 0);
         }
       }
+    }
+    // chest lids follow the restored state at once (no opening animation after a load)
+    for (let i = 0; i < this.treasures.length; i++) {
+      const c = this.treasures[i];
+      c._anim = 0;
+      if (c._prop) c._prop.update(1, this.clock, c.opened ? WLD_OPEN : WLD_SHUT);
     }
     if (this.ready) this._updateSky(0);
   }

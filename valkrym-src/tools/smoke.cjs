@@ -4,16 +4,15 @@
 //         Inside scenarios you may call `await window.__shot('/abs/path.png')` to take screenshots at any moment.
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
-const { routeThree, arg, flag } = require('./harness.cjs');
+const { routeThree, arg, flag, launch } = require('./harness.cjs');
 
 (async () => {
-  const file = arg('file', '/home/user/index.html');
+  const file = arg('file', path.resolve(__dirname, '..', '..', 'index.html'));
   const seconds = parseFloat(arg('seconds', '4'));
   const shot = arg('shot');
   const evalFile = arg('eval');
   const w = parseInt(arg('w', '1280'), 10), h = parseInt(arg('h', '720'), 10);
-  const browser = await chromium.launch();
+  const browser = await launch();
   const page = await browser.newPage({ viewport: { width: w, height: h } });
   const errors = [], warnings = [];
   page.on('console', (m) => {

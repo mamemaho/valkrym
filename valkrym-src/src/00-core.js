@@ -176,7 +176,22 @@ function CORE_noop() {}
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // 4.4 Inventory
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-const CORE_TYPE_ORDER = { tool: 0, weapon: 1, ammo: 2, shield: 3, armor: 4, saddle: 5, food: 6, drink: 7, resource: 8 };
+const CORE_TYPE_ORDER = { tool: 0, weapon: 1, ammo: 2, shield: 3, armor: 4, saddle: 5, food: 6, drink: 7, resource: 8, currency: 9 };
+
+// Sort rank of an item id: known types by CORE_TYPE_ORDER, known items of an unlisted type after them, unknown ids last.
+function CORE_typeRank(id) {
+  const def = ITEMS[id];
+  if (!def) return 99;
+  const r = CORE_TYPE_ORDER[def.type];
+  return typeof r === 'number' ? r : 50;
+}
+
+// The wallet behind the currency redirect (§19.2): G.craft once it offers addCurrency(), else null
+// (core alone in the harness, or before the bootstrap) — then currency behaves like any stackable item.
+function CORE_wallet() {
+  const w = G.craft;
+  return w && typeof w.addCurrency === 'function' ? w : null;
+}
 
 class Inventory {
   constructor(size, owner = null) {
@@ -200,6 +215,11 @@ class Inventory {
     count = Math.floor(count);
     if (!(count > 0)) return 0;
     if (!def) { console.warn('[Inventory] unknown item id "' + id + '"'); return count; }
+    // Currency never occupies a slot: it goes straight into the wallet (which emits 'walletChanged' itself).
+    if (def.type === 'currency') {
+      const wallet = CORE_wallet();
+      if (wallet) { wallet.addCurrency(id, count); return 0; }
+    }
     const max = def.stack > 0 ? def.stack : 1;
     const slots = this.slots;
     let left = count;
@@ -233,10 +253,11 @@ class Inventory {
     return left;
   }
 
-  // How many items of this id would still fit.
+  // How many items of this id would still fit (currency: unlimited – the wallet takes it).
   spaceFor(id) {
     const def = ITEMS[id];
     if (!def) return 0;
+    if (def.type === 'currency' && CORE_wallet()) return Infinity;
     const max = def.stack > 0 ? def.stack : 1;
     let space = 0;
     for (let i = 0; i < this.size; i++) {
@@ -389,8 +410,7 @@ class Inventory {
       if (s) { totals.set(s.id, (totals.get(s.id) || 0) + s.count); this.slots[i] = null; }
     }
     const ids = Array.from(totals.keys()).sort((p, q) => {
-      const a = ITEMS[p], b = ITEMS[q];
-      const ta = a ? CORE_TYPE_ORDER[a.type] : 99, tb = b ? CORE_TYPE_ORDER[b.type] : 99;
+      const ta = CORE_typeRank(p), tb = CORE_typeRank(q);
       return ta !== tb ? ta - tb : itemName(p).localeCompare(itemName(q), 'de');
     });
     let i = from;
@@ -415,10 +435,12 @@ class Inventory {
   }
 
   // Tolerates missing/partial data, unknown item ids, oversized stacks and a different slot count.
+  // Saved currency stacks (only possible from a session without a wallet) are paid into the wallet instead of a slot.
   deserialize(data) {
     for (let i = 0; i < this.size; i++) this.slots[i] = null;
     if (Array.isArray(data)) {
       const overflow = [];
+      const wallet = CORE_wallet();
       for (let i = 0; i < data.length; i++) {
         const e = data[i];
         if (!e) continue;
@@ -426,6 +448,7 @@ class Inventory {
         let n = Math.floor(Array.isArray(e) ? e[1] : e.count);
         const def = ITEMS[id];
         if (!def || !(n > 0)) continue;
+        if (wallet && def.type === 'currency') { if (Number.isFinite(n)) wallet.addCurrency(id, n); continue; }
         const max = def.stack > 0 ? def.stack : 1;
         if (i < this.size) {
           const put = Math.min(n, max);
@@ -1345,6 +1368,13 @@ const ITEMS = {
                  desc: 'Rostrot geädertes Gestein aus den Hügeln und der Tundra. Im Schmelzofen wird daraus Eisen.' },
   iron_ingot:  { name: 'Eisenbarren', type: 'resource', stack: 100, weight: 0.8, color: '#9aa3ad',
                  desc: 'Geschmolzenes, gehämmertes Eisen – das Metall der Krieger.' },
+  // trade goods (v2, §19.2): rare trophies of the hunt, sold to the traders of the Kattegat outpost
+  wolf_pelt:    { name: 'Wolfsfell', type: 'resource', stack: 50, weight: 0.6, color: '#737884',
+                  desc: 'Das ganze graue Winterfell eines Schattenwolfs, sauber abgezogen. Die Händler von Kattegat zahlen gutes Silber dafür.' },
+  bear_pelt:    { name: 'Bärenpelz', type: 'resource', stack: 20, weight: 2.0, color: '#5c3d25',
+                  desc: 'Schwerer, zottiger Pelz eines Nordischen Bären. Begehrte Handelsware – und der Beweis eines mutigen Jägers.' },
+  mammoth_tusk: { name: 'Mammut-Stoßzahn', type: 'resource', stack: 10, weight: 6.0, color: '#e4d9bd',
+                  desc: 'Mannslanges, geschwungenes Elfenbein aus der Tundra. Eine schwere Last, doch in Kattegat wiegt man es mit Silber auf.' },
 
   // ── food ───────────────────────────────────────────────────────────────────────────────────
   berries:       { name: 'Beeren', type: 'food', stack: 100, weight: 0.05, color: '#b0283c', hunger: 6, thirst: 3, hp: 0,
@@ -1357,6 +1387,15 @@ const ITEMS = {
                    desc: 'Blutig und zäh. Roh schlägt es auf den Magen – Raubtiere fressen es am liebsten.' },
   cooked_meat:   { name: 'Gebratenes Fleisch', type: 'food', stack: 40, weight: 0.25, color: '#8a4a24', hunger: 40, thirst: 0, hp: 25,
                    desc: 'Über dem Lagerfeuer gebraten. Macht satt und schließt Wunden.' },
+  // tavern fare (v2, §19.2): bought from the innkeeper; optional `buff: { id, duration /* seconds */ }`
+  heal_mead:      { name: 'Heil-Met', type: 'food', stack: 10, weight: 0.4, color: '#e0a23a', hunger: 0, thirst: 15, hp: 60,
+                    desc: 'Goldener Honigmet, mit Heilkräutern der Völva angesetzt. Ein tiefer Zug schließt selbst klaffende Wunden.' },
+  berserker_mead: { name: 'Berserker-Met', type: 'food', stack: 10, weight: 0.4, color: '#a8302a', hunger: 0, thirst: 10, hp: 0,
+                    buff: { id: 'berserker', duration: 300 },
+                    desc: 'Dunkelroter Met, scharf gewürzt nach altem Kriegerbrauch. Entfacht die Raserei der Berserker: Deine Hiebe im Nahkampf treffen eine Weile deutlich härter.' },
+  skald_stew:     { name: 'Skalden-Eintopf', type: 'food', stack: 10, weight: 0.5, color: '#b47a3c', hunger: 55, thirst: 20, hp: 0,
+                    buff: { id: 'skald', duration: 600 },
+                    desc: 'Dampfender Eintopf aus Wurzeln, Wild und Gerste – dazu ein Lied des Skalden. Wärmt Leib und Seele: Hunger und Durst plagen dich lange Zeit nur halb so schnell.' },
 
   // ── drink ──────────────────────────────────────────────────────────────────────────────────
   waterskin_empty: { name: 'Leerer Trinkschlauch', type: 'drink', stack: 1, weight: 0.3, color: '#8a6a48', thirst: 0, becomes: null, drinkable: false,
@@ -1400,6 +1439,14 @@ const ITEMS = {
                 dmg: 0, torpor: 0, range: 60, cooldown: 0.9, woodMult: 0, stoneMult: 0, stamina: 6, knockback: 0, anim: 'shoot',
                 ammo: ['arrow', 'tranq_arrow'], projectileSpeed: 45,
                 desc: 'Eibenbogen für die Jagd aus der Ferne. Verschießt Pfeile und Betäubungspfeile ([Q] wechselt).' },
+  // battle axes (v2, §19.2): forged by the smith of the Kattegat outpost; poor at felling trees (woodMult 0.5).
+  // `frost` = flat bonus frost damage against creatures (combat).
+  war_axe:       { name: 'Kriegsaxt', type: 'weapon', tool: 'axe', stack: 1, weight: 4.0, color: '#8f98a2',
+                   dmg: 30, torpor: 0, range: 2.6, cooldown: 0.66, woodMult: 0.5, stoneMult: 0, stamina: 9, knockback: 4.5, anim: 'chop',
+                   desc: 'Langstielige Bartaxt, für die Schlacht geschmiedet statt für den Wald. Wuchtige Hiebe, die selbst einen Bären zurückwerfen.' },
+  frostbite_axe: { name: 'Frostbiss-Axt', type: 'weapon', tool: 'axe', stack: 1, weight: 3.6, color: '#7cc6f2',
+                   dmg: 36, torpor: 0, range: 2.7, cooldown: 0.62, woodMult: 0.5, stoneMult: 0, stamina: 9, knockback: 4, anim: 'chop', frost: 10,
+                   desc: 'Runenaxt, im Gletscherwasser des Nordens gehärtet. Ihre eisblaue Schneide beißt mit der Kälte Niflheims: Jeder Treffer fügt Tieren zusätzlichen Frostschaden zu.' },
 
   // ── ammo ───────────────────────────────────────────────────────────────────────────────────
   arrow:       { name: 'Pfeil', type: 'ammo', stack: 50, weight: 0.1, color: '#b0a080', dmg: 22, torpor: 0,
@@ -1425,7 +1472,14 @@ const ITEMS = {
   bear_saddle:    { name: 'Bärensattel', type: 'saddle', species: 'bear', stack: 1, weight: 14.0, color: '#5a3a22',
                     desc: 'Breiter, fellgepolsterter Sattel für den Rücken eines Nordischen Bären.' },
   mammoth_saddle: { name: 'Mammut-Kriegssattel', type: 'saddle', species: 'mammoth', stack: 1, weight: 25.0, color: '#8a2a22',
-                    desc: 'Kriegsplattform mit Bannern für ein Wollmammut. Wer hier oben reitet, dem gehört der Norden.' }
+                    desc: 'Kriegsplattform mit Bannern für ein Wollmammut. Wer hier oben reitet, dem gehört der Norden.' },
+
+  // ── currency (v2, §19.2) ───────────────────────────────────────────────────────────────────
+  // Never sits in an inventory slot in normal play: Inventory.add() pays it into the wallet (G.craft). `value` is in Hacksilber.
+  hacksilver: { name: 'Hacksilber', type: 'currency', stack: 9999, weight: 0, color: '#c3ccd6', value: 1,
+                desc: 'Zerhackte Armreife, Barrenstücke und fremde Münzen – nach Gewicht gehandelt. Die Währung des Nordens.' },
+  gold_coin:  { name: 'Goldmünze', type: 'currency', stack: 9999, weight: 0, color: '#e9b93c', value: 100,
+                desc: 'Schwere Goldmünze aus fernen Reichen im Süden. Eine einzige wiegt hundert Stücke Hacksilber auf.' }
 };
 
 const RECIPES = {
@@ -1577,6 +1631,7 @@ const SKILLS = {
   beastmaster: { name: 'Bestienmeister', desc: 'Schnelleres Zähmen, stärkere Gefährten und ausdauerndere Reittiere.' }
 };
 
+// drops: [{ id, min, max, chance? }] – `chance` (0..1, default 1) is the probability that the entry drops at all (v2, §19.2).
 const CREATURE_DEFS = {
   deer: {
     name: 'Hirsch', desc: 'Scheu und flink. Liefert Fleisch und Leder.',
@@ -1594,7 +1649,8 @@ const CREATURE_DEFS = {
     dmg: 9, attackRange: 1.7, attackCooldown: 1.5, temperament: 'neutral', aggroRange: 10,
     tameable: true, rideable: false, saddle: null, diet: 'herb',
     torporMax: 90, torporDecay: 0.9, tameNeed: 60,
-    drops: [{ id: 'raw_meat', min: 3, max: 5 }, { id: 'hide', min: 2, max: 3 }],
+    drops: [{ id: 'raw_meat', min: 3, max: 5 }, { id: 'hide', min: 2, max: 3 },
+            { id: 'hacksilver', min: 1, max: 4, chance: 0.5 }],
     xp: 30, radius: 0.6, height: 1.0, carry: 60, biomes: ['forest', 'meadow'], count: 9, packSize: 1, knockback: 3,
     ability: null, color: '#5a4636'
   },
@@ -1604,7 +1660,8 @@ const CREATURE_DEFS = {
     dmg: 14, attackRange: 1.9, attackCooldown: 1.2, temperament: 'aggressive', aggroRange: 26,
     tameable: true, rideable: false, saddle: null, diet: 'meat',
     torporMax: 120, torporDecay: 1.0, tameNeed: 90,
-    drops: [{ id: 'raw_meat', min: 2, max: 4 }, { id: 'fur', min: 2, max: 4 }],
+    drops: [{ id: 'raw_meat', min: 2, max: 4 }, { id: 'fur', min: 2, max: 4 },
+            { id: 'wolf_pelt', min: 1, max: 1, chance: 0.7 }, { id: 'hacksilver', min: 3, max: 8 }],
     xp: 45, radius: 0.55, height: 1.1, carry: 50, biomes: ['forest', 'tundra'], count: 9, packSize: 3, knockback: 2.5,
     ability: null, color: '#2b2622'
   },
@@ -1624,7 +1681,8 @@ const CREATURE_DEFS = {
     dmg: 30, attackRange: 2.6, attackCooldown: 1.7, temperament: 'aggressive', aggroRange: 13,
     tameable: true, rideable: true, saddle: 'bear_saddle', diet: 'meat',
     torporMax: 320, torporDecay: 0.8, tameNeed: 180,
-    drops: [{ id: 'raw_meat', min: 6, max: 9 }, { id: 'fur', min: 5, max: 8 }, { id: 'hide', min: 2, max: 4 }],
+    drops: [{ id: 'raw_meat', min: 6, max: 9 }, { id: 'fur', min: 5, max: 8 }, { id: 'hide', min: 2, max: 4 },
+            { id: 'bear_pelt', min: 1, max: 1 }, { id: 'hacksilver', min: 10, max: 20 }],
     xp: 110, radius: 1.05, height: 1.9, carry: 260, biomes: ['forest', 'mountain'], count: 5, packSize: 1, knockback: 6,
     ability: 'roar', color: '#4e3826'
   },
@@ -1634,7 +1692,8 @@ const CREATURE_DEFS = {
     dmg: 55, attackRange: 4.2, attackCooldown: 2.2, temperament: 'neutral', aggroRange: 14,
     tameable: true, rideable: true, saddle: 'mammoth_saddle', diet: 'herb',
     torporMax: 700, torporDecay: 0.7, tameNeed: 300,
-    drops: [{ id: 'raw_meat', min: 14, max: 20 }, { id: 'fur', min: 12, max: 18 }, { id: 'hide', min: 6, max: 10 }],
+    drops: [{ id: 'raw_meat', min: 14, max: 20 }, { id: 'fur', min: 12, max: 18 }, { id: 'hide', min: 6, max: 10 },
+            { id: 'mammoth_tusk', min: 1, max: 2 }, { id: 'hacksilver', min: 25, max: 45 }],
     xp: 320, radius: 2.1, height: 4.6, carry: 700, biomes: ['tundra'], count: 5, packSize: 1, knockback: 10,
     ability: 'stomp', color: '#5e4630'
   }
@@ -1677,6 +1736,21 @@ function formatCost(cost) {
     out += cost[id] + '× ' + itemName(id);
   }
   return out;
+}
+
+// Silver amount → German plain text in the two coin sizes (§19.2):
+// 345 → "3 Goldmünzen 45 Hacksilber", 100 → "1 Goldmünze", 45 → "45 Hacksilber", 0 → "0 Hacksilber".
+function formatMoney(silver) {
+  let n = Math.floor(Number(silver));
+  if (!Number.isFinite(n)) n = 0;
+  const neg = n < 0;
+  if (neg) n = -n;
+  const per = ITEMS.gold_coin.value > 1 ? ITEMS.gold_coin.value : 100;
+  const gold = Math.floor(n / per), rest = n - gold * per;
+  let out = '';
+  if (gold > 0) out = gold + ' ' + (gold === 1 ? ITEMS.gold_coin.name : ITEMS.gold_coin.name + 'n');
+  if (rest > 0 || gold === 0) out += (out ? ' ' : '') + rest + ' ' + ITEMS.hacksilver.name;
+  return neg ? '-' + out : out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
