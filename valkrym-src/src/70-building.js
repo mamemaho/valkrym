@@ -150,6 +150,54 @@ function BLD_normAngle(a) {
   return a;
 }
 function BLD_num(v, def) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : def; }
+
+// ── v6 (CONTRACT §23.3 / §23.16): instance-safe slot helpers (GEAR / Inventory.addSlot of core, guarded) ──
+const BLD_REFUND_BAG_TXT = 'Ein Teil der Rückerstattung liegt im Beutebeutel.';
+function BLD_hasInst(s) {
+  if (!s) return false;
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.hasInst === 'function') return !!GEAR.hasInst(s);
+  return (s.up | 0) > 0 || !!s.gem;
+}
+// a validated copy { id, count, up?, gem? } (GEAR.slotCopy) — fallback: plain { id, count }
+function BLD_slotCopy(s, n) {
+  if (!s || typeof s.id !== 'string') return null;
+  const count = n === undefined ? s.count : n;
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.slotCopy === 'function') {
+    try { return GEAR.slotCopy(s, count); } catch (e) { /* fall through */ }
+  }
+  return { id: s.id, count };
+}
+// saved slot data ({ id, count, up?, gem? } or [id, count]) → a slot-like object | null
+function BLD_savedSlot(e) {
+  if (!e) return null;
+  if (Array.isArray(e)) {
+    const n = Math.floor(BLD_num(e[1], 0));
+    return typeof e[0] === 'string' && ITEMS[e[0]] && n > 0 ? { id: e[0], count: n } : null;
+  }
+  if (typeof e !== 'object' || typeof e.id !== 'string' || !ITEMS[e.id]) return null;
+  const n = Math.floor(BLD_num(e.count, 0));
+  if (!(n > 0)) return null;
+  return BLD_slotCopy(e.up !== undefined || e.gem !== undefined ? { id: e.id, count: n, up: e.up, gem: e.gem } : { id: e.id, count: n }, n);
+}
+// adds slot s (instance data kept) to inv → leftover count
+function BLD_addSlot(inv, s) {
+  if (!inv || !s || !(s.count > 0)) return s ? Math.max(0, s.count | 0) : 0;
+  let left = s.count;
+  try {
+    if (typeof inv.addSlot === 'function') left = inv.addSlot(s);
+    else left = BLD_hasInst(s) ? inv.add(s.id, s.count, s) : inv.add(s.id, s.count);
+  } catch (e) { left = s.count; }
+  return BLD_num(left, s.count);
+}
+// what does not fit → a loot bag of 20-world (§23.12) → true when the world took it
+function BLD_dropRefund(x, y, z, items) {
+  if (!items || !items.length) return true;
+  const w = G.world;
+  if (!w || typeof w.dropBag !== 'function') return false;
+  let bag = null;
+  try { bag = w.dropBag(x, y, z, items); } catch (e) { bag = null; }
+  return !!bag;
+}
 function BLD_round(v) { return Math.round(v * 10000) / 10000; }
 
 function BLD_notify(text, kind) {
@@ -2286,7 +2334,7 @@ class BuildingSystem {
       if (def.type === 'currency') continue;                       // the wallet takes it
       const max = def.stack > 0 ? def.stack : 1;
       let room = 0;
-      if (max > 1) for (let i = 0; i < inv.size; i++) { const s = inv.slots[i]; if (s && s.id === id) room += Math.max(0, max - s.count); }
+      if (max > 1) for (let i = 0; i < inv.size; i++) { const s = inv.slots[i]; if (s && s.id === id && !BLD_hasInst(s)) room += Math.max(0, max - s.count); }   // v6: core tops up plain stacks only
       const rest = total - room;
       if (rest > 0) slotsNeeded += Math.ceil(rest / max);
     }
@@ -2308,22 +2356,26 @@ class BuildingSystem {
       for (let i = 0; i < p.inv.size; i++) p.inv.transferTo(G.inv, i);
       if (!p.inv.isEmpty()) { this._fail('Inventar voll – die Truhe ist noch nicht leer'); return false; }
     }
-    let text = '', lost = false;
+    let text = '', rest = null;
     for (const it in bp.cost) {
       const n = Math.floor(bp.cost[it] * BLD_REFUND + 1e-9);      // 80 % (CONTRACT §21.10); epsilon: 0.8 is not exact in binary
       if (!(n > 0)) continue;
       const left = G.inv.add(it, n);
-      if (left > 0) lost = true;
+      if (left > 0) (rest || (rest = [])).push({ id: it, count: left });
       if (n - left > 0) text += (text ? ', ' : '') + '+' + (n - left) + ' ' + itemName(it);
     }
-    const v = this._v.set(p.pos.x, p.pos.y + 0.5, p.pos.z);
-    this._dust(p.pos.x, p.pos.y + (p._def.kind === 'roof' ? 0.8 : 0.3), p.pos.z, p._def.br, 14);
+    const px = p.pos.x, py = p.pos.y, pz = p.pos.z;
+    const v = this._v.set(px, py + 0.5, pz);
+    this._dust(px, py + (p._def.kind === 'roof' ? 0.8 : 0.3), pz, p._def.br, 14);
     const wasRoof = p._def.kind === 'roof';
     this._removePiece(p);
     if (wasRoof) this._refreshRoofs();
+    // v6 (§23.16): what does not fit goes into a loot bag where the piece stood (after the removal, so a demolished
+    // deck no longer counts as the floor under it)
+    const bagged = rest ? BLD_dropRefund(px, py, pz, rest) : false;
     if (G.audio) G.audio.play('demolish', { pos: v });
     BLD_notify(bp.name + ' abgerissen' + (text ? ' · ' + text : ''), 'item');
-    if (lost) BLD_notify('Inventar voll – ein Teil des Materials ging verloren', 'warn');
+    if (rest) BLD_notify(bagged ? BLD_REFUND_BAG_TXT : 'Inventar voll – ein Teil des Materials ging verloren', 'warn');
     G.events.emit('structuresChanged', this);
     return true;
   }
@@ -3368,25 +3420,33 @@ class BuildingSystem {
 
   // A saved piece that stands inside the Kattegat outpost (a base built there before the village existed) is not rebuilt:
   // its full building cost and its chest contents are collected into `acc` ({ id: count }) and paid out after loading.
+  // v6 (§23.16): `acc` = { items: { id: count } (plain), slots: [slot objects with instance data], n, x, y, z } — chest
+  // contents with up/gem stay separate slot objects (GEAR.slotCopy); saved slots may be { id, count, up?, gem? } or [id, count].
   _refundPiece(e, acc) {
-    acc = acc || {};
+    if (!acc) {
+      const src = e && e.pos && typeof e.pos === 'object' ? e.pos : e;
+      const x = BLD_num(src && src.x, 0), z = BLD_num(src && src.z, 0);
+      acc = { items: {}, slots: [], n: 0, x, y: BLD_num(src && src.y, BLD_terrain(x, z)), z };
+    }
     const cost = BUILD_PIECES[e.id] && BUILD_PIECES[e.id].cost;
-    if (cost) for (const id in cost) if (ITEMS[id]) acc[id] = (acc[id] || 0) + Math.max(0, Math.floor(cost[id]));
+    if (cost) for (const id in cost) if (ITEMS[id]) acc.items[id] = (acc.items[id] || 0) + Math.max(0, Math.floor(cost[id]));
     if (Array.isArray(e.inv)) {
       for (let i = 0; i < e.inv.length; i++) {
-        const s = e.inv[i];
-        if (s && ITEMS[s.id] && s.count > 0) acc[s.id] = (acc[s.id] || 0) + Math.floor(s.count);
+        const s = BLD_savedSlot(e.inv[i]);
+        if (!s) continue;
+        if (BLD_hasInst(s)) acc.slots.push(s);
+        else acc.items[s.id] = (acc.items[s.id] || 0) + s.count;
       }
     }
-    acc.__n = (acc.__n || 0) + 1;
+    acc.n++;
     return acc;
   }
 
   // Refund into the bag; what does not fit goes into storage chests just outside the land gate (outside the safe zone).
   _payRefund(acc) {
-    const n = acc.__n || 0;
-    delete acc.__n;
+    const n = acc.n || 0;
     let chest = null, chests = 0, lost = false;
+    const rest = [];                                       // v6: what fits nowhere → loot bag (was lost)
     const v = G.world && G.world.village, g = v && Array.isArray(v.gates) && v.gates[0];
     const newChest = () => {
       if (!g || chests >= 6) return null;
@@ -3397,20 +3457,35 @@ class BuildingSystem {
       const p = this._addPiece('chest', cx, BLD_terrain(cx, cz), cz, Math.atan2(-dx, -dz), {});
       return p && p.inv ? p : null;
     };
-    for (const id in acc) {
-      let left = G.inv ? G.inv.add(id, acc[id]) : acc[id];
+    // every entry as a slot object: plain stacks first, then the instance pieces (each its own slot, addSlot)
+    const list = [];
+    for (const id in acc.items) if (acc.items[id] > 0) list.push({ id, count: acc.items[id] });
+    for (let i = 0; i < acc.slots.length; i++) list.push(acc.slots[i]);
+    let bagX = acc.x, bagZ = acc.z;
+    for (let k = 0; k < list.length; k++) {
+      const s = list[k];
+      let left = G.inv ? BLD_addSlot(G.inv, s) : s.count;
       while (left > 0) {
         const fresh = !chest;
         if (fresh) chest = newChest();
         if (!chest) break;
+        bagX = chest.pos.x; bagZ = chest.pos.z;
         const before = left;
-        left = chest.inv.add(id, left);
+        left = BLD_addSlot(chest.inv, BLD_slotCopy(s, left));
         if (left === before) { chest = null; if (fresh) break; }     // full → the next chest (a fresh one refusing: give up)
       }
-      if (left > 0) lost = true;
+      if (left > 0) { const r = BLD_slotCopy(s, left); if (r) rest.push(r); }
+    }
+    // v6 (§23.16): the rest goes into a loot bag — next to the storage chests at the land gate when there are any (outside
+    // the village), else where the piece stood
+    let bagged = false;
+    if (rest.length) {
+      bagged = BLD_dropRefund(bagX + (chests ? 1.4 : 0), BLD_terrain(bagX, bagZ), bagZ, rest);
+      lost = !bagged;
     }
     BLD_notify((n === 1 ? 'Ein Bauteil deines alten Lagers stand' : n + ' Bauteile deines alten Lagers standen') + ' auf dem Grund des Kattegat-Außenpostens. ' +
       'Die Dorfleute haben ' + (n === 1 ? 'es' : 'sie') + ' abgetragen – die Baustoffe ' +
       (chests ? 'liegen in deinem Gepäck und in einer Truhe vor dem Landtor.' : 'liegen in deinem Gepäck.') + (lost ? ' Nicht alles fand Platz.' : ''), lost ? 'warn' : 'info');
+    if (bagged) BLD_notify(BLD_REFUND_BAG_TXT, 'warn');
   }
 }

@@ -35,6 +35,8 @@ ok('bear camera ~8 m', rb.camDist > 6.5 && rb.camDist < 9.5, rb);
 adv(2);
 // bear swipe on a boar + roar
 const boar1 = G.creatures.spawn('boar', bear.pos.x + Math.sin(bear.yaw) * 3.2, bear.pos.z + Math.cos(bear.yaw) * 3.2, { level: 1 });
+// v6 (§23.9/§23.10): LMB with a bow in hand shoots from the saddle — hold a non-bow item for the mount's own attack
+hotbarSelect('tranq_club');
 P.camYaw = bear.yaw; step(2);
 let h = boar1.hp; click(0); adv(1.4);
 ok('bear swipe damages the boar', boar1.hp < h || boar1.alive === false, [h, boar1.hp]);
@@ -165,6 +167,7 @@ while (dist2(tr.pos, mam.pos) > mam.def.radius + 2.2 && t < 40) { P.camYaw = Mat
 keyUp('KeyW'); step(3);
 P.camYaw = Math.atan2(tr.pos.x - mam.pos.x, tr.pos.z - mam.pos.z); adv(1);
 const w1 = G.inv.count('wood') + mam.inv.count('wood');
+hotbarSelect('tranq_club'); step(1);   // v6: not the bow (that would shoot from the saddle)
 click(0); adv(2.5);
 ok('mammoth tusk sweep fells/harvests trees', G.inv.count('wood') + mam.inv.count('wood') > w1, { gain: G.inv.count('wood') + mam.inv.count('wood') - w1, d: dist2(tr.pos, mam.pos), alive: tr.alive });
 key('KeyE'); step(3);

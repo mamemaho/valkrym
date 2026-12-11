@@ -182,3 +182,21 @@ v4 final fix round: demolishing a chest that still holds items first checks that
 together (`_chestFits`: tops up existing stacks, then counts empty slots; currency → wallet; one reused `Map`, only on X). If not, nothing
 moves and X refuses with „Inventar voll – Inhalt und Material der Truhe passen nicht ins Gepäck“ (before, the contents filled the last
 slots and the refund was lost). The highlight stays red for such a chest (aimedBlock comes from `_demolishBlock` only, §21.15).
+
+### v6 (CONTRACT §23.16)
+- **Demolish overflow.** The part of the 80 % refund that does not fit in `G.inv` goes to `G.world.dropBag(piece x, y, z, rest)`, followed by a warn notify „Ein Teil der Rückerstattung liegt im Beutebeutel.“ (`BLD_REFUND_BAG_TXT`).
+  The bag is dropped *after* `_removePiece`, so a demolished deck no longer counts as the floor under it.
+  If the world has no `dropBag`, or it returns null, the old warning „Inventar voll – ein Teil des Materials ging verloren“ is shown instead.
+  The `_chestFits` refusal before demolishing a full chest is unchanged (g7:221 green). Its top-up room now counts only plain stacks, matching core's `add`.
+- **Legacy village refund** (`_refundPiece` / `_payRefund`, at load):
+  - `acc` is now `{ items: { id: count }, slots: [instance slots], n, x, y, z }`.
+  - Saved chest slots are read by `BLD_savedSlot`, which accepts `{ id, count, up?, gem? }` and `[id, count]`; before this, the `[id, count]` form was dropped.
+  - Slots with up/gem stay separate objects (`GEAR.slotCopy`) and are paid out with `addSlot` (`BLD_addSlot`, guarded fallback `inv.add(id, n, s)`).
+  - The rest goes to the player's bag first, then to up to 6 storage chests at the land gate.
+  - Whatever still does not fit goes to a loot bag plus the notify. The general notify then says „Nicht alles fand Platz.“ only if even the bag failed.
+- **Deviation:** for the legacy refund there is no single "piece position". The bag goes 1.4 m beside the last storage chest at the land gate (outside the village) when chests were created. Otherwise it goes where the first refunded piece stood.
+- New private top-level helpers: `BLD_REFUND_BAG_TXT, BLD_hasInst, BLD_slotCopy, BLD_savedSlot, BLD_addSlot, BLD_dropRefund`.
+- Verified with a scratch scenario on a private build:
+  - Demolishing a workbench with a full bag puts 16 wood, 6 stone and 4 fiber in a bag at the piece position, with the notify.
+  - A v1-style chest in Kattegat holding `steel_helm` +3, `iron_sword` + ruby, `['stone', 50]` and flint, with the inventory full and no gate, gives a bag that holds both gear pieces with their instance data intact.
+  - g7 passes 89/90. The one failure is the 50-creatures `CRT_MODE_COLOR` loop error.

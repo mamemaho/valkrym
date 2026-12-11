@@ -318,3 +318,81 @@ Verified:
   Supraleiter immunity, lone-target storm, death ends zones, thorns null source, raven camera distance, mounted self buffs, new balance values),
   g10 (guard pile-up, guarded chest lock, scholar prompt priority), g11 (8 badges layout, cooldown icon, build-mode bar, rank NBSP, storm disc on a
   hillside, lance head size).
+
+## v6 – Ausrüstung, Bergbau, Reittiere & Bestien: debug, tests (contract §23.20, §23.21)
+
+Delivered in `99-loop.js` (new private names `LOOP_*` only: `LOOP_ORE_GAP`, `LOOP_SMITH_DIST`, `LOOP_BAG_FRONT`, `LOOP_BEAST_KEYS`,
+`LOOP_gear`, `LOOP_species`, `LOOP_oreType`, `LOOP_bagItems`). Nothing else changed in the loop:
+- **Save:** no new save key, no new load-order entry. `LOOP_SAVE_KEYS` / `LOOP_LOAD_ORDER` / `SaveFormat` are as in v5. Loot bags are saved
+  in the `world` section, which loads before `craft`; bags never hold currency. Player gear (`equipMeta`, `gear`) is restored by
+  `player.deserialize`, which runs after `craft` and calls `G.craft.syncPlayerStats()`. Magic still loads last.
+- **Unchanged:** autosave (60 s, silent), the 3 slots, the undo copy, export / import, settings, the optional-system carry rule
+  (`this._carry`, v5 final fix), `beforeunload` / `pagehide` / `visibilitychange`.
+- **Events (§23.20):** `'gearChanged'`, `'itemUpgraded'`, `'gemSocketed'`, `'bagsChanged'`, `'stanceChanged'` and `'mountAbility'` are emitted
+  by their owners. The loop neither emits nor listens to them.
+- **`G.debug` (v6):**
+  - `giveInst(id, { up, gem }, n = 1)` → number added.
+    - up / gem are validated through `GEAR.cleanInst`. An id that cannot carry them gets a plain stack through `give()`.
+    - Otherwise `G.inv.addSlot({ id, count: n, up?, gem? })`; gear is stack 1, so this makes n separate instance slots.
+  - `gear(set = 'steel', up = 0)` → `P.gear` | null (unknown set / no v6 player).
+    - Gives and equips (`equipFromInventory`) every member of `GEAR.SETS[set]` at `up` (pieces that cannot be upgraded stay +0).
+      The rune set includes its 5th member `rune_cloak`.
+    - Also gives and equips the tier's shield `<set>_shield` when it exists: iron / steel / rune (leather and bronze have no tier shield).
+    - A piece already worn exactly like that is skipped. A different worn piece goes back into the bag.
+    - Verified: `gear('steel')` → armour 0.702 (= 0.56 × 1.2 + 0.03); `gear('steel', 5)` → +5 metas.
+  - `ore(type = 'ore_copper')` → node | null.
+    - Accepts `'ore_silver'` or `'silver'`, also `'iron'` / `'rock'`.
+    - Finds the nearest alive node of that type and teleports `radius + 0.9` m from its centre, on the side the viking comes from.
+    - If that spot is water, more than 1.5 m above or below the node, or blocked, it tries other directions (`LOOP_TARGET_TRY`).
+    - Then it faces the node. Verified for all 4 ore types and iron: edge distance 0.9 m. A stone pick mines copper there.
+  - `smith()` → position | null: 2.0 m in front of Brokk (npc id `'smith'`), facing him. It uses the NPC branch of `LOOP_villageSpot`,
+    which got an optional 4th parameter `npcDist`. Verified: `G.craft.nearSmith()` true; the prompt shows „[E] Brokk Eisenhand – Waffenschmied“.
+  - `beast(species = 'wolf', dist = 12, opts)` → Creature | null: a **wild** creature, placed and aimed exactly like `spellTarget`.
+    - `spellTarget` and `beast` now share one closure helper `front(species, dist, spawnOpts, aim)`; `spellTarget`'s behaviour is unchanged
+      (`{ level: 1 }`, aimed).
+    - `opts.level / alpha / yaw / name` are passed to `spawn()`; `tamed` is never passed. With no level, the species' own wild roll
+      (`def.levels`) applies.
+    - `opts.aim === false` skips the camera aim, so no simulation steps run.
+  - `tame(species, dx, dz)`: unchanged call. It works for all 12 species; the creature system only saddles species with `def.saddle`, so the
+    troll stays unsaddled.
+  - `spawn`, `alpha`, `tame`, `spellTarget`, `beast`: an unknown species → null before `G.creatures.spawn`, so there is no
+    `console.warn`.
+  - `bag(items)` → bag | null: `G.world.dropBag` 1.2 m in front of the viking (a bag within 2.5 m that has room takes the items).
+    - `items`: `[{ id, count, up?, gem? } | [id, count] | id, …]` or a single one of these. Unknown ids are dropped.
+    - The default is 5× Stein.
+  - `state()` additionally reports:
+    - `weight` (`P.carryWeight()`, fresh; worn gear excluded), `carry` (`P.attr.carry`), and `armor` (`P.gear.armor`, before the cap).
+    - `stance` and `companion` from `G.creatures.activeCompanion()` (`{ id, species, name, level, xp, stance, mode, elem, hp, ridden,
+      saddled, armor }`). Both are null when there is none.
+    - The creature system recomputes that cache 4×/s, so a companion spawned in the same frame shows after the next step.
+- **Test runner:** `tests/local.cjs` adds the prelude helper `wheel(deltaY = 100, { ctrl, meta, shift, steps = 1 })`.
+  - It dispatches a real `WheelEvent` (bubbling, cancelable) on `#game canvas`, so the InputManager's window listener sees it on the game
+    surface, then runs `steps` × `G.loop.step(1/30)`.
+  - Like `keyAs`, it is appended only when neither `prelude.js` nor the scenario body declares `wheel` (`const|let|var|function wheel`), so
+    a scenario with its own helper never gets a duplicate declaration.
+  - Verified: plain `wheel(100)` → hotbar 0 → 1; `wheel(100, { ctrl: true })` → `P.zoom` 1 → 1.1.
+- **Older tests (§23.21):**
+  - `tests/s4a.js` 102-106: F toggles, 2 presses → `'stay,follow'`, notes „Gefährten: Bleiben“ / „Gefährten: Folgen“. The later
+    `key('KeyF')` → stay stays as it was.
+  - `tests/gameplay/g9.js` 588-600: iron_armor 0.24 → base loss 76, avatar `0.24 × 1.5 + 0.1 = 0.46` → 54, `armorMod(0.24)`.
+  - `tests/gameplay/g9.js` 707-717: Dornen-Aura casts from the saddle (mana spent, no „Im Sattel …“), then Heilende Runen after the 0.5 s GCD.
+
+Verified (private build of the current tree, all modules compiling):
+- `smoke` PASS. `4a` 43/43, `g9` 118/118.
+- These must stay green: `1` 41/41, `3` 34/34, `5` 58/58, `8` 75/75, `r15` 15/15, `g7` 90/90, `g10` 155/155. Also passing: `v1` 79/79,
+  `g4` 102/102, `g8` 141/141 (slots / export / import).
+- 0 errors / warnings each.
+- Scratch scenario `v6-loop/scen/body.js`: 20/20 for every new helper (giveInst, gear steel / +5 / rune, ore × 5 types + real mining,
+  smith, beast × 7 species + opts, unknown species → null, tame × 12, state companion, bag, wheel / ctrl-wheel, spellTarget level 1).
+- g12–g16 are not part of this assignment and were not written here.
+
+### v6 final fix (tests)
+- g12 §9 + compare / smith checks: loadout „what if“ with the lost steel 4-piece bonus, smith icon tooltip „Stahlhelm +5“ without
+  compare, duplicate spirit pack merge keeps +5 / ruby. g13 §8: pick offers locked by engram (canBuy, buy, disabled card button),
+  ore / ingot prices, gem chance per damage (pinned random), vein respawn 240 / 660 / 1320 s. g14 §14–16: one XP share (rider 50 %,
+  bite + rider kill 60 %), griffin glide off a sea cliff (no hovering), wild glide-leap landing gap over level ground, nameplate font /
+  span / distance factor; the thunder-glide slope now needs ≥ 5 m drop in the first 32 m (a flat start ended glides < 1.5 s).
+  g15 §10–13: Ctrl tap vs Ctrl + wheel, long Ctrl hold, Shift+wheel, 3-notch flick, trackpad stream, pinch, Ctrl-wheel over HUD /
+  panel, Alt + blur → pause, Alt releases LMB, drop amounts, bag eviction by day / open modal, drop facing a wall. g16: stance chip
+  font sizes, companion panel hidden under a modal, build mode with 4 status badges + an elemental with a long name, beast shots wait
+  for the nameplate. s3: one step after the Ctrl keyup (roll on release).

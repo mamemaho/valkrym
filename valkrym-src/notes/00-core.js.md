@@ -276,3 +276,104 @@ item / dungeon / tree texts found verbatim in the contract, icon list (42 passiv
 - Input: `CORE_CHAR_RESERVED` (KeyW A S D E F Q C T R V X K B H M I J N, Tab, Space) never produces a character edge (AZERTY's z sits on KeyW =
   forward and cast slot 0 on every step). A free key whose letter is none of `CORE_SPELL_CHARS` ('zugy') falls back to its US character
   (AZERTY KeyZ 'w' → 'z'). `press(code, ch)` (programmatic) is unchanged.
+
+## v6 (§23.2–§23.8: Ausrüstung, Bergbau, Reittiere & Bestien, Inventar-Komfort) — core
+
+### New shared top-level names
+`GEAR, ORES, MOUNT_ABILITIES, STANCES` (read-only by convention, not frozen; placed after `RUNE_DUNGEONS`). Private helpers:
+`CORE_makeSlot(id, count, up, gem)`, `CORE_instWeight(s)` (Inventory), `CORE_hasOwn`, `CORE_item(id)` (ITEMS lookup that never returns an
+`Object.prototype` member), `CORE_r6` (6-decimal rounding), `CORE_GEAR_FLAT`, `CORE_GEAR_TMP`, `CORE_GEAR_CI` (scratch objects), IIFE
+`CORE_finalizeGear` (self-check). `CORE_TYPE_ORDER` += `barding 5.5`, `gem 8.2`.
+
+### `GEAR` (§23.2) — every listed field and helper, plus
+- `GEAR.CHECK` — console-free self-check of the v6 tables (`[]` = all fine; read it in tests): unique item names, rarity values, set members
+  ↔ `ITEMS[id].set` both ways, mats exist, gear has a slot and stack 1, saddle/barding species exist, ghost icons fit their slot, gem items/fx,
+  legendary rarity, pick names per tier, recipe ↔ engram ↔ piece links both ways (each recipe in exactly one engram), cost items exist,
+  `ORES[t].ore` items, creature saddles/trophies/drops/levels, every `ELEMENTALS` row has every field, `MOUNT_ABILITIES` species exist.
+- `GEAR.fmtStat(k, v)` (UI helper, optional): `'+27 %'`, `'−3 %'` (U+2212), `'+30'`, `'+15 kg'`, `'+0,5/s'` (STAT_UNIT, German comma).
+- **`compute` — set `armorPct` multiplies only the armour of the armour slots; the shield's own armour is added afterwards.** §23.2.1 rule 4
+  read literally would give 0.59 × 1.2 = 0.708 for steel set + steel_shield; the binding test number of §23.21 (g12) is
+  `0.56 × 1.2 + 0.03 = 0.702`, which this rule reproduces exactly. Same for iron: `0.48 × 1.1 + 0.02 = 0.548`.
+- `compute` ignores an id worn in the wrong slot (`GEAR.slotOf(id) !== slot`), tolerates `equip/meta/held = null`, reuses `out.sets`
+  (counts reset to 0 for every set key), creates a fresh `out.bonuses` array per call (`[{ set, need, on, text }]`, every tier of every set
+  with ≥ 1 piece), rounds every stat to 6 decimals (so 0.702 compares exactly). Clamps as specified; the armour cap stays with the consumer.
+- `itemStats`: also writes `out.weaponDmg = 0` for non-weapons (safe when `out` is reused); `up` counts only for upgradable ids, a gem only
+  for socketable ids; `armor` for every item with an `armor` field (barding too — compute never sees barding); `block` (shields)
+  `min(0.95, block + 0.015·up)`; `cold` = item `cold`, else `warm: true` → 1; flat fields `staminaRegen, mana, speed` (+ any of hpRegen,
+  spellDmg, manaRegen, maxStamina, carry, melee, blockStamina if an item ever carries them); never the weapon's base `dmg`.
+- `cleanInst(id, up, gem, out?)`: `up` is floored; > 5 clamps to 5 (not dropped); non-numeric / ≤ 0 → 0. Optional `out` is filled instead
+  of a new object. `slotCopy` validates only slots with instance data (plain slots → `{ id, count }` without extra fields).
+- `upCost('leather_helm', 2)` → `{ mat: 'hide', n: 9, silver: 200 }` (non-ingot × 3); steel_helm silver 150/300/600/1050/1800, ingots 2/3/5/8/12.
+
+### Inventory instance data (§23.3)
+- Slot objects `{ id, count }` + `up` / `gem` only when set (`CORE_makeSlot`). `add(id, n, inst)`: if `inst` carries instance data that
+  survives `cleanInst`, every new slot gets it and no stack is topped up; if validation strips everything (e.g. `up` on wood) it is a plain add
+  (tops up as usual). Plain adds top up only stacks without instance data.
+- `addSlot(s)`, `putAt(i, s)` (empty slot only; stores `GEAR.slotCopy(s, floor(count))`; unknown id / count ≤ 0 → false; currency with a
+  wallet → paid into the wallet, returns true), `touch()`.
+- `removeAt` returns `GEAR.slotCopy(s, taken)`; `transferTo` → `other.add(s.id, n, s)`; `move` merges only `sameStack && !hasInst(a)` and
+  stack > 1, else swaps the objects (an instance slot keeps its identity).
+- `_removeRaw`: plain slots back-to-front first; then instance slots by `up·2 + (gem ? 1 : 0)` ascending (lowest `up` first, unsocketed
+  before socketed, ties → back first).
+- `sort(from, mode)`: plain stacks merge per id; instance slots and unknown ids stay as their own objects (unknown ids are never split);
+  comparator per §23.3 (`'type'` / `'rarity'`), ties keep the previous order (stable sort). `spaceFor` skips instance slots for top-ups
+  (no effect: gear is stack 1).
+- `serialize` → `GEAR.slotCopy` per slot (extra fields such as `_fill` are not saved). `deserialize` accepts `{ id, count, up?, gem? }` and
+  `[id, count]` (no instance), validates through `cleanInst`; overflow of instance entries goes into free slots only (never merged).
+
+### Items / recipes / engrams / eras (§23.4, §23.5)
+- All ids, names, stats, weights, rarities, sets, mats, tiers, descs exactly as the tables (checked by a scratch parser against CONTRACT.md:
+  1031 field checks, 0 differences; all new descs found verbatim in §23). Groups: ores/ingots/gems/trophies after `mammoth_tusk`; picks after
+  `iron_pick`; shields after `round_shield`, new armour after `iron_helmet`; saddles after `mammoth_saddle`, then a mount-armour block.
+- **Colours** of armour pieces, shields and talismans are not in the contract (only resources/picks/saddles): chosen by tier (leather
+  browns, bronze `#c9893f…`, iron `#7d8690…`, steel `#cfd6e0…`, rune blues, legendary gold/white/green).
+- Recipes: 41 new (4 furnace + 37 workbench), every one in exactly one engram. Legendary items, gems, trophies: no recipe.
+- `ERAS[2].desc` changed, era 5 appended. Engrams: existing ones got the extra recipes; `e_rune_altar.desc` changed; 12 new engrams appended
+  after the last engram of their era (era order of the table stays monotonic).
+- **Engram costs: 116 → 194.** Points `3 + ⌊L/2⌋` per level-up: 184 at L22, 198 at L23 → everything unlockable at level 23 (highest engram
+  level 20). The §4.7 sentence („a level-15 character …“) in CONTRACT.md is not core's file — orchestrator: please update it.
+
+### Creatures / elementals / abilities / stances (§23.7)
+- `bags` on the six old species (12/12/12/16/20/30). Six new species after `mammoth` with every field of the table + `levels`, `spawn`,
+  flags, `trophy`, drops (`chance` for sabre_fang 0.6 and rune_ore 0.5), descs; `ability` = the `MOUNT_ABILITIES` kind.
+- `ELEMENTALS`: every row has `elemName, nature, rune, rideable`; mammoth ability „Blitz-Stampfer“, wolf „Schattensprung“; six new rows
+  (troll `rideable: false`). `sabretooth.freeGallop = false` (only the fire horse gallops for free).
+- `ORES`, `MOUNT_ABILITIES`, `STANCES` verbatim.
+
+### Input (§23.8)
+- `wheelZoom`: wheel events with `ctrlKey || metaKey` (trackpad pinch) add their sign here, plain events to `wheel`; `endFrame` / `reset`
+  zero both. The `_onGameSurface` early return and `preventDefault` stay as before.
+- `cursorFree` via `_syncCursorFree(relock)`: called on Alt keydown, on any keyup while free, in `endFrame` (so it also turns on when gameplay
+  resumes while Alt is still held, and off as soon as `gameplay()` turns false), and from `_releaseAll` (blur / hidden tab). On: `exitLock()`
+  (self-unlock; the `_selfUnlock` branch skips the re-lock while `cursorFree`; never `openPause`). Off: `requestLock()` only when gameplay
+  continues, the pointer is not locked and the tab is visible — **not on blur** (a lock request without focus only fails; the next canvas click
+  captures as usual). `reset()` clears `cursorFree` without re-lock. A lock granted late while the cursor is free is handed straight back.
+  While free: mousedown on the game surface returns before recording / `requestLock`; mousemove deltas are not accumulated.
+
+### SaveFormat
+Unchanged (§23.20: every v6 addition lives inside existing sections).
+
+### Verified (v6)
+- `node tools/check.mjs src/00-core.js` OK.
+- Scratch node scripts loading the real fragment with a stubbed THREE (`scratchpad/v6-core/verify.cjs`, `tables.cjs`, `descs.cjs`, `el.cjs`):
+  534 assertions pass — no console output on load, `MAGIC.CHECK = []`, `GEAR.CHECK = []`, set members ↔ items, recipe/engram links, engram
+  total 194 (all unlockable at L23, not at L22), g12 numbers (steel set + steel_shield + silver_ring → armor 0.702, block 0.82, melee 0.20,
+  staminaRegen 0.10, mana 20; 1 piece → no bonus, 2 → +0.10; bronze 4 → maxStamina 0.15 / carry 15; rune 5 → spellDmg/manaRegen 0.25,
+  mana 100; helm +5 → ×1.40; sapphire talisman +30 mana; held ruby +0.10 dmg), upCost rows, cleanInst/slotCopy/sameStack/hasInst/instKey
+  edge cases, Inventory round trips (add/addSlot/putAt/removeAt/move/transferTo/_removeRaw order/sort type+rarity/serialize/deserialize incl.
+  overflow, v1 `[id, count]`, junk entries), hotbar preference of gems/barding.
+
+## v6 final fix
+- **Wheel** (InputManager): `deltaY`, else `deltaX` with Shift (Shift+wheel arrives as horizontal scroll — Shift is sprint).
+  An event with `deltaMode ≥ 1` or `|delta| ≥ 50` is one notch (±1 in `wheelStep`); small pixel deltas (trackpad / momentum) step at
+  once at the start of a gesture (> 200 ms after the last small event, or reversed), then once per 100 px (`_wheelPx`). The raw `wheel` keeps
+  its old meaning (sum of the signs of all plain events; build mode reads it and throttles itself — s5 / r15); the hotbar reads `wheelStep`. Ctrl / Cmd
+  events: notch = ±1 in `wheelZoom`, pixel = `clamp(d / 40, −1, 1)` (pinch scales with its size). Ctrl / Cmd wheel events call
+  `preventDefault` whenever the game runs (also over panels → never a browser page zoom); they count only on the game surface or,
+  during gameplay, over `#hud` / `#hud-tr` (`CORE_inHud`, free cursor over a HUD widget — plain wheel there steps the hotbar too).
+- **`ctrlWheelUsed`** (read-only): set by a Ctrl wheel while Ctrl is held, cleared by the next Ctrl keydown → 40-player rolls on a
+  Ctrl *tap's release* only when it is false.
+- **Free cursor**: turning it on or off releases held mouse buttons (`_releaseMouse`: Mouse0–2 → `_released`). Focus loss / hidden
+  tab while the cursor is free and `gameplay()` → `ui.openPause()` (+ Escape mute 300 ms), like the lock loss of v1–v5.
+- `ORES.ore_silver.respawn = 660`, `ORES.ore_rune.respawn = 1320` (s; 20-world `_kill`), `CORE_GEM_REF_DMG = 15` (gem roll per
+  15 damage applied).

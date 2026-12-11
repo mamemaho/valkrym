@@ -585,7 +585,7 @@ await sec('frost', async () => {
     P.camPitch = 0.1;
   }
   killPins(); keep();
-  // avatar: iron armour 0.42 → 100 dmg costs 58; with the avatar (0.42 · 1.5 + 0.1 = 0.73) only 27
+  // avatar (v6 §23.4: iron_armor rebalanced 0.42 → 0.24): 100 dmg costs 76; with the avatar (0.24 · 1.5 + 0.1 = 0.46) only 54
   G.debug.give('iron_armor', 1);
   const eq = P.equipFromInventory(G.inv.firstIndexOf('iron_armor'));
   adv(0.5); keep();
@@ -593,11 +593,11 @@ await sec('frost', async () => {
   adv(1); G.debug.manaFull();
   const c2 = CASTS.length;
   keyAs('KeyZ', 'y');
-  INFO.avatar = { eq, body: P.equip.body, base: r2(base), cast: castIds(c2), left: r2(M.effects.avatar.left), armor: r2(M.armorMod(0.42)) };
+  INFO.avatar = { eq, body: P.equip.body, base: r2(base), cast: castIds(c2), left: r2(M.effects.avatar.left), armor: r2(M.armorMod(0.24)) };
   ok('avatar by Y (QWERTZ): 15 + 3 s (Ymirs Herz)', castIds(c2).join() === 'avatar' && near(M.effects.avatar.left, 18, 0.15), INFO.avatar);
   const lostAv = CB.damagePlayer(100); keep();
   INFO.avatar.lostAv = r2(lostAv);
-  ok('iron armour (0.42): 100 dmg → 58 lost; with the avatar armour 0.73 → 27 lost', eq && near(base, 58, 1e-6) && near(lostAv, 27, 1e-6) && near(M.armorMod(0.42), 0.73, 1e-9), INFO.avatar);
+  ok('iron armour (0.24): 100 dmg → 76 lost; with the avatar armour 0.46 → 54 lost', eq && near(base, 76, 1e-6) && near(lostAv, 54, 1e-6) && near(M.armorMod(0.24), 0.46, 1e-9), INFO.avatar);
   step(2); await fshot('g9-avatar');
   // 3 lances within 0.9 s (no cooldown, no GCD, ≥ 0.4 s apart since the final balance fix), cost × 0.75: round(10 · 0.96 · 0.75) = 7
   P.camPitch = 0.05; step(1);
@@ -704,16 +704,17 @@ await sec('spirit', async () => {
   wait(19); step(10);
   INFO.ravensEnd = { vis: ravensVis(), left: M.effects.ravens.left, eff: M.activeEffects().map((e) => e.id) };
   ok('ravens: all hidden after the effect', INFO.ravensEnd.vis === 0 && M.effects.ravens.left === 0 && !INFO.ravensEnd.eff.includes('ravens'), INFO.ravensEnd);
-  // final fix: self buffs are refused in the saddle (the mounted damage branch bypasses H1–H3); heal still works
+  // v6 (§23.11): every spell casts from every mount — self buffs too (Frostschild / Dornen-Aura protect the mount via H1/H3)
   {
     const horse = G.debug.tame('horse', 3, 0); step(2);
     if (horse) { horse.saddled = true; CR.mount(horse); step(3); }
     M.cooldowns.thorns = 0; M.cooldowns.heal = 0; adv(0.6);
     const pr = probe(() => keyAs('KeyU', 'u'));
-    INFO.mounted = Object.assign({ mount: !!P.mount }, pr);
-    ok('final: mounted → Dornen-Aura refused „Im Sattel hält dieser Zauber nicht – steig zuerst ab.“, mana unchanged', !!P.mount && pr.casts.length === 0 && pr.dMana === 0 && pr.notes.includes('warn:Im Sattel hält dieser Zauber nicht – steig zuerst ab.') && M.effects.thorns.left === 0, INFO.mounted);
+    INFO.mounted = Object.assign({ mount: !!P.mount, thorns: r2(M.effects.thorns.left) }, pr);
+    ok('v6: mounted → Dornen-Aura casts from the saddle (mana spent, no „Im Sattel …“ refusal)', !!P.mount && pr.casts.join() === 'thorns' && pr.dMana < 0 && !pr.notes.some((n) => /Im Sattel/.test(n)) && M.effects.thorns.left > 0, INFO.mounted);
+    adv(0.6);                                                     // past the 0.5 s GCD of the aura
     const pr2 = probe(() => keyAs('KeyY', 'z'));
-    ok('final: mounted → Heilende Runen still casts', pr2.casts.join() === 'heal', pr2);
+    ok('v6: mounted → Heilende Runen casts too', !!P.mount && pr2.casts.join() === 'heal', pr2);
     if (P.mount) { CR.dismount(); step(3); }
   }
 });

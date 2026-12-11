@@ -7,7 +7,7 @@
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // Tuning
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-const CRF_MAX_LEVEL = 60;             // character level cap (everything is affordable at ~16)
+const CRF_MAX_LEVEL = 60;             // character level cap (everything is affordable at ~23 — v6: engram total 194)
 const CRF_MAX_SKILL = 25;             // skill level cap (contract: 1..25)
 const CRF_STATION_RANGE = 8;          // metres: a crafting station counts as "near"
 const CRF_XP_BASE = 40;               // xpForLevel(l) = round(40 × l^1.55)
@@ -74,12 +74,20 @@ const CRF_TRADER_DEFS = {
   smith: {
     name: 'Brokk Eisenfaust', title: 'Waffenschmied', icon: 'npc_smith',
     greeting: 'Eisen lügt nicht, Fremder. Leg dein Silber auf den Amboss – oder bring mir Erz, Leder und Pelze.',
-    buys: { iron_ore: 3, iron_ingot: 10, hide: 3, fur: 4, wolf_pelt: 14, bear_pelt: 40 },
+    buys: { iron_ore: 3, iron_ingot: 10, hide: 3, fur: 4, wolf_pelt: 14, bear_pelt: 40,
+            // v6 (§23.15): ores, ingots, gems and beast trophies
+            // (final fix: silver / rune ore 3 / 5 instead of 6 / 12 — one rune vein was worth twice an iron pick; every ingot
+            // is now worth at least its ore: bronze 10 ≥ 2 copper + tin, steel 24 ≥ 2 iron ingots, rune 30 ≥ 2 rune ore + silver ingot)
+            copper_ore: 3, tin_ore: 3, silver_ore: 3, rune_ore: 5, bronze_ingot: 10, steel_ingot: 24, silver_ingot: 15,
+            rune_ingot: 30, gem_ruby: 60, gem_sapphire: 60, gem_emerald: 60, sabre_fang: 35, griffin_feather: 25 },
     offers: [
       { give: { spear: 1 }, price: 35 },
       { give: { round_shield: 1 }, price: 70 },
       { give: { iron_axe: 1 }, price: 150 },
-      { give: { iron_pick: 1 }, price: 150 },
+      // final fix: a pick is sold only once its engram is learnt (no skipping the bronze / iron tier gates by silver)
+      { give: { iron_pick: 1 }, price: 150, engram: 'e_iron_tools' },
+      { give: { bronze_pick: 1 }, price: 120, engram: 'e_bronze_tools' },     // v6 (§23.15)
+      { give: { iron_shield: 1 }, price: 160 },     // v6 (§23.15)
       { give: { war_axe: 1 }, price: 190 },
       { give: { iron_sword: 1 }, price: 280 },
       { give: { iron_helmet: 1 }, price: 180 },
@@ -97,6 +105,13 @@ const CRF_TRADER_DEFS = {
       { give: { horse_saddle: 1 }, price: 240 },
       { give: { bear_saddle: 1 }, price: 480 },
       { give: { mammoth_saddle: 1 }, price: 950 },
+      // v6 (§23.15): beast saddles and the iron horse barding
+      { give: { elk_saddle: 1 }, price: 520 },
+      { give: { iceboar_saddle: 1 }, price: 560 },
+      { give: { sabretooth_saddle: 1 }, price: 700 },
+      { give: { panther_saddle: 1 }, price: 700 },
+      { give: { griffin_saddle: 1 }, price: 1400 },
+      { give: { horse_armor: 1 }, price: 900 },
       { id: 'bundle_narco', give: { narco_berries: 15 }, price: 45, name: 'Narkosebeeren-Bündel (×15)',
         desc: 'Ein Leinenbeutel voll dunkler Beeren – genug Sud für eine Betäubungskeule oder eine Handvoll Betäubungspfeile.' },
       { id: 'bundle_wood', give: { wood: 40 }, price: 60, name: 'Holzbündel (×40)',
@@ -201,7 +216,17 @@ const CRF_QUEST_POOL = {
       many: 'Erlege {n} Nordische Bären. Zwei Holzfäller sind nicht aus dem Wald zurückgekehrt.' },
     { target: 'mammoth', min: 10, w: 0.8, lo: 1, hi: 1, step: 1, s: [0, 480], x: [0, 400], title: 'Riese der Tundra',
       one: 'Erlege ein Wollmammut. Sein Elfenbein soll den Hochsitz des Jarls schmücken.',
-      many: 'Erlege {n} Wollmammuts. Ihr Elfenbein soll den Hochsitz des Jarls schmücken.' }
+      many: 'Erlege {n} Wollmammuts. Ihr Elfenbein soll den Hochsitz des Jarls schmücken.' },
+    // v6 (§23.15): the new beasts (entries are skipped while core does not know the species)
+    { target: 'elk', min: 6, w: 1.5, lo: 1, hi: 2, step: 1, s: [80, 70], x: [90, 70], title: 'Der Herr des Waldes',
+      one: 'Erlege einen Urzeit-Elch. Sein Geweih soll über dem Tor des Langhauses hängen.',
+      many: 'Erlege {n} Urzeit-Elche. Ihre Geweihe sollen über dem Tor des Langhauses hängen.' },
+    { target: 'iceboar', min: 8, w: 1.3, lo: 1, hi: 2, step: 1, s: [90, 80], x: [100, 80], title: 'Eis und Hauer',
+      one: 'Erlege einen Gepanzerten Eis-Keiler. Er hat in der Tundra einen Schlitten samt Zugpferd zertrampelt.',
+      many: 'Erlege {n} Gepanzerte Eis-Keiler. Sie zertrampeln in der Tundra Schlitten und Zugpferde.' },
+    { target: 'sabretooth', min: 12, w: 1, lo: 1, hi: 2, step: 1, s: [150, 120], x: [140, 110], title: 'Fänge aus dem Hochland',
+      one: 'Erlege einen Säbelzahntiger. Ein Einzelgänger lauert den Händlern auf dem Hochlandpfad auf.',
+      many: 'Erlege {n} Säbelzahntiger. Sie lauern den Händlern auf dem Hochlandpfad auf.' }
   ],
   gather: [
     { target: 'wood', min: 1, w: 3, lo: 25, hi: 60, step: 5, s: [30, 0.8], x: [40, 1], title: 'Pfähle für die Palisade',
@@ -221,7 +246,14 @@ const CRF_QUEST_POOL = {
     { target: 'fur', min: 4, w: 2, lo: 6, hi: 10, step: 1, s: [50, 8], x: [60, 8], title: 'Felle gegen den Frost',
       many: 'Bringe {n} Fell zum Queststein. Die Ruderer brauchen warme Mäntel für die Fahrt nach Norden.' },
     { target: 'iron_ore', min: 4, w: 2, lo: 10, hi: 20, step: 5, s: [60, 5], x: [70, 5], title: 'Erz für die Esse',
-      many: 'Bringe {n} Eisenerz zum Queststein. Der Schmied braucht Nachschub für Nieten und Klingen.' }
+      many: 'Bringe {n} Eisenerz zum Queststein. Der Schmied braucht Nachschub für Nieten und Klingen.' },
+    // v6 (§23.15): ores of the new veins
+    { target: 'copper_ore', min: 4, w: 2, lo: 10, hi: 20, step: 5, s: [50, 4], x: [60, 4], title: 'Kupfer für die Bronzegießer',
+      many: 'Bringe {n} Kupfererz zum Queststein. Brokk will Bronze gießen – für Beschläge, Spangen und Helme.' },
+    { target: 'tin_ore', min: 4, w: 2, lo: 10, hi: 20, step: 5, s: [50, 4], x: [60, 4], title: 'Zinn aus den Küstenfelsen',
+      many: 'Bringe {n} Zinnerz zum Queststein. Ohne Zinn wird aus Kupfer niemals Bronze.' },
+    { target: 'silver_ore', min: 10, w: 1.5, lo: 8, hi: 16, step: 4, s: [70, 8], x: [80, 7], title: 'Silber für die Runenschmiede',
+      many: 'Bringe {n} Silbererz zum Queststein. Der Runen-Gelehrte braucht reines Silber für seine Gravuren.' }
   ],
   tame: [
     { target: 'boar', min: 1, w: 3, lo: 1, hi: 1, step: 1, s: [0, 120], x: [0, 120], title: 'Ein Keiler für den Pferch',
@@ -248,7 +280,29 @@ const CRF_REGIONS = { forest: 'in den Wäldern', tundra: 'in der Tundra', mounta
 const CRF_RUMOR_FLAVOR = {
   wolf: 'Sein Geheul lässt selbst das eigene Rudel verstummen.',
   bear: 'Seine Pranken haben schon drei Jäger das Leben gekostet.',
-  mammoth: 'Unter seinem Tritt bebt die halbe Tundra.'
+  mammoth: 'Unter seinem Tritt bebt die halbe Tundra.',
+  // v6: the new beasts (creatures may hand them out as rumour targets, §23.14.1)
+  elk: 'Sein Geweih ist breiter als ein Langschiff.',
+  sabretooth: 'Seine Fänge sind so lang wie ein Sax.',
+  panther: 'Man sieht ihn nicht – man hört nur, wie die Vögel verstummen.',
+  griffin: 'Sein Schrei fährt über die Gipfel wie ein Wintersturm.',
+  iceboar: 'Sein Eispanzer bricht jede Speerspitze.',
+  troll: 'Wo er geht, rollen die Felsen den Hang hinab.'
+};
+
+// v6 (§23.15): smith service — upgrades +1…+5 and gem sockets at Brokk (village npc id 'smith').
+const CRF_SMITH_RANGE = 6;            // metres (horizontal) to the smith
+const CRF_SMITH_TEXT = {
+  far: 'Nur beim Waffenschmied in Kattegat.',
+  none: 'Kein Gegenstand.',
+  notUpgradable: 'Dieser Gegenstand lässt sich nicht aufwerten.',
+  max: 'Bereits auf +5 aufgewertet.',
+  notSocketable: 'In diesen Gegenstand lässt sich kein Edelstein sockeln.',
+  full: 'Der Sockel ist belegt – entferne zuerst den Edelstein.',
+  unknownGem: 'Unbekannter Edelstein.',
+  noGemAny: 'Du besitzt keinen Edelstein.',
+  empty: 'Der Sockel ist leer.',
+  space: 'Kein Platz im Gepäck.'
 };
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -337,6 +391,7 @@ function CRF_buildTrader(id) {
       price: o.price, priceText: CRF_money(o.price), give: Object.assign({}, o.give)
     };
     if (o.needs) { offer.needs = Object.assign({}, o.needs); offer.needsText = formatCost(o.needs); }
+    if (typeof o.engram === 'string' && CRF_own(ENGRAMS, o.engram)) offer.engram = o.engram;   // final fix: sold once learnt
     t.offers.push(offer);
   }
   return t;
@@ -380,6 +435,81 @@ function CRF_fits(inv, cost, mult, outId, outCount) {
   return space >= outCount;
 }
 
+// v6: is the core GEAR table (with the helpers the smith service needs) there?
+function CRF_gearOk() {
+  return typeof GEAR !== 'undefined' && !!GEAR && typeof GEAR.upCost === 'function' && typeof GEAR.itemStats === 'function' &&
+    typeof GEAR.upgradable === 'function' && typeof GEAR.socketable === 'function';
+}
+
+// v6: a smith reference → normalised { where: 'inv', idx } | { where: 'equip', slot } | null.
+// Accepts the contract's objects and the UI's data-ref strings ('inv:12', 'equip:body').
+function CRF_smithRef(ref) {
+  let where = null, key = null;
+  if (typeof ref === 'string') {
+    const m = /^(inv|equip)[:.](.+)$/.exec(ref);
+    if (!m) return null;
+    where = m[1]; key = m[2];
+  } else if (ref && typeof ref === 'object') {
+    where = ref.where; key = where === 'inv' ? ref.idx : ref.slot;
+  } else return null;
+  if (where === 'inv') {
+    const idx = Math.floor(Number(key));
+    const inv = G.inv;
+    if (!inv || !(idx >= 0) || idx >= inv.size) return null;
+    return { where: 'inv', idx };
+  }
+  if (where === 'equip') {
+    const slots = CRF_gearOk() && Array.isArray(GEAR.SLOTS) ? GEAR.SLOTS : null;
+    if (typeof key !== 'string' || (slots && slots.indexOf(key) < 0)) return null;
+    return { where: 'equip', slot: key };
+  }
+  return null;
+}
+
+// v6: what a normalised smith reference points at → { ref, id, up, gem, obj } | null (obj = the live inventory slot).
+function CRF_smithItem(r) {
+  if (!r) return null;
+  if (r.where === 'inv') {
+    const inv = G.inv, s = inv && inv.slots ? inv.slots[r.idx] : null;
+    if (!s || !CRF_own(ITEMS, s.id)) return null;
+    return { ref: r, id: s.id, up: s.up | 0, gem: typeof s.gem === 'string' ? s.gem : null, obj: s };
+  }
+  const p = G.player;
+  if (!p || !p.equip || !CRF_own(p.equip, r.slot)) return null;
+  const id = p.equip[r.slot];
+  if (typeof id !== 'string' || !CRF_own(ITEMS, id)) return null;
+  const m = p.equipMeta && p.equipMeta[r.slot] ? p.equipMeta[r.slot] : null;
+  return { ref: r, id, up: m ? m.up | 0 : 0, gem: m && typeof m.gem === 'string' ? m.gem : null, obj: null };
+}
+
+// v6: writes new instance data (upgrade level / gem) into what a smith reference points at.
+function CRF_smithApply(it, up, gem) {
+  if (it.ref.where === 'inv') {
+    const s = it.obj;
+    if (up > 0) s.up = up; else delete s.up;              // defaults are omitted (§23.3)
+    if (gem) s.gem = gem; else delete s.gem;
+    if (G.inv && typeof G.inv.touch === 'function') G.inv.touch();
+    else CRF_emit('invChanged', G.inv);
+    return;
+  }
+  const p = G.player;
+  if (p && typeof p.setEquipMeta === 'function' && p.setEquipMeta(it.ref.slot, up, gem)) return;
+  // fallback (older player module): mutate the meta object and tell everybody
+  if (p && p.equipMeta) {
+    const m = p.equipMeta[it.ref.slot] || (p.equipMeta[it.ref.slot] = { up: 0, gem: null });
+    m.up = up > 0 ? up : 0; m.gem = gem || null;
+    if (typeof p._updateGear === 'function') { try { p._updateGear(true); } catch (e) { /* recomputed on the next frame */ } }
+    else p._gearDirty = true;
+  }
+  CRF_emit('equipChanged', it.ref.slot);
+}
+
+// v6: "Rohen Rubin" — accusative of a gem name for „Du besitzt keinen …“.
+function CRF_gemAcc(id) {
+  const n = itemName(id);
+  return n.indexOf('Roher ') === 0 ? 'Rohen ' + n.slice(6) : n;
+}
+
 // XP for one execution of a recipe: the table value, or (fallback) an estimate from the recipe's complexity.
 function CRF_recipeXP(r) {
   if (!r) return 0;
@@ -411,6 +541,14 @@ class CraftingAndSkillSystem {
     this.maxSkillLevel = CRF_MAX_SKILL;
     this._statsFromSave = false;      // a save told us the invested stat points → we may re-apply them to the player
     this._inited = false;
+    // v6 (§23.15) attribute sync: statSpent is the truth (+ gear). `_statsKnown` false = an old save without `stats`
+    // (statSpent is then derived once from the player's restored attributes). Values written by somebody else
+    // (tests / debug: `P.attr.carry = 50000`) are kept as an offset across re-syncs (`_attrOff`, in "base" space).
+    this._statsKnown = true;
+    this._loadSync = false;           // between deserialize() and 'loaded': attribute writes of the player are not offsets
+    this._attrW = { maxHp: NaN, maxStamina: NaN, melee: NaN, carry: NaN };   // what the last sync wrote
+    this._attrM = { maxHp: 1, maxStamina: 1, melee: 1, carry: 1 };           // multiplier used for it
+    this._attrOff = { maxHp: 0, maxStamina: 0, melee: 0, carry: 0 };
 
     // XP tables (index = level): need[l] = xp from l to l+1; cumulative[l] = total xp required to reach level l.
     this._xpNeed = new Float64Array(CRF_MAX_LEVEL + 2);
@@ -472,6 +610,8 @@ class CraftingAndSkillSystem {
     this.crafted = {};
     this.lastReason = '';
     this._statsFromSave = false;
+    this._statsKnown = true;
+    for (const k in this._attrOff) this._attrOff[k] = 0;
     // v2: empty purse, no buffs, the three starter quests
     this.silver = 0;
     for (let i = 0; i < CRF_BUFF_IDS.length; i++) { this.buffs[CRF_BUFF_IDS[i]] = 0; this._buffTotal[CRF_BUFF_IDS[i]] = 0; }
@@ -486,12 +626,16 @@ class CraftingAndSkillSystem {
     if (this._inited) return;
     this._inited = true;
     this._syncNpcNames();
+    // v6: the attributes as they are now count as "written by us" (no offset for the constructor defaults)
+    const pa = G.player && G.player.attr;
+    if (pa) for (const k in this._attrW) if (Number.isFinite(pa[k])) this._attrW[k] = pa[k];
     const ev = G.events;
     if (!ev) return;
     // After a save was applied (in whatever order the systems were restored) make sure the player's attributes
-    // match the invested stat points; quests are re-evaluated against the restored bag.
+    // match the invested stat points (+ gear, v6); quests are re-evaluated against the restored bag.
     ev.on('loaded', () => {
-      if (this._statsFromSave) this._syncPlayerStats();
+      this._syncPlayerStats();
+      this._loadSync = false;
       this._checkQuests(true);
       // the rumour trail is saved by the creatures; the innkeeper's words are re-told from it (creatures load last)
       const cs = G.creatures, t = !this.lastRumor && cs && typeof cs.rumorTarget === 'function' ? cs.rumorTarget() : null;
@@ -695,14 +839,17 @@ class CraftingAndSkillSystem {
     if (!p || !p.attr) { this.lastReason = 'Kein Charakter'; return false; }
     const attr = p.attr;
     const cur = Number.isFinite(attr[def.key]) ? attr[def.key] : def.base;
-    attr[def.key] = Math.round((cur + def.inc) * 1000) / 1000;        // kills float drift of repeated +0.08
+    if (!this._statsKnown) this._deriveStats(attr);
     this.statPoints--;
     this.statSpent[def.id]++;
+    // v6: written through the sync (statSpent + gear: the bronze set's +15 % stamina also scales the new point)
+    this._syncPlayerStats();
+    const gained = Number.isFinite(attr[def.key]) ? attr[def.key] - cur : def.inc;
     // the new capacity is immediately usable
     if (def.id === 'hp') {
-      if (!p.dead && typeof p.heal === 'function') p.heal(def.inc);
+      if (!p.dead && typeof p.heal === 'function' && gained > 0) p.heal(gained);
     } else if (def.id === 'stamina') {
-      if (typeof p.stamina === 'number' && Number.isFinite(p.stamina)) p.stamina = Math.min(attr.maxStamina, p.stamina + def.inc);
+      if (typeof p.stamina === 'number' && Number.isFinite(p.stamina) && gained > 0) p.stamina = Math.min(attr.maxStamina, p.stamina + gained);
     }
     this.lastReason = '';
     CRF_sound('ui');
@@ -742,16 +889,49 @@ class CraftingAndSkillSystem {
 
   statIds() { return CRF_STAT_IDS.slice(); }
 
-  // Writes base + invested points into G.player.attr (used after loading).
+  // v6 (§23.15): public alias — 40-player calls it whenever the worn gear changed (and after its deserialize).
+  syncPlayerStats() { this._syncPlayerStats(); }
+
+  // Writes base + invested points into G.player.attr (after loading, after spending a point, on every gear change).
+  // v6: maxStamina = round((base + inc·spent) × (1 + gear.maxStamina)), carry = base + inc·spent + gear.carry
+  // (gear = G.player.gear); maxHp / melee unchanged (combat adds gear.melee itself). hp / stamina are clamped.
   _syncPlayerStats() {
     const p = G.player;
     if (!p || !p.attr) return;
+    const a = p.attr, w = this._attrW, mul = this._attrM, off = this._attrOff;
+    if (!this._statsKnown) this._deriveStats(a);
+    const gear = p.gear && typeof p.gear === 'object' ? p.gear : null;
+    let gS = gear ? Number(gear.maxStamina) : 0, gC = gear ? Number(gear.carry) : 0;
+    if (!Number.isFinite(gS) || gS < -0.9) gS = 0;
+    if (!Number.isFinite(gC)) gC = 0;
+    for (let i = 0; i < CRF_STAT_IDS.length; i++) {
+      const def = CRF_STATS[CRF_STAT_IDS[i]], key = def.key;
+      const m = key === 'maxStamina' ? 1 + gS : 1;
+      // somebody else wrote the attribute since our last sync (debug / test override): keep that difference
+      if (!this._loadSync && Number.isFinite(w[key]) && Number.isFinite(a[key]) && Math.abs(a[key] - w[key]) > 1e-6) {
+        off[key] += (a[key] - w[key]) / (mul[key] > 0 ? mul[key] : 1);
+      }
+      const base = def.base + def.inc * this.statSpent[def.id] + off[key];
+      let v = key === 'maxStamina' ? Math.round(base * m) : (key === 'carry' ? base + gC : base);
+      v = Math.round(v * 1000) / 1000;                                   // kills float drift of repeated +0.08
+      const min = key === 'melee' ? 0.1 : 1;
+      if (!(v >= min)) v = min;
+      a[key] = v; w[key] = v; mul[key] = m;
+    }
+    if (typeof p.hp === 'number' && p.hp > a.maxHp) p.hp = a.maxHp;
+    if (typeof p.stamina === 'number' && p.stamina > a.maxStamina) p.stamina = a.maxStamina;
+  }
+
+  // v6: an old save without `stats`: the invested points are read back once from the player's (restored, gear-free)
+  // attributes, so a later gear sync does not reset them to the base values.
+  _deriveStats(a) {
+    this._statsKnown = true;
+    if (!a) return;
     for (let i = 0; i < CRF_STAT_IDS.length; i++) {
       const def = CRF_STATS[CRF_STAT_IDS[i]];
-      p.attr[def.key] = Math.round((def.base + def.inc * this.statSpent[def.id]) * 1000) / 1000;
+      const v = Number(a[def.key]);
+      this.statSpent[def.id] = Number.isFinite(v) ? CRF_int(Math.round((v - def.base) / def.inc), 0, 9999, 0) : 0;
     }
-    if (typeof p.hp === 'number' && p.hp > p.attr.maxHp) p.hp = p.attr.maxHp;
-    if (typeof p.stamina === 'number' && p.stamina > p.attr.maxStamina) p.stamina = p.attr.maxStamina;
   }
 
   // ── engrams ────────────────────────────────────────────────────────────────────────────────
@@ -974,7 +1154,7 @@ class CraftingAndSkillSystem {
     const made = total - left;
     this.lastReason = '';
 
-    CRF_sound(r.station === 'campfire' ? 'sizzle' : 'craft');
+    CRF_sound(r.station === 'campfire' ? 'sizzle' : (r.station === 'furnace' ? 'smelt' : 'craft'));   // v6: furnace → 'smelt'
     if (made > 0) CRF_notify('+' + made + ' ' + itemName(r.out), 'item');
     if (left > 0) CRF_notify('Inventar voll', 'warn');           // cannot happen (space was simulated) — never fail silently
 
@@ -1104,9 +1284,11 @@ class CraftingAndSkillSystem {
     return inv.freeSlots() >= slots;
   }
 
-  // Allocation-free check: 0 = can be bought, 1 unknown offer, 2 money, 3 materials (`needs`), 4 no space.
+  // Allocation-free check: 0 = can be bought, 1 unknown offer, 2 money, 3 materials (`needs`), 4 no space,
+  // 5 the offer's engram is not learnt yet (final fix).
   _buyBlock(o) {
     if (!o) return 1;
+    if (o.engram && ENGRAMS[o.engram] && !this.unlocked.has(o.engram)) return 5;
     if (this.silver < o.price) return 2;
     const inv = G.inv;
     if (o.needs) {
@@ -1125,6 +1307,10 @@ class CraftingAndSkillSystem {
     const block = this._buyBlock(o);
     if (block === 0) return { ok: true, reason: '', code: 'ok' };
     if (block === 1) return { ok: false, reason: 'Unbekanntes Angebot', code: 'unknown' };
+    if (block === 5) {
+      const e = ENGRAMS[o.engram];
+      return { ok: false, reason: 'Erst mit dem Engramm „' + e.name + '“ (ab Stufe ' + e.level + ')', code: 'engram' };
+    }
     if (block === 2) return { ok: false, reason: CRF_REASON_MONEY, code: 'money' };
     if (block === 3) {
       const miss = {}, inv = G.inv;
@@ -1209,6 +1395,149 @@ class CraftingAndSkillSystem {
     res.gained = 0;
     res.count = 0;
     return res;
+  }
+
+  // ── v6 (§23.15): smith service — upgrades +1…+5 and gem sockets at Brokk Eisenhand ──────────────────
+  // `ref` = { where: 'inv', idx } | { where: 'equip', slot } (also the UI strings 'inv:12' / 'equip:body');
+  // `opts.free` skips the distance check. Refusals are silent results { ok: false, reason, code } (the UI notifies).
+
+  // Horizontal distance ≤ 6 m to the village npc 'smith'.
+  nearSmith() {
+    const p = G.player, pos = p && p.pos;
+    const v = G.world && G.world.village, npcs = v && v.npcs;
+    if (!pos || !Array.isArray(npcs)) return false;
+    for (let i = 0; i < npcs.length; i++) {
+      const n = npcs[i];
+      if (!n || n.id !== 'smith' || !Number.isFinite(n.x) || !Number.isFinite(n.z)) continue;
+      const dx = n.x - pos.x, dz = n.z - pos.z;
+      return dx * dx + dz * dz <= CRF_SMITH_RANGE * CRF_SMITH_RANGE;
+    }
+    return false;
+  }
+
+  _smithFar(opts) { return !(opts && opts.free) && !this.nearSmith(); }
+
+  // Everything the „Aufwerten“ tab shows. Codes in order: far · none · notUpgradable · max · mats · gold.
+  // before / after = GEAR.itemStats objects (after === before when no further level exists).
+  upgradeInfo(ref, opts) {
+    const gearOk = CRF_gearOk();
+    const r = CRF_smithRef(ref), it = CRF_smithItem(r);
+    const res = { ok: false, reason: '', code: '', id: it ? it.id : null, up: it ? it.up : 0, next: null, mat: null, n: 0,
+      have: 0, silver: 0, before: null, after: null };
+    let canUp = false;
+    if (it && gearOk) {
+      res.before = GEAR.itemStats(it.id, it.up, it.gem, {});
+      canUp = GEAR.upgradable(it.id);
+      const cost = canUp && it.up < GEAR.UP_MAX ? GEAR.upCost(it.id, it.up + 1) : null;
+      if (cost) {
+        res.next = it.up + 1; res.mat = cost.mat; res.n = cost.n; res.silver = cost.silver;
+        res.after = GEAR.itemStats(it.id, res.next, it.gem, {});
+      } else {
+        res.after = res.before;
+        if (canUp && typeof ITEMS[it.id].mat === 'string') res.mat = ITEMS[it.id].mat;
+      }
+      res.have = res.mat && G.inv ? G.inv.count(res.mat) : 0;
+    } else {
+      res.before = res.after = gearOk ? GEAR.itemStats('', 0, null, {}) : {};
+    }
+    let code = 'ok', reason = '';
+    if (this._smithFar(opts)) { code = 'far'; reason = CRF_SMITH_TEXT.far; }
+    else if (!it) { code = 'none'; reason = CRF_SMITH_TEXT.none; }
+    else if (!canUp) { code = 'notUpgradable'; reason = CRF_SMITH_TEXT.notUpgradable; }
+    else if (res.next === null) { code = 'max'; reason = CRF_SMITH_TEXT.max; }
+    else if (res.have < res.n) { code = 'mats'; reason = 'Benötigt ' + res.n + '× ' + itemName(res.mat) + ' (du hast ' + res.have + ').'; }
+    else if (!this.canAfford(res.silver)) { code = 'gold'; reason = 'Nicht genug Gold – du brauchst ' + CRF_money(res.silver) + '.'; }
+    res.ok = code === 'ok'; res.code = code; res.reason = reason;
+    return res;
+  }
+
+  // Upgrades one piece by one level: materials (plain stacks first), silver, then the instance's `up` + 1.
+  upgrade(ref, opts) {
+    const info = this.upgradeInfo(ref, opts);
+    if (!info.ok) { this.lastReason = info.reason; return { ok: false, reason: info.reason, code: info.code }; }
+    const r = CRF_smithRef(ref), it = CRF_smithItem(r), inv = G.inv;
+    const cost = {};
+    cost[info.mat] = info.n;
+    if (!it || !inv || !inv.consume(cost)) {
+      const reason = 'Benötigt ' + info.n + '× ' + itemName(info.mat) + ' (du hast ' + (inv ? inv.count(info.mat) : 0) + ').';
+      this.lastReason = reason;
+      return { ok: false, reason, code: 'mats' };
+    }
+    this.spendSilver(info.silver);                       // affordable (checked above); emits walletChanged
+    CRF_smithApply(it, info.next, it.gem);
+    this.lastReason = '';
+    CRF_sound('anvil');
+    CRF_sound('upgrade');
+    CRF_notify(itemName(it.id) + ' auf +' + info.next + ' aufgewertet!', 'item');
+    CRF_emit('itemUpgraded', { id: it.id, up: info.next, ref: r });
+    return { ok: true, reason: '', code: 'ok', id: it.id, up: info.next };
+  }
+
+  // Everything the „Sockeln“ tab shows. gems = the gems in the bag [{ id, count, name }]. Codes in order:
+  // far · none · notSocketable · full · (gemId given: unknownGem · noGem) / (none in the bag: noGem) · gold.
+  socketInfo(ref, gemId, opts) {
+    if (gemId && typeof gemId === 'object' && opts === undefined) { opts = gemId; gemId = null; }
+    const gearOk = CRF_gearOk();
+    const r = CRF_smithRef(ref), it = CRF_smithItem(r), inv = G.inv;
+    const fee = gearOk && GEAR.SOCKET_FEE > 0 ? GEAR.SOCKET_FEE : 100;
+    const res = { ok: false, reason: '', code: '', id: it ? it.id : null, gem: it ? it.gem : null, gems: [], silver: fee };
+    const ids = gearOk && Array.isArray(GEAR.GEM_IDS) ? GEAR.GEM_IDS : [];
+    for (let i = 0; i < ids.length; i++) {
+      const n = inv ? inv.count(ids[i]) : 0;
+      if (n > 0) res.gems.push({ id: ids[i], count: n, name: itemName(ids[i]) });
+    }
+    const known = typeof gemId === 'string' && ids.indexOf(gemId) >= 0;
+    let code = 'ok', reason = '';
+    if (this._smithFar(opts)) { code = 'far'; reason = CRF_SMITH_TEXT.far; }
+    else if (!it) { code = 'none'; reason = CRF_SMITH_TEXT.none; }
+    else if (!gearOk || !GEAR.socketable(it.id)) { code = 'notSocketable'; reason = CRF_SMITH_TEXT.notSocketable; }
+    else if (it.gem) { code = 'full'; reason = CRF_SMITH_TEXT.full; }
+    else if (gemId !== undefined && gemId !== null && !known) { code = 'unknownGem'; reason = CRF_SMITH_TEXT.unknownGem; }
+    else if (known && !(inv && inv.count(gemId) > 0)) { code = 'noGem'; reason = 'Du besitzt keinen ' + CRF_gemAcc(gemId) + '.'; }
+    else if (!known && !res.gems.length) { code = 'noGem'; reason = CRF_SMITH_TEXT.noGemAny; }
+    else if (!this.canAfford(fee)) { code = 'gold'; reason = 'Nicht genug Silber – Sockeln kostet ' + CRF_money(fee) + '.'; }
+    res.ok = code === 'ok'; res.code = code; res.reason = reason;
+    return res;
+  }
+
+  // Sets a gem from the bag into a weapon / talisman (fee 100 Hacksilber).
+  socketGem(ref, gemId, opts) {
+    const id = typeof gemId === 'string' ? gemId : '';
+    const info = this.socketInfo(ref, id, opts);
+    if (!info.ok) { this.lastReason = info.reason; return { ok: false, reason: info.reason, code: info.code }; }
+    const r = CRF_smithRef(ref), it = CRF_smithItem(r), inv = G.inv;
+    if (!it || !inv || !inv.remove(id, 1)) {
+      const reason = 'Du besitzt keinen ' + CRF_gemAcc(id) + '.';
+      this.lastReason = reason;
+      return { ok: false, reason, code: 'noGem' };
+    }
+    this.spendSilver(info.silver);
+    CRF_smithApply(it, it.up, id);
+    this.lastReason = '';
+    CRF_sound('anvil');
+    CRF_sound('upgrade');
+    CRF_notify(itemName(id) + ' in ' + itemName(it.id) + ' gesockelt.', 'item');
+    CRF_emit('gemSocketed', { id: it.id, gem: id, ref: r });
+    return { ok: true, reason: '', code: 'ok', id: it.id, gem: id };
+  }
+
+  // Takes the gem out again (free); it goes back into the bag. Codes: far · none · empty · space.
+  unsocketGem(ref, opts) {
+    const r = CRF_smithRef(ref), it = CRF_smithItem(r), inv = G.inv;
+    let code = 'ok', reason = '';
+    if (this._smithFar(opts)) { code = 'far'; reason = CRF_SMITH_TEXT.far; }
+    else if (!it) { code = 'none'; reason = CRF_SMITH_TEXT.none; }
+    else if (!it.gem) { code = 'empty'; reason = CRF_SMITH_TEXT.empty; }
+    else if (!inv || !(inv.spaceFor(it.gem) >= 1)) { code = 'space'; reason = CRF_SMITH_TEXT.space; }
+    if (code !== 'ok') { this.lastReason = reason; return { ok: false, reason, code }; }
+    const gem = it.gem;
+    CRF_smithApply(it, it.up, null);
+    inv.add(gem, 1);
+    this.lastReason = '';
+    CRF_sound('anvil');
+    CRF_notify(itemName(gem) + ' aus ' + itemName(it.id) + ' entfernt.', 'item');
+    CRF_emit('gemSocketed', { id: it.id, gem: null, removed: gem, ref: r });
+    return { ok: true, reason: '', code: 'ok', id: it.id, gem };
   }
 
   // ── tavern ─────────────────────────────────────────────────────────────────────────────────
@@ -1556,6 +1885,7 @@ class CraftingAndSkillSystem {
   // ── per-frame ──────────────────────────────────────────────────────────────────────────────
   // Buff timers and a cheap periodic quest re-check. Only in a running game (the loop skips it while paused).
   update(dt) {
+    this._loadSync = false;           // v6: a load is applied synchronously — any frame after it is normal play
     if (!G.state.started || !(dt > 0)) return;
     const buffs = this.buffs;
     let ended = false;
@@ -1621,6 +1951,7 @@ class CraftingAndSkillSystem {
   // Tolerates missing / partial / malformed data. Clears the current state first.
   deserialize(d) {
     this._reset();
+    this._loadSync = true;            // v6: until 'loaded' (or the next frame) the player's attribute writes are not offsets
     if (d && typeof d === 'object') {
       this.level = CRF_int(d.level, 1, CRF_MAX_LEVEL, 1);
       const need = this.xpForLevel(this.level);
@@ -1659,6 +1990,9 @@ class CraftingAndSkillSystem {
         }
         this._statsFromSave = true;
       }
+      // v6: without `stats` the invested points are derived from the player's attributes at the first sync
+      // (the player restores after us and calls syncPlayerStats() itself; 'loaded' syncs again)
+      this._statsKnown = !!st;
 
       // points: saved values, or (older saves) derived from level and what was already spent
       let earned = 0;

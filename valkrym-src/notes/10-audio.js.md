@@ -144,3 +144,60 @@ noise without an envelope, for the steady 5 s blizzard bed). Per play only the u
   false, voices are released afterwards, no console errors/warnings. Silent-safe: without `window.AudioContext` `init()` returns
   false and every `play()` of the new names returns false without throwing or logging (tools/harness.cjs).
 - Deviation from §22.17: none.
+
+## v6 – Ausrüstung, Bergbau, Reittiere & Bestien (CONTRACT §23.19)
+
+All §23.19 names exist, built like every other sound (`AUD_SOUNDS.<name>` + `AUD_DEFS.<name>`; valid for `play()` with or
+without `pos`, and for `renderOffline()`). No API change, nothing renamed. New top-level names (all `AUD_`): constant tables
+`AUD_UPGRADE_NOTES`, `AUD_ELK_FORM`, `AUD_GRUNT_FORM`, `AUD_SABRE_FORM`, `AUD_PANTHER_FORM`, `AUD_GRIFFIN_FORM`, `AUD_TROLL_FORM`,
+`AUD_RUNE_ORE_NOTES`, `AUD_EQUIP_ALIAS`, helpers `AUD_strike(v, t, p, f, ring, dur, ratios, grit)` (pick strike with a vein's own
+ring) and `AUD_jingle(v, t, p, n, spread, gain)` (chain links). No arrays/objects are built inside the sound functions.
+
+### Contract names (§23.19)
+
+| name | what you hear | length | gap | range | reverb | prio | vol |
+|---|---|---|---|---|---|---|---|
+| `drop` | soft sack thud (sine 118→52 Hz + brown puff), leather folds, 3 muffled contents settling | ≈ 0.3 s | 0.12 s | 60 m | 0.05 | 1 | 0.8 |
+| `gem` | crystal clink (glass-plate ring ≈ 2.5 kHz + fifth glint), one bounce, 4 glitter glints, sparkle | ≈ 0.7 s | **0.1 s** | 60 m | 0.3 | 1 | 0.6 |
+| `upgrade` | anvil ring (lighter than `anvil`, slow beating), rising D-major chime run, soft major pad, glow sweep 1.5→8 kHz | ≈ 1.6 s | 0.3 s | 60 m | 0.4 | **2** | 0.7 |
+| `command` | two-note finger whistle (≈ 1.63→1.85 kHz, break, up a fourth), vibrato, breath | ≈ 0.45 s | **0.3 s** | 60 m | 0.25 | 1 | 0.3 |
+| `leap` | push-off thump, claws scraping, pounce whoosh 320→1700→450 Hz, short exhaled snarl | ≈ 0.55 s | 0.25 s | 60 m | 0.08 | 1 | 0.9 |
+| `charge` | fluttering snort, then 8 heavy hoof strikes accelerating + swelling ground rumble | ≈ 1.1 s | 0.5 s | 78 m (1.3) | 0.12 | 1 | 0.85 |
+| `glide` | wind rush over wings: pink body (wandering band-pass), feather whistle, 17–21 Hz flutter, low gust; 0.32 s fade-in / 0.45 s fade-out so the 1 s repeats overlap seamlessly | 1.35 s | **1.0 s** | 60 m | 0.1 | 1 | 0.6 |
+| `smash` | crack, boom 72→22 Hz + triangle, brown rumble, grinding, 10 rock chunks clattering | ≈ 1.3 s | 0.4 s | 96 m (1.6) | 0.4 | **2** | 1.0 |
+| `elk` | bugle: throaty rise (formant voice 120→260 Hz) into a long whistle 420→≈1 kHz→760 Hz with vibrato, 3 chuckle grunts | ≈ 2 s | 0.6 s | 96 m (1.6) | 0.45 | 1 | 0.6 |
+| `sabre` | big-cat roar: gruff onset, "aa→orrh" formant glide, hard-clipped rough throat (AM 33 Hz), chest sub | ≈ 1.3 s | 0.45 s | 90 m (1.5) | 0.3 | 1 | 0.8 |
+| `panther` | snarl: hiss, rattling growl (AM 47 Hz, bright formants), breath rasp, spit | ≈ 0.8 s | 0.3 s | 60 m | 0.12 | 1 | 0.75 |
+| `griffin` | eagle screech (two keening cries ≈ 1.5→2.1 kHz with raptor quaver + rasp) over a low leonine rumble | ≈ 1.1 s | 0.5 s | 120 m (2.0) | 0.5 | 1 | 0.5 |
+| `troll` | deep growl 52→66→44 Hz, hard-clipped, sub 26 Hz, grinding brown rumble, trickling pebbles | ≈ 1.7 s | 0.5 s | 96 m (1.6) | 0.4 | 1 | 0.85 |
+| `trollStep` | heavy stone foot: sine 70→30 Hz, brown thud, gravel crunch | ≈ 0.4 s | 0.18 s | 78 m (1.3) | 0.12 | 0 | 0.75 |
+
+Iceboar uses `boar` at pitch 0.75 (contract; rendered clean, no new name). Fixed values of §23.19 are used as written (gem gap
+0.1, upgrade/smash prio 2, command gap 0.3, glide gap 1.0, everything else prio 1); open values chosen: `trollStep` prio 0
+(chatter like `step`/`hoof`/`mammothStep`); ranges of the voices carry like the existing big animals.
+
+### Optional extra names (the orchestrator's task list; harmless if nobody calls them — callers may opt in)
+
+| name | use | caller idiom |
+|---|---|---|
+| `mine_copper`, `mine_tin`, `mine_silver`, `mine_rune` | per-vein pick strike instead of the generic `mine` (copper warm, tin dull + crackling "tin cry", silver bright long ring, rune crystalline + faint fifth hum) | 20-world `damageNode`: `A.play(type.startsWith('ore_') ? 'mine_' + type.slice(4) : 'mine', o)` |
+| `smelt` | furnace: bellows whoomp, crackles, molten hiss, ingot clink (≈ 1.3 s, gap 0.25) | 80-crafting / 90-ui on a furnace craft (instead of `craft`) |
+| `socket` | gem set into metal: prong clicks + glass chime (≈ 0.9 s, gap 0.15) | 80-crafting `socketGem` success (with or instead of `upgrade`) |
+| `equip_<gearTier>` — `equip_leather`, `equip_fur`, `equip_wood`, `equip_bronze`, `equip_iron`, `equip_steel`, `equip_rune`, `equip_legend` (+ base names `equip_mail`, `equip_plate`) | equip per armour class: leather rustle + buckle · wooden shield knock · chain/scale jingle · heavy plate clank · mithril clank + rune shimmer | 40-player `equipFromInventory`: `A.play('equip_' + (ITEMS[id].gearTier || 'leather'))` (aliases: fur→leather, bronze/iron→mail, steel→plate, legend→rune; each alias has its own rate limit) |
+| `bag_open` | drawstring + sack opening (≈ 0.4 s) | 90-ui `openBag` |
+| `tick` | tiny bone click for a hotbar wheel step (gap 0.03, prio 0, quiet) | 40-player wheel hotbar step |
+
+`play()` returns false for unknown names, but also on rate limit / range — a fallback chain `play(a) || play(b)` can therefore
+double up when `a` is merely rate-limited; prefer the explicit `startsWith` idiom above.
+
+### Mix / verification
+- Offline (`renderOffline` through the full chain; loudest 100 ms window, dB): smash −10.6 (stomp −10), troll −12.1, sabre −12.4,
+  elk −13.2, griffin −13.5 (neigh −14.1, bearRoar −11.2), trollStep −15 (mammothStep −13.9), charge −16.8, smelt −18.7, drop −19.3,
+  mine_silver −19.5, socket −19.9, panther −19.9, command −20, upgrade −20.3 (mine −20.4, anvil −19.4), mine_rune −20.7,
+  mine_copper −21.3, leap −21.9, glide −22.6, equip_plate −23.2, gem −23.3, mine_tin −24.2, equip_wood −24.6, equip_rune −25.3,
+  equip_mail −25.9, equip_leather −26.3 (pickup −26.3), bag_open −27.1, tick −33. Peaks ≤ 0.68, no NaN (also at pitch 0.75–1.25).
+- Live (harness, running AudioContext, stub `G.player`): every new name starts with `pos`, a replay inside its gap returns false,
+  a `pos` beyond `60 m × range` returns false, voices are released afterwards (22 → 1), voice stealing works with 30+ starts/s.
+- Silent-safe: without `window.AudioContext` `init()` returns false, `available = false`, every `play()` of the new names returns
+  false without throwing or logging (tools/harness.cjs, no console output).
+- Deviation from §23.19: none.

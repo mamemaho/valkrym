@@ -127,3 +127,23 @@ sources: 44/44 checks passed, with 0 errors and 0 warnings.
   a wall face drops to its foot. Ravens orbit a centre 1.6 m ahead of the player (away from the camera) and shrink to nothing between 3.6 m and
   1.8 m from the camera. Lance head sprite 0.75 + 0.75·fx (r1 1.5, r4 2.06) and a mist stream of 0.9·fx shards per frame.
 - Remaining: the nova ring is a flat plane at the player's height (buried uphill / floating downhill on steep slopes, 0.5 s only).
+
+### v6 (CONTRACT §23.11)
+- **Every spell casts from every mount.** The `'mounted'` refusal in `_check` is removed. Frostschild, Dornen-Aura and Gletscher-Avatar now cast in the saddle.
+  The riding origin (player pos + 1.0), the missing cast animation and the mount exclusion of the area spells are unchanged.
+  Frostschild and Dornen-Aura protect the ridden mount through 60-combat's mounted H1/H3 path (§23.10). The avatar armour still reaches only the player (H2 is not run for the mount).
+  `MAG_SELF_BUFF` and `MAG_TXT.mounted` stay in the file unused (reference only).
+- **Gear feeds the stats.** At the end of `_recompute()`, after talents, staff and runes, the gear is added like every other source:
+  `stats.maxMana += gear.mana`, `stats.allDmg += gear.spellDmg`, `stats.regenMult += gear.manaRegen` (`gear = G.player.gear`; a missing gear or field counts as 0).
+  `maxMana()`, `manaRegen()` and `spellValue()` therefore include it.
+- `'gearChanged'` → `_recompute()`. Current mana is clamped by the player's next update.
+- `'loaded'` now also runs `_recompute()`, after `_clearDynamic`. Reason: a save without a `magic` section does not run `deserialize`, and `P.gear` is restored by then.
+  `deserialize` already recomputes, and magic loads last.
+- Verified on a private build with a scratch scenario (copy of `tests/`, not in the repo):
+  - The 4-piece rune set adds `allDmg` +0.25 and `regenMult` +0.25, and `manaRegen(false)` goes from 4 to 5.
+  - Max mana rises by 80 (60 from the pieces + 20 from the 2-piece bonus).
+  - Bolt `spellValue` scales by (all + 0.25) / all. The baseline `allDmg` with the iron staff is 1.05, so the ratio is 1.238, not 1.25: the sources add up, they do not multiply. g12's "ratio 1.25" only holds with `allDmg` = 1.
+  - With 3 pieces the 4-piece bonus is gone.
+  - A silver ring with a sapphire adds +50 mana and +0.05 `allDmg`, and the values survive `_collect` → `_apply`.
+  - Shield, thorns and avatar cast while riding a horse.
+  - g10 passes 155/155.

@@ -25,17 +25,24 @@ const read = (...p) => fs.readFileSync(path.join(T, ...p), 'utf8');
 // explicit KeyboardEvent.key, for the layout-aware spell keys: QWERTZ „Z“ = keyAs('KeyY', 'z'), QWERTY „Z“ = keyAs('KeyZ', 'z'),
 // QWERTZ „Y“ = keyAs('KeyZ', 'y'), Shift+Z = keyAs('KeyY', 'Z', { shiftKey: true }). Appended only if prelude.js has none.
 const KEYAS = "\nconst keyAs = (code, k, init) => { const ev = (type) => window.dispatchEvent(new KeyboardEvent(type, Object.assign({ code, key: k === undefined ? code.replace(/^Key|^Digit/, '').toLowerCase() : k, bubbles: true, cancelable: true }, init || {}))); ev('keydown'); step(1); ev('keyup'); step(1); };\n";
-const prelude = () => {
-  const src = read('prelude.js').replace(/const SHOTS = '[^']*';/, 'const SHOTS = ' + JSON.stringify(SHOTS) + ';');
-  return /\bkeyAs\b/.test(src) ? src : src + KEYAS;
+// v6 (§23.20/§23.21): wheel(deltaY = 100, { ctrl, meta, steps = 1 }) — a real WheelEvent on the game canvas (the InputManager's
+// window listener: plain wheel → G.input.wheel = hotbar step / build piece cycle; ctrl / meta → G.input.wheelZoom = camera zoom),
+// then `steps` simulation steps (default 1, like key()). Appended only if neither prelude.js nor the scenario declares a `wheel`.
+const WHEEL = "\nconst wheel = (deltaY = 100, o) => { o = o || {}; const t = document.querySelector('#game canvas') || document.getElementById('game') || document.body; t.dispatchEvent(new WheelEvent('wheel', { deltaY, deltaMode: 0, ctrlKey: !!o.ctrl, metaKey: !!o.meta, shiftKey: !!o.shift, bubbles: true, cancelable: true, clientX: 640, clientY: 360 })); const n = o.steps === undefined ? 1 : Math.max(0, o.steps | 0); for (let i = 0; i < n; i++) G.loop.step(1 / 30); };\n";
+const DECLARES = (src, id) => new RegExp('\\b(?:const|let|var|function)\\s+' + id + '\\b').test(src);
+const prelude = (body = '') => {
+  let src = read('prelude.js').replace(/const SHOTS = '[^']*';/, 'const SHOTS = ' + JSON.stringify(SHOTS) + ';');
+  if (!/\bkeyAs\b/.test(src)) src += KEYAS;
+  if (!DECLARES(src, 'wheel') && !DECLARES(body, 'wheel')) src += WHEEL;
+  return src + body;
 };
 
 function sourceFor(name) {
-  if (name === '7') return prelude() + read('s7common.js') + read('s7.body.js');
-  if (/^r/.test(name)) return prelude() + read('regress', 'rcommon.js') + read('regress', name + '.js');
-  if (/^v/.test(name)) return prelude() + read('village', name + '.js');
-  if (/^g/.test(name)) return prelude() + read('gameplay', name + '.js');
-  return prelude() + read('s' + name + '.js');
+  if (name === '7') return prelude(read('s7common.js') + read('s7.body.js'));
+  if (/^r/.test(name)) return prelude(read('regress', 'rcommon.js') + read('regress', name + '.js'));
+  if (/^v/.test(name)) return prelude(read('village', name + '.js'));
+  if (/^g/.test(name)) return prelude(read('gameplay', name + '.js'));
+  return prelude(read('s' + name + '.js'));
 }
 
 const verbose = process.argv.includes('--verbose');

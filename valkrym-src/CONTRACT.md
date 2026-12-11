@@ -81,7 +81,7 @@ Tools (run from anywhere):
 
 | File | TAG | Top-level names it declares |
 |---|---|---|
-| `00-core.js` | `CORE_` | `WORLD_SIZE, WORLD_RADIUS, WATER_LEVEL, DAY_LENGTH, SAVE_KEY, G, clamp, lerp, smoothstep, damp, angleLerp, angleDiff, rand, randInt, pick, SeededRNG, hash2, valueNoise2, fbm2, EventBus, Inventory, InputManager, makeCanvasTexture, Mats, ITEMS, RECIPES, ENGRAMS, ERAS, SKILLS, CREATURE_DEFS, TAME_FOOD, BUILD_PIECES, itemName, formatCost, formatMoney` (v5: `+ MAGIC, MAGIC_TREES, TALENTS, SPELLS, SOCKET_RUNES, RUNE_STAFFS, RUNE_DUNGEONS`, §22) |
+| `00-core.js` | `CORE_` | `WORLD_SIZE, WORLD_RADIUS, WATER_LEVEL, DAY_LENGTH, SAVE_KEY, G, clamp, lerp, smoothstep, damp, angleLerp, angleDiff, rand, randInt, pick, SeededRNG, hash2, valueNoise2, fbm2, EventBus, Inventory, InputManager, makeCanvasTexture, Mats, ITEMS, RECIPES, ENGRAMS, ERAS, SKILLS, CREATURE_DEFS, TAME_FOOD, BUILD_PIECES, itemName, formatCost, formatMoney` (v5: `+ MAGIC, MAGIC_TREES, TALENTS, SPELLS, SOCKET_RUNES, RUNE_STAFFS, RUNE_DUNGEONS`, §22) (v6: `+ GEAR, ORES, MOUNT_ABILITIES, STANCES`, §23) |
 | `05-icons.js` | `ICO_` | `iconSVG` |
 | `10-audio.js` | `AUD_` | `AudioEngine` |
 | `20-world.js` | `WLD_` | `WorldGenerator` |
@@ -136,12 +136,13 @@ save, loop` (plain `new X()` with no args) → `G.loop.init()` creates renderer/
 ### Input ownership (who reacts to what; nobody else may bind these)
 | Input | Owner |
 |---|---|
-| `KeyW/A/S/D`, `ShiftLeft/Right` sprint, `Space` jump / mount ability, `ControlLeft` or `KeyC` dodge roll, `KeyE` interact, `Digit1..8` hotbar, `KeyQ` toggle bow ammo, LMB (`Mouse0`) attack/harvest/use, RMB (`Mouse2`) block — all only when `!G.building.active` for mouse buttons | PlayerController |
+| `KeyW/A/S/D`, `ShiftLeft/Right` sprint, `Space` jump / mount ability, `ControlLeft` or `KeyC` dodge roll, `KeyE` interact, `Digit1..8` hotbar, `KeyQ` toggle bow ammo, LMB (`Mouse0`) attack/harvest/use, RMB (`Mouse2`) block — all only when `!G.building.active` for mouse buttons; (v6) plain mouse wheel = hotbar step (wraps) outside build mode, `Ctrl`/`Meta` + wheel and trackpad pinch (`G.input.wheelZoom`) = camera zoom (§23.9) | PlayerController |
 | `KeyB` toggle build mode; while active: RMB place, `KeyR` rotate, mouse wheel / `ArrowLeft`,`ArrowRight` / `BracketLeft`,`BracketRight` cycle piece, `KeyX` demolish aimed piece; `KeyV` cutaway view toggle („Schnittansicht“, outside build mode too, only while `G.input.gameplay()`) | BuildingSystem |
-| `KeyF` cycle mode Folgen / Bleiben / Aggressiv for tamed creatures | MountAndTamingSystem |
-| `Tab` / `KeyI` character menu, `Escape` close menu / pause, `KeyK` mute (v4; was `KeyM`), `KeyM` world map (v4), `KeyH` summon / dismiss elemental companion + `Digit1..4` while the summon menu is open (v4), all DOM clicks | UIManager |
+| `KeyF` cycle mode Folgen / Bleiben / Aggressiv for tamed creatures — (v6) superseded by §23.14.3: `KeyF` toggles Folgen ⇄ Bleiben; (v6) `KeyJ` cycles the companion stance Aggressiv / Neutral / Passiv | MountAndTamingSystem |
+| `Tab` / `KeyI` character menu, `Escape` close menu / pause, `KeyK` mute (v4; was `KeyM`), `KeyM` world map (v4), `KeyH` summon / dismiss elemental companion + `Digit1..4` while the summon menu is open (v4; v6: `Digit1..9`, `Digit0`, and H summons with auto-mount, §23.17), (v6) `KeyN` saddlebags of the active companion, all DOM clicks (v6: incl. `#hud-comp` stance/bag buttons, pointer free) | UIManager |
 | (v5) Spell bar: the keys whose CHARACTER is `z`, `u`, `g`, `y` (layout-aware via `G.input.consumeChar`, §22.9 — QWERTZ „Z“ = code `KeyY`, QWERTY „Z“ = `KeyZ`; codes `KeyY`/`KeyZ` are bound by nobody else), only while `G.input.gameplay()` | RuneMagicSystem (`G.magic`) |
 | (v5) Clicks on the HUD spell slots `#hud-spells .spell-slot` (pointer free) → `G.magic.castSlot(i)` | UIManager |
+| (v6) `AltLeft`/`AltRight` held = free mouse cursor (`G.input.cursorFree`, pointer unlocked, no mouse look, no button recording; §23.8) | Core InputManager |
 | Mouse look (camera) | PlayerController (reads `G.input.mouseDX/DY` × `G.input.sensitivity` (v4)) |
 
 ---------------------------------------------------------------------------------------------------
@@ -186,7 +187,8 @@ pointerlockchange/pointerlockerror).
 - `down(code)` → held now; `pressed(code)` → went down this frame (edge, ignores key repeat); `consume(code)`.
   Mouse buttons use codes `'Mouse0'` (left), `'Mouse1'`, `'Mouse2'` (right).
 - `mouseDX, mouseDY` (accumulated this frame; counted while pointer is locked, or — fallback — while a mouse button is
-  held over the game canvas without lock), `wheel` (accumulated sign this frame).
+  held over the game canvas without lock), `wheel` (accumulated sign this frame). (v6: Ctrl/Meta-wheel goes to `wheelZoom` instead, plus
+  `cursorFree` — superseded by §23.8.)
 - `locked` (bool), `requestLock()` (safe: catches sync errors and promise rejections), `exitLock()`.
 - `gameplay()` → `G.state.started && !G.state.paused && !G.state.menuOpen`.
 - `endFrame()` clears edge sets and deltas (called by loop).
@@ -243,8 +245,8 @@ Starter engram `e_basics` (pre-unlocked): stone_axe, stone_pick, torch, wood_clu
 `e_waterskin, e_spear, e_shelter (foundation, wall, wall_window, doorframe, roof), e_workbench, e_chest, e_tranq_club`
 (era 1) · `e_leather, e_fur, e_bow (bow+arrow), e_tranq_arrow, e_shield, e_palisade (palisade, torch_stand), e_bed` (era 2) ·
 `e_furnace (furnace + iron_ingot), e_iron_tools, e_sword, e_iron_armor (iron_armor, iron_helmet)` (era 3) ·
-`e_horse_saddle, e_karve, e_bear_saddle, e_mammoth_saddle` (era 4). Level gates ~2…12; a level-15 character
-should be able to afford almost everything.
+`e_horse_saddle, e_karve, e_bear_saddle, e_mammoth_saddle` (era 4). Level gates ~2…12 (v6 §23.5: era 5 added; the engram total is 194 points and every engram is
+unlockable at level 23 — not yet at 22).
 
 **SKILLS** — keyed by id: `{ id, name, desc }` for `woodcutting` (Holzfällen), `mining` (Bergbau), `weapons` (Waffenkunst),
 `athletics` (Athletik), `beastmaster` (Bestienmeister).
@@ -334,7 +336,7 @@ Methods:
 Models.createViking() -> {
   group,                      // THREE.Group; feet y=0, forward +Z; ~1.95 m tall, broad, bearded warrior
   height: 1.95,
-  setEquipment({ hand = null, body = null, head = null, shield = null }),   // item ids; rebuilds visible gear:
+  setEquipment({ hand = null, body = null, head = null, shield = null }),   // item ids; rebuilds visible gear (v6: 7 slots + `up`, superseded by §23.13):
         // body: none → rough tunic; leather_armor; fur_armor (fur mantle + pelt shoulders); iron_armor (chainmail + belt)
         // head: iron_helmet (nasal helm) ; shield: round_shield on left arm ; hand: Models.createHeldItem(id) in right hand
   play(action, duration),     // one-shot overlays: 'swing' | 'chop' | 'stab' | 'shoot' | 'roll' | 'eat' | 'hurt' | 'interact'
@@ -364,7 +366,7 @@ creatures, ≤ ~55 for mammoth/viking; shared geometries/materials; `castShadow`
 ## 9. `40-player.js` — `class PlayerController`
 Fields: `pos` (Vector3; same object as `model.group.position`), `vel`, `yaw` (facing), `camYaw`, `camPitch`, `camDist`,
 `hp`, `stamina`, `hunger` (0..100), `thirst` (0..100), `attr = { maxHp:100, maxStamina:100, melee:1.0, carry:120 }`,
-`equip = { body:null, head:null, shield:null }` (item ids; equipped items are REMOVED from the inventory while worn),
+`equip = { body:null, head:null, shield:null }` (v6: 7 slots + `equipMeta` + `gear`, superseded by §23.9) (item ids; equipped items are REMOVED from the inventory while worn),
 `hotbarIndex` (0..7), `ammoType` (`'arrow'|'tranq_arrow'`), `mount` (Creature|null), `boat` (boat|null), `blocking`,
 `invulnerable` (roll i-frames), `dead`, `cold`, `onGround`, `swimming`, `spawn` ({x,z}|null, set by bed), `model`,
 `torchLight` (the one PointLight; on when a torch is the held item), `interactTarget` (current `{label, action}`|null).
@@ -376,7 +378,7 @@ Methods:
   swimming in deep water (stamina drain; drowning damage at 0), dodge roll (i-frames, stamina), stamina regen, survival drains
   (hunger ≈ 100 → 0 in ~14 min, thirst ~10 min; 0 → hp loss; well-fed slow hp regen), cold (`G.world.temperatureCold` and no
   warm armor and no fire within 8 m → slower stamina regen, slight damage in tundra nights), weight (`G.inv.weight() > attr.carry` → slowed),
-  third-person camera (mouse look, pitch clamp, terrain collision, smooth follow; zooms out when mounted — horse ≈ 7 m,
+  third-person camera (mouse look, pitch clamp, terrain collision, smooth follow; v6: zoom = Ctrl+wheel, §23.9; zooms out when mounted — horse ≈ 7 m,
   bear ≈ 8 m, mammoth ≈ 13 m — or in a boat ≈ 10 m; before `started`: slow cinematic orbit around the spawn),
   footstep sounds, interaction scan each frame (nearest of `G.world/G.creatures/G.boats/G.building .getInteractable(pos)`
   within reach – unless another target is plainly faced: a point 0.8 / 1.6 m ahead along the camera heading lies on
@@ -432,8 +434,8 @@ class MountAndTamingSystem {
         // into G.inv / mammoth inv, knockback+damage to non-tamed creatures, cooldown ≈ 6 s, stamina, sounds 'stomp','trumpet');
         // horse → jump; bear → roar (briefly scares wolves/boars, small AoE damage)
   equipSaddle(c) -> bool                          // moves the matching saddle item from G.inv onto c (c.saddled = true, model.setSaddle(true))
-  unequipSaddle(c) -> bool
-  cycleMode() / setMode(c, mode)                  // F: cycles mode of all tamed creatures within 40 m; notifies "Gefährten: Folgen"
+  unequipSaddle(c) -> bool                        // (v6) superseded by §23.14.4: saddles are bound, always false
+  cycleMode() / setMode(c, mode)                  // (v6: F toggles follow/stay; stance via setStance/commandStance, superseded by §23.14.3) F: cycles mode of all tamed creatures within 40 m; notifies "Gefährten: Folgen"
   rename(c, name) ; release(c)
   tamedList() -> array
   serialize() / deserialize(d)                    // saves tamed creatures fully (incl. inv, saddle, level, name, mode); wild ones are regenerated
@@ -1741,7 +1743,7 @@ shockwave(x, y, z, r, opts) -> hits   // opts { dmg, knock = 0, elem = 'lightnin
 `dmg = G.magic.absorbHit(dmg, source, dirX, dirZ)` → thorns first (only for a living, untamed `Creature` source: reflect `dmg × reflect`
 via `spellHit(source, …, { elem: 'nature', knockback: 2 })`, heal the player 50 % of the reflected amount, mana), then the shield absorbs
 `min(dmg, absorb)` (float „Absorbiert <n>“ `#9fe0ff`; break → 22.8.5), returns the remainder. The mounted branch (:2051) and fall / hunger /
-cold / drowning damage bypass all hooks (documented, intended).
+cold / drowning damage bypass all hooks (documented, intended). (v6: the mounted branch now runs H1 + H3 — superseded by §23.10.)
 
 ### 22.11 Player (40-player)
 - `this.mana = 100` (constructor); `maxMana()` → `G.magic ? G.magic.maxMana() : 100`; `spendMana(n) -> bool` (false and unchanged when
@@ -2033,7 +2035,7 @@ prelude.js has none. `node tests/local.cjs g11@1024x640` runs a scenario at anot
   **2/3/4/5** per s. **Supraleiter immunity**: a creature that superconducted cannot superconduct again for **2 s** (`MAG_SUPER_IMMUNE`, field
   `_magSuperT` on the creature); while immune the chill stays and the lightning hit rolls a normal crit. Storm target rule: when every valid target in
   the disc was struck in the last 2 strikes, the strike re-picks among all of them (a lone boss is struck every time).
-- *Casting*: Frostschild, Dornen-Aura and Gletscher-Avatar are refused in the saddle (code `'mounted'`, „Im Sattel hält dieser Zauber nicht – steig
+- *Casting* (v6: the saddle refusal and the mounted H1–H3 bypass are superseded by §23.11 / §23.10 — every spell casts from every mount): Frostschild, Dornen-Aura and Gletscher-Avatar are refused in the saddle (code `'mounted'`, „Im Sattel hält dieser Zauber nicht – steig
   zuerst ab.“, after `'busy'`); the mounted branch of `damagePlayer` still bypasses H1–H3. `'playerDied'` also ends ground zones (storm, blizzard) and
   lances in flight. Dornen-Aura mana (+4 + thornsMana) only for a blow of a living wild Creature (not for source-less damage). Frostschild explosion:
   chill/slow only on creatures without a structure between them and the player (as the shockwave's damage). Ravens never pick a target sheltered by a
@@ -2059,3 +2061,1062 @@ prelude.js has none. `node tests/local.cjs g11@1024x640` runs a scenario at anot
 - *UI*: `#hud-buffs` wraps (`flex-wrap`, `max-width: 28em`) — 8–9 badges stay in the left column, left of `#hud-feed`; cooldown overlay alpha .42 and
   the cooling icon only desaturated (no second darkening); the HUD spell bar is hidden in build mode; „Rang II“ never breaks in a notification,
   with or without parentheses; refused talent clicks notify (+ error sound) at most once per second per text.
+
+---------------------------------------------------------------------------------------------------
+
+## 23. v6: Ausrüstung, Bergbau, Reittiere & Bestien, Inventar-Komfort — BINDING
+
+Five features: (A) a deep equipment system: 7 slots, per-piece stats, rarities with colour coding, compare tooltips, 2/4-piece set bonuses,
+upgrades +1…+5 and gem sockets at the Waffenschmied in Kattegat; (B) mining & smithing: copper, tin, silver and rune ore veins with pickaxe
+tiers, gem finds, smelting to bronze / steel / silver / rune ingots, complete leather / bronze / iron / steel / rune sets and four mount
+armours; (C) mounts & beasts: auto-mount on H, saddles bound for good, bow + every spell from every mount, companion XP/levels, saddlebags,
+one Space ability per rideable species, a permanent companion panel with stance buttons (J), wild-animal nameplates, six new tameable beasts
+with elemental forms; (D) inventory comfort: drop with amount → loot bags in the world, permanent HUD weight, mouse wheel hotbar, sort by
+type/rarity, Shift+click quick equip/store; (E) everything saved (autosave, 3 slots, JSON export/import); v1–v5 saves load.
+§0 stays in force: German UI text, **no new lights** (glow = emissive / `MeshBasicMaterial` / additive sprites with `fog:false,
+toneMapped:false, depthWrite:false`), no per-frame allocation, pools built once (and warmed up, §21.15), nothing may throw or warn, every
+`deserialize` clears first and tolerates missing fields, pointer lock is never required.
+New top-level names: core adds **`GEAR, ORES, MOUNT_ABILITIES, STANCES`** (shared, read-only by convention, not frozen; §2). No new
+fragment; everything else is TAG-prefixed. Save format stays `version 1` / `v: 1`: every addition is an optional field, no new save key.
+Deviations → notes/<module>.md „v6“ (§18); line numbers below are the current src (they drift — search the named function).
+
+**Mapping notes** (deviations from the suggested mapping, decided from the scouting):
+1. All pure tables and pure rules (slots, rarity, sets, gems, upgrade costs, pick tiers, ore table, mount abilities, stances, items, recipes,
+   engrams, creature defs, elemental forms) live in **core** like every v1–v5 table. The set-bonus / stat **calculation is a pure core
+   function** `GEAR.compute()` (the UI needs it for "what if" compare tooltips); **40-player** owns the worn state and the cached result
+   `P.gear`. 80-crafting owns the upgrade/socket *service* (wallet + traders), not the slot data.
+2. The chest slot **keeps its key `body`** (label „Brustpanzer“): no equip migration, the 8 existing tests that read `P.equip.body` /
+   `unequip('body')` stay valid. `P.equip[slot]` stays an **item-id string**; per-instance data of worn pieces lives in `P.equipMeta[slot]`.
+3. **No new NPC**: Brokk Eisenhand already *is* „Waffenschmied“ (`_npcLabel`), `village.npcs` is pinned to 4 (§19.6) and the forge/anvil
+   sit ~1 m from him (a kind-11 prompt would fight his kind-5 prompt). His trade modal gets the tabs „Handel · Aufwerten · Sockeln“.
+4. Armour/tools are crafted at the **workbench**, ores smelted at the **furnace** (instant, as v1). No anvil piece (building in Kattegat is
+   forbidden; a station needs 70-building + UI + save work for no gameplay gain).
+5. **Loot bags belong to 20-world** (world entities like treasure chests; saved in the `world` section; interaction kind 11); the model is
+   30-models; the *drop action* is 40-player (`dropItem`), the UI only calls it.
+6. Companion behaviour gets an **orthogonal field `stance`** (`aggressive|neutral|passive`); `mode` becomes movement only (`follow|stay`).
+   Legacy mode `'aggressive'` → mode `'follow'` + stance `'aggressive'`. F toggles Folgen ⇄ Bleiben (tests/s4a updated, 23.21).
+   KeyJ belongs to MountAndTamingSystem (like F).
+7. **Fels-Troll / Runen-Titan are not rideable** (biped: no seat, rider pose, camera or drive feel; Space abilities are mount abilities).
+   The troll is a heavy fighting companion with an AI ability. The other five new beasts are rideable quadrupeds.
+8. Elemental ids: `fire` (Flammen-Säbelzahn), `shadow` (Nachtschatten-Panther), `thunder` (Sturm-Greif — the game's lightning elemental
+   id is `thunder`), `frost` (Gletscher-Keiler) are **reused** with their existing combat branches; two **new ids** `nature`
+   (Waldgeist-Elch) and `rune` (Runen-Titan) because nothing existing fits.
+9. There are no „Hochland / Nachtwald / Gipfel / Pass“ biome ids: spawn rules = biome list + numeric terrain constraints (`def.spawn`)
+   answered by a new world query `regionInfo()`.
+10. HUD buttons need a free cursor: core gets **„Alt halten = Mauszeiger frei“** (gameplay continues, pointer unlocked, no attack on
+    click). The companion panel sits **in `#hud-left` directly under the player bars** (as requested); `#hud-mount` is merged into it;
+    `#hud-buffs` wraps at 34 em so the left column stays inside the 1280×720 budget.
+11. Camera zoom moves to **Ctrl + Mausrad / trackpad pinch** (core records ctrl-wheel separately); the plain wheel cycles the hotbar outside
+    build mode. Build mode keeps its wheel (tests s5, r15).
+12. Worn gear still **does not count** toward carried weight (v1 rule; stated in the weight tooltip).
+13. Armour values are **rebalanced for 7 slots** (`iron_armor` 0.42 → 0.24, `iron_helmet` 0.14 → 0.09); cap stays 0.75 (avatar 0.85).
+
+### 23.1 Ownership
+
+| File | Adds |
+|---|---|
+| `00-core.js` | `GEAR` (23.2), Inventory instance data (23.3), items (23.4), recipes/engrams/era 5 (23.5), `ORES` (23.6), creature defs + `ELEMENTALS` rows + `MOUNT_ABILITIES` + `STANCES` (23.7), InputManager `wheelZoom` + free cursor (23.8), `CORE_TYPE_ORDER` += `gem`, `barding` |
+| `05-icons.js` | icons 23.19 |
+| `10-audio.js` | sounds + creature voices 23.19 |
+| `20-world.js` | ore veins (placement, meshes, tiers, gems), `regionInfo`, loot bags (entity, pool, interaction kind 11, save), treasure loot/overflow (23.12) |
+| `30-models.js` | Viking armour by slot/tier + upgrade glow, new held items + shields, 5 quadrupeds + troll, saddles, mount armour, elemental looks `nature`/`rune` + 6 dressings, loot bag (23.13) |
+| `40-player.js` | 7 equip slots, `equipMeta`, `gear` cache, cold/speed/stamina/hp-regen from gear, wheel hotbar, Ctrl-wheel zoom, `dropItem`, bow + abilities from the saddle, save (23.9) |
+| `50-creatures.js` | 6 species (AI, ride, names, alpha, spawn), stances + J, auto-mount, bound saddles, mount armour, XP shares, saddlebags, abilities, nameplates, overflow → bags, save (23.14) |
+| `55-boats.js` | nothing |
+| `60-combat.js` | armour/block from `P.gear`, weapon upgrades + gems, bow from the saddle, mounted hooks H1/H3, mining tiers + gems + XP, mount attacks of new species, overflow → bags (23.10) |
+| `65-magic.js` | gear feeds stats (mana, spell damage, mana regen); saddle refusal removed (23.11) |
+| `70-building.js` | refund overflow → loot bag; instance-safe refunds (23.16) |
+| `80-crafting.js` | smith service (upgrade/socket), trader data, `syncPlayerStats()`, quest pool entries (23.15) |
+| `85-minimap.js` | loot-bag POIs, colours of the new elements (23.18) |
+| `90-ui.js`, `ui.html`, `ui.css` | equip doll ×7, rarity, instance-aware grids/tooltips + compare, set rows, sort, Shift-click, drop dialog, bag modal, smith tabs, tame view (bound saddle, armour slot, stances, XP, bags), HUD weight, HUD companion panel, texts (23.17) |
+| `99-loop.js` | debug helpers, tests g12–g16, updates of older tests (23.20, 23.21) |
+
+### 23.2 Core: `GEAR` (pure; read-only data + pure helpers)
+```js
+const GEAR = {
+  SLOTS: ['head', 'body', 'legs', 'feet', 'cloak', 'shield', 'talisman'],   // P.equip keys = UI order = data-idx of .slot[data-inv="e"]
+  SLOT_LABEL: { head: 'Helm', body: 'Brustpanzer', legs: 'Beinschienen', feet: 'Stiefel', cloak: 'Umhang', shield: 'Schild', talisman: 'Talisman' },
+  SLOT_GHOST: { head: 'leather_helm', body: 'leather_armor', legs: 'leather_legs', feet: 'leather_boots', cloak: 'cloak_fur',
+                shield: 'round_shield', talisman: 'talisman_wolf' },               // grey placeholder icon of an empty slot
+  RARITY: ['common', 'rare', 'epic', 'legendary'],
+  RARITY_NAME:  { common: 'Gewöhnlich', rare: 'Selten', epic: 'Episch', legendary: 'Legendär' },
+  RARITY_COLOR: { common: '#c9ccd1', rare: '#4aa3ff', epic: '#b06cff', legendary: '#ff9d2e' },
+  RARITY_RANK:  { common: 0, rare: 1, epic: 2, legendary: 3 },
+  RARITY_COST:  { common: 1, rare: 1.5, epic: 2, legendary: 3 },
+  UP_MAX: 5, UP_PCT: 0.08, UP_BLOCK: 0.015,       // per level: +8 % of base armour / weapon damage; shields +1.5 block points
+  UP_INGOTS: [2, 3, 5, 8, 12],                    // material for target level 1..5; non-ingot materials (hide, fur, wood) × 3
+  UP_GOLD: [1, 2, 4, 7, 12],                      // Goldmünzen × RARITY_COST, Hacksilber = round(gold × mult × 100)
+  SOCKET_FEE: 100,                                // Hacksilber per gem set (removal is free)
+  GEM_IDS: ['gem_ruby', 'gem_sapphire', 'gem_emerald'],
+  GEMS: {
+    gem_ruby:     { fx: { dmg: 0.10 },                      color: '#e0324a', text: '+10 % Waffenschaden (Nah- und Fernkampf)' },
+    gem_sapphire: { fx: { mana: 30, spellDmg: 0.05 },       color: '#3f7bff', text: '+30 maximales Mana, +5 % Zauberschaden' },
+    gem_emerald:  { fx: { hpRegen: 0.5, staminaRegen: 0.10 }, color: '#2fcf6a', text: '+0,5 Leben pro Sekunde, +10 % Ausdauer-Regeneration' } },
+  SETS: { /* 23.2.2 */ },
+  PICK_NAMES: { 1: 'Spitzhacke', 2: 'Bronzespitzhacke', 3: 'Eisenspitzhacke', 4: 'Stahlspitzhacke' },
+  LEGENDARY: ['helm_jarl', 'cloak_valkyrie', 'shield_yggdrasil', 'talisman_odin'],
+  STAT_KEYS: ['armor', 'block', 'staminaRegen', 'cold', 'mana', 'speed', 'melee', 'dmg', 'spellDmg', 'manaRegen', 'maxStamina', 'carry',
+              'hpRegen', 'blockStamina'],
+  STAT_LABEL: { armor: 'Rüstung', block: 'Blocken', staminaRegen: 'Ausdauer-Regeneration', cold: 'Kälteschutz', mana: 'Mana',
+    speed: 'Laufgeschwindigkeit', melee: 'Nahkampfschaden', dmg: 'Waffenschaden', spellDmg: 'Zauberschaden', manaRegen: 'Mana-Regeneration',
+    maxStamina: 'Ausdauer', carry: 'Tragkraft', hpRegen: 'Lebensregeneration', blockStamina: 'Block-Ausdauerkosten' },
+  STAT_UNIT: { armor: '%', block: '%', staminaRegen: '%', cold: '%', mana: '', speed: '%', melee: '%', dmg: '%', spellDmg: '%',
+    manaRegen: '%', maxStamina: '%', carry: ' kg', hpRegen: '/s', blockStamina: '%' },      // '%' → value × 100, German comma
+  STAT_BETTER: { blockStamina: -1 },              // −1 = lower is better (compare colours); everything else +1
+  // ── pure helpers (no G access) ──
+  rarity(id)              // ITEMS[id].rarity || 'common' ('common' for unknown ids)
+  slotOf(id)              // 'shield' for type 'shield'; ITEMS[id].slot for type 'armor' when it is one of SLOTS; else null
+  upgradable(id)          // !!ITEMS[id].mat && (type 'armor' (slot ≠ 'talisman') | 'shield' | 'weapon')
+  socketable(id)          // type 'weapon' or (type 'armor' && slot 'talisman')
+  upMult(up)              // 1 + UP_PCT × clamp(up|0, 0, UP_MAX)
+  upCost(id, toLevel)     // → { mat, n, silver } | null   (null: not upgradable or toLevel ∉ 1..5)
+                          //   n = UP_INGOTS[toLevel−1] × (mat ends with '_ingot' ? 1 : 3); silver = round(UP_GOLD[toLevel−1] × RARITY_COST[r] × 100)
+  cleanInst(id, up, gem)  // → { up, gem } validated: up int 1..5 only if upgradable (else 0); gem ∈ GEM_IDS only if socketable (else null)
+  slotCopy(s, count)      // → null | { id, count } + `up` (only if > 0) + `gem` (only if set), validated through cleanInst; count defaults to s.count
+  hasInst(s)              // !!s && ((s.up | 0) > 0 || !!s.gem)
+  sameStack(a, b)         // a && b && a.id === b.id && (a.up|0) === (b.up|0) && (a.gem || null) === (b.gem || null)
+  instKey(s)              // '' for null, else `${id}:${count}:${up|0}:${gem||''}` (UI diff signature)
+  mineNode(type)          // ORES[type] || null  (23.6; every "is this a stone/ore node" check uses it)
+  pickTier(id)            // ITEMS[id].tool === 'pick' ? (ITEMS[id].pickTier || 1) : 0
+  itemStats(id, up, gem, out)   // one piece: fills out[k] for every STAT_KEYS k (0 default) — armor × upMult(up), block (shields)
+                                // min(0.95, block + UP_BLOCK·up), staminaRegen/cold/mana/speed as listed (cold: `warm:true` without
+                                // `cold` → 1), + the gem's fx; weapons add out.weaponDmg = dmg × upMult(up). Returns out.
+  compute(equip, meta, held, out)   // 23.2.1 — the whole loadout; never called per frame (allocation of small arrays allowed)
+};
+```
+
+#### 23.2.1 `GEAR.compute(equip, meta, held, out) -> out`
+Inputs: `equip` = `{ slot: itemId | null }` (7 keys), `meta` = `{ slot: { up, gem } | null }`, `held` = the selected hotbar slot object
+(may be null). `out` gets every `STAT_KEYS` field plus `sets: { leather, bronze, iron, steel, rune }` (counts) and `bonuses: [{ set, need,
+on, text }]` (every tier of every set with ≥ 1 worn piece, `on` = count ≥ need). Rules, in this order:
+1. For each slot with a known id: add `itemStats(id, meta.up, slot === 'talisman' ? meta.gem : null)` — armour slots and the shield add
+   `armor`; the shield sets `block` (only one shield); everything else sums.
+2. Held weapon gem: if `held` is a weapon with `gem`, add that gem's fx (active only while held). The held weapon's `up` is **not** added
+   here (combat multiplies the weapon damage itself, 23.10).
+3. Sets: count worn ids by `ITEMS[id].set`; for every set tier with count ≥ need add its fx (cumulative: 4 pieces = 2-piece + 4-piece).
+4. `armor = armor × (1 + armorPct)` (armorPct only comes from set fx; it is not kept as a field); clamps: `speed ∈ [−0.15, 0.25]`,
+   `staminaRegen ≥ −0.5`, `cold ≥ 0`, `blockStamina ≥ −0.5`. The armour **cap is applied by the consumer** (combat / magic `armorMod`).
+Empty loadout → every stat 0, `block` 0.
+
+#### 23.2.2 `GEAR.SETS` (members = item ids with `set: <key>`; bonuses cumulative)
+
+| key | name | members | 2 pieces | 4 pieces |
+|---|---|---|---|---|
+| `leather` | Leder-Set | leather_helm, leather_armor, leather_legs, leather_boots | `staminaRegen +0.10` „+10 % Ausdauer-Regeneration“ | `speed +0.05`, `cold +0.2` „+5 % Laufgeschwindigkeit, +20 % Kälteschutz“ |
+| `bronze` | Bronze-Set | bronze_helm, bronze_armor, bronze_legs, bronze_boots | `carry +15` „+15 kg Tragkraft“ | `maxStamina +0.15` **„+15 % Ausdauer“** |
+| `iron` | Eisen-Set | iron_helmet, iron_armor, iron_legs, iron_boots | `melee +0.05` „+5 % Nahkampfschaden“ | `armorPct +0.10`, `blockStamina −0.2` „+10 % Rüstung, Blocken kostet 20 % weniger Ausdauer“ |
+| `steel` | Stahl-Set | steel_helm, steel_armor, steel_legs, steel_boots | `staminaRegen +0.10` „+10 % Ausdauer-Regeneration“ | `melee +0.20`, `armorPct +0.20` **„+20 % Nahkampfschaden & Rüstung“** |
+| `rune` | Runen-Set | rune_helm, rune_armor, rune_legs, rune_boots, rune_cloak | `mana +20` „+20 maximales Mana“ | `spellDmg +0.25`, `manaRegen +0.25` **„+25 % Zauberschaden & Mana-Regeneration“** |
+
+Shape: `SETS[key] = { key, name, members: [...], tiers: [{ need: 2, fx: {...}, text }, { need: 4, fx: {...}, text }] }`. The user's three
+examples are the 4-piece bonuses verbatim.
+
+### 23.3 Core: inventory slots carry instance data
+**Slot shape** (every `Inventory`: player, chests, creature packs/saddlebags, loot bags): `{ id, count }` plus, only for stack-1 gear,
+optional `up` (int 1..5, only if `GEAR.upgradable(id)`) and `gem` (a `GEM_IDS` id, only if `GEAR.socketable(id)`). Defaults are **omitted**
+(never `up: 0`, never `gem: null`). Plain `{ id, count }` stays legal everywhere (tests write slots directly: g7.js:200/213/224, g10.js:52
+with an extra `_fill`, village/v3.js:11 — unknown extra fields survive in memory but are not saved). **Rarity is fixed per id**, never per slot.
+Gear never stacks (`stack: 1`). Every place that moves, copies or serializes a slot uses `GEAR.slotCopy` / `addSlot` / `putAt`.
+
+Inventory API (00-core.js:199-475) — changed / new:
+```js
+add(id, count = 1, inst = null) -> leftover   // inst (a slot-like object): if GEAR.hasInst(inst) the new slots get its validated up/gem
+                                               // and it never tops up existing stacks; inst === null → exactly the old behaviour,
+                                               // but step 1 (top-up) only merges into stacks WITHOUT instance data
+addSlot(s) -> leftover                         // = add(s.id, s.count, s)
+putAt(i, s) -> bool                            // slot i must be empty (else false); stores GEAR.slotCopy(s); emits invChanged
+touch()                                        // emits 'invChanged' after an in-place mutation (upgrade service, 23.15)
+removeAt(i, n) -> GEAR.slotCopy(s, taken)      // carries up/gem (old: a fresh { id, count })
+transferTo(other, i, n) -> moved               // other.add(s.id, n, s) — instance preserved
+move(from, to)                                 // merges only when GEAR.sameStack(a, b) && !GEAR.hasInst(a); else swaps the objects
+_removeRaw(id, n)                              // pass 1: slots WITHOUT instance data (back first, as before); pass 2: instance slots,
+                                               // lowest `up` first — so remove()/consume()/sell/quests never eat an upgraded piece first
+sort(from = 0, mode = 'type')                  // plain stacks merge per id as before; instance slots stay separate objects.
+                                               // 'type': typeRank ↑, rarityRank ↓, name (de) ↑, up ↓ · 'rarity': rarityRank ↓, typeRank ↑, name ↑, up ↓
+serialize()                                    // [{ id, count, up?, gem? } | null]
+deserialize(data)                              // accepts { id, count, up?, gem? } and [id, count]; up/gem via GEAR.cleanInst; overflow rules unchanged
+```
+`spaceFor/canAdd/count/has/weight/firstIndexOf/freeSlots/clear/isEmpty` unchanged (gear is stack 1, so `spaceFor` already counts one per
+free slot). `CORE_TYPE_ORDER` += `gem: 8.2, barding: 5.5` (saddle 5, barding 5.5, food 6).
+
+**Call sites that copy/move slots** (owner fixes its own; verified list of the scouting):
+
+| Where | Owner | v6 rule |
+|---|---|---|
+| `Inventory.add/removeAt/transferTo/move/sort/serialize/deserialize/_removeRaw` (00-core.js:216-470) | core | as above |
+| `equipFromInventory` :1524-1552, `unequip` :1554-1568, `serialize/deserialize` equip :2066/:2112-2117 | 40-player | 23.9 (instance → `equipMeta` and back) |
+| drink `becomes` :1476 | 40-player | plain (drinks carry no instance) — unchanged |
+| creature death/release copies :3682/:4123, `_giveLoot` :3748, ritual return :4234-4239, pack save :4728/:4819 | 50-creatures | `GEAR.slotCopy` + `G.inv.addSlot`; overflow → `G.world.dropBag` (23.14) |
+| demolish `transferTo` :2308 (ok), `_refundPiece` :3371, `_payRefund` :3386 | 70-building | chest contents with instance data are refunded as separate slot objects (`addSlot`); overflow → bag (23.16) |
+| `craft` :957-973, `buy` :1141-1166, `sell` :1186-1198, quest hand-in :1495 | 80-crafting | unchanged (crafted/bought items are plain; removal by id uses the plain-first rule) |
+| `_openTreasure` :4447-4489 | 20-world | plain adds; overflow → bag (23.12) |
+| `_move` :4440-4483 (`{ id: a.id, count: a.count }` at :4469), split :4506, `_slotItem` :4271-4287, `UI_SlotGrid.render` :489-533 | 90-ui | `putAt`/`GEAR.slotCopy`; merge only `sameStack`; split only plain stacks; `_slotItem('e')` returns `P.equipItem(slot)`; grid diff by `GEAR.instKey` (23.17) |
+| `_putSimilar` :3461-3479, `_moveAll` :4224, `_quick` :4413, `_quickHotbar` :4424 | 90-ui | already go through `transferTo`/`move` → correct once core is |
+| staff equip/unequip/socket (65-magic.js:1310-1432) | 65-magic | no change: staffs are never upgradable/socketable |
+| `debug.give` (99-loop.js:1377) | 99-loop | plain; new `debug.giveInst` (23.20) |
+
+### 23.4 Core: items (`ITEMS`; names unique — 90-ui builds a name map; append in the listed groups)
+New item fields (all optional): `rarity` (default common), `set` (23.2.2 key), `mat` (upgrade material item id → upgradable), `gearTier`
+(model look: `'leather'|'fur'|'bronze'|'iron'|'steel'|'rune'|'wood'|'legend'`), `cold` (Kälteschutz, 1.0 = 100 %), `mana` (+max mana),
+`speed` (move speed fraction), `staminaRegen` (fraction), `pickTier` (picks), `species` (saddles, barding). Stats not listed are 0.
+`desc` strings below are binding (German, one or two sentences); armour % in desc = `armor × 100`.
+
+**Changed existing items**
+
+| id | change |
+|---|---|
+| `stone_pick` | `pickTier: 1` (name stays „Spitzhacke“) |
+| `iron_pick` | `pickTier: 3` |
+| `leather_armor` | `set: 'leather', mat: 'hide', gearTier: 'leather', cold: 0.1` (armor 0.15 unchanged) |
+| `fur_armor` | `mat: 'fur', gearTier: 'fur', cold: 1.0` (armor 0.25, `warm: true` kept; no set) |
+| `iron_armor` | `armor: 0.24, speed: -0.03, set: 'iron', mat: 'iron_ingot', gearTier: 'iron'`; desc „Genietetes Kettenhemd. Schwer, aber kaum zu durchdringen (24 %).“ |
+| `iron_helmet` | `armor: 0.09, set: 'iron', mat: 'iron_ingot', gearTier: 'iron'`; desc „Nasalhelm aus Eisen. Schützt den Kopf (9 %).“ |
+| `round_shield` | `mat: 'wood', gearTier: 'wood'` (block 0.7, stamina 8) |
+| `wood_club`, `spear`, `bow` | `mat: 'wood'` |
+| `iron_sword`, `war_axe`, `frostbite_axe` | `mat: 'iron_ingot'` |
+| `horse_saddle`, `bear_saddle`, `mammoth_saddle` | desc + „ Wird beim Anlegen dauerhaft an das Tier gebunden.“ |
+
+**Resources, gems, trophies** (type `resource` unless noted; stack 100 unless noted)
+
+| id | name | weight | rarity | color | desc |
+|---|---|---|---|---|---|
+| `copper_ore` | Kupfererz | 1.0 | common | `#c8733a` | „Grünlich angelaufenes Erz von Küste und Hügeln. Mit Zinn im Schmelzofen wird daraus Bronze.“ |
+| `tin_ore` | Zinnerz | 1.0 | common | `#b9c0c4` | „Mattgraues Erz aus Küstenfelsen und Hügeln – die zweite Hälfte der Bronze.“ |
+| `silver_ore` | Silbererz | 1.1 | common | `#dfe7f2` | „Glitzerndes Erz aus dem felsigen Hochland. Silber bindet Runenkraft.“ |
+| `rune_ore` | Runenerz | 1.2 | rare | `#5a8cff` | „Mithril aus der tiefen Tundra, von blauen Adern durchzogen. Nur Eisen- oder Stahlspitzhacken brechen es.“ |
+| `bronze_ingot` | Bronzebarren | 0.8 | common | `#c9893f` | „Kupfer und Zinn, im Feuer vereint. Härter als Kupfer, leichter als Eisen.“ |
+| `steel_ingot` | Stahlbarren | 0.8 | rare | `#cfd6e0` | „Mehrfach gefaltetes, gehärtetes Eisen – das Metall der Jarle.“ |
+| `silver_ingot` | Silberbarren | 0.6 | rare | `#e8eef6` | „Reines Silber für Runen- und Magierausrüstung.“ |
+| `rune_ingot` | Runenbarren | 0.7 | epic | `#6f9dff` | „Geschmolzenes Mithril mit Silber. Kalt, leicht und von Runenlicht durchzogen.“ |
+| `gem_ruby` | Roher Rubin | 0.1 | rare | `#e0324a` | type `gem`, stack 20: „Ein blutroter Edelstein. Gesockelt: +10 % Waffenschaden.“ |
+| `gem_sapphire` | Roher Saphir | 0.1 | rare | `#3f7bff` | type `gem`, stack 20: „Ein tiefblauer Edelstein. Gesockelt: +30 maximales Mana, +5 % Zauberschaden.“ |
+| `gem_emerald` | Roher Smaragd | 0.1 | rare | `#2fcf6a` | type `gem`, stack 20: „Ein grüner Edelstein voller Lebenskraft. Gesockelt: +0,5 Leben/s, +10 % Ausdauer-Regeneration.“ |
+| `sabre_fang` | Säbelzahn-Fangzahn | 0.8 | rare | `#efe6cf` | stack 20: „Ein handlanger Reißzahn. Händler und Runenpriester zahlen gut dafür.“ |
+| `griffin_feather` | Greifenfeder | 0.2 | rare | `#dfe8f2` | stack 50: „Eine armlange, sturmgraue Schwungfeder eines Frost-Greifs.“ |
+
+**Picks** (type `tool`, `tool: 'pick'`, stack 1, range 2.4, knockback 1.5, anim `chop`, stamina 5, woodMult 0)
+
+| id | name | pickTier | dmg | stoneMult | cooldown | weight | rarity | color | desc |
+|---|---|---|---|---|---|---|---|---|---|
+| `bronze_pick` | Bronzespitzhacke | 2 | 12 | 1.5 | 0.68 | 2.6 | common | `#c9893f` | „Bronzene Hacke. Bricht Silberadern und gibt mehr Erz.“ |
+| `steel_pick` | Stahlspitzhacke | 4 | 22 | 2.5 | 0.6 | 3.0 | rare | `#cfd6e0` | „Gehärtete Stahlhacke. Bricht jedes Erz, selbst Runenerz, im Nu.“ |
+
+**Armour** (type `armor`, stack 1; columns: slot · armor · other stats · weight · rarity · set · mat · gearTier)
+
+| id | name | slot | armor | other | w | rarity | set | mat | tier |
+|---|---|---|---|---|---|---|---|---|---|
+| `leather_helm` | Lederkappe | head | 0.04 | cold 0.1, staminaRegen 0.02 | 1.5 | common | leather | hide | leather |
+| `leather_legs` | Lederbeinlinge | legs | 0.06 | cold 0.1 | 3.0 | common | leather | hide | leather |
+| `leather_boots` | Lederstiefel | feet | 0.03 | cold 0.1, speed 0.03 | 1.5 | common | leather | hide | leather |
+| `cloak_fur` | Fellumhang | cloak | 0.02 | cold 0.5 | 2.5 | common | — | fur | fur |
+| `bronze_helm` | Bronzehelm | head | 0.07 | — | 3.0 | common | bronze | bronze_ingot | bronze |
+| `bronze_armor` | Bronze-Schuppenpanzer | body | 0.20 | speed −0.02 | 10 | common | bronze | bronze_ingot | bronze |
+| `bronze_legs` | Bronze-Beinschienen | legs | 0.08 | — | 5.0 | common | bronze | bronze_ingot | bronze |
+| `bronze_boots` | Bronzestiefel | feet | 0.04 | staminaRegen 0.03 | 2.5 | common | bronze | bronze_ingot | bronze |
+| `iron_legs` | Eisen-Beinschienen | legs | 0.10 | speed −0.01 | 6.0 | common | iron | iron_ingot | iron |
+| `iron_boots` | Eisenstiefel | feet | 0.05 | — | 3.0 | common | iron | iron_ingot | iron |
+| `steel_helm` | Stahlhelm | head | 0.10 | — | 4.0 | rare | steel | steel_ingot | steel |
+| `steel_armor` | Stahl-Plattenpanzer | body | 0.28 | speed −0.03 | 15 | rare | steel | steel_ingot | steel |
+| `steel_legs` | Stahl-Beinschienen | legs | 0.12 | speed −0.01 | 7.0 | rare | steel | steel_ingot | steel |
+| `steel_boots` | Stahlstiefel | feet | 0.06 | — | 3.5 | rare | steel | steel_ingot | steel |
+| `rune_helm` | Runenhelm | head | 0.10 | mana 15, cold 0.15 | 3.0 | epic | rune | rune_ingot | rune |
+| `rune_armor` | Runen-Kettenpanzer | body | 0.27 | mana 25, cold 0.2 | 11 | epic | rune | rune_ingot | rune |
+| `rune_legs` | Runen-Beinschienen | legs | 0.11 | mana 10, cold 0.15 | 5.0 | epic | rune | rune_ingot | rune |
+| `rune_boots` | Runenstiefel | feet | 0.06 | mana 10, cold 0.15, speed 0.03 | 2.5 | epic | rune | rune_ingot | rune |
+| `rune_cloak` | Runenumhang | cloak | 0.03 | mana 20, cold 0.4 | 2.0 | epic | rune | silver_ingot | rune |
+| `talisman_wolf` | Wolfszahn-Amulett | talisman | 0 | staminaRegen 0.05, speed 0.02 | 0.2 | common | — | — | leather |
+| `silver_ring` | Silberring | talisman | 0 | mana 20 | 0.1 | rare | — | — | steel |
+| `talisman_silver` | Silberamulett | talisman | 0 | mana 15, staminaRegen 0.05, cold 0.1 | 0.3 | rare | — | — | steel |
+| `rune_amulet` | Runenamulett | talisman | 0 | mana 30, staminaRegen 0.05 | 0.3 | epic | — | — | rune |
+| `helm_jarl` | Jarlshelm | head | 0.12 | staminaRegen 0.10, cold 0.25, mana 10 | 4.0 | legendary | — | rune_ingot | legend |
+| `cloak_valkyrie` | Walkürenumhang | cloak | 0.04 | cold 0.6, speed 0.06, staminaRegen 0.15 | 2.0 | legendary | — | rune_ingot | legend |
+| `talisman_odin` | Odins Auge | talisman | 0 | mana 40, staminaRegen 0.10, speed 0.03, cold 0.2 | 0.3 | legendary | — | — | legend |
+
+Set totals (head+body+legs+feet, +0): leather 0.28 · bronze 0.39 · iron 0.48 · steel 0.56 (×1.2 = 0.672 with 4 pieces) · rune 0.54
+(+70 mana with 4 rune pieces + cloak). Talismans are not upgradable (no `mat`) but socketable; ring and amulets share the talisman slot.
+Descs (binding): leather_helm „Weiche Lederkappe mit Fellfutter (4 %).“ · leather_legs „Beinlinge aus gehärtetem Leder (6 %).“ ·
+leather_boots „Leichte Stiefel für schnelle Jäger (3 %, +3 % Laufgeschwindigkeit).“ · cloak_fur „Schwerer Fellumhang gegen Wind und Schnee
+(+50 % Kälteschutz).“ · bronze_helm „Bronzener Spangenhelm (7 %).“ · bronze_armor „Panzer aus überlappenden Bronzeschuppen (20 %).“ ·
+bronze_legs „Bronzene Beinschienen über Lederhosen (8 %).“ · bronze_boots „Bronzebeschlagene Stiefel (4 %).“ · iron_legs „Genietete
+Eisen-Beinschienen (10 %).“ · iron_boots „Schwere Stiefel mit Eisenkappen (5 %).“ · steel_helm „Geschlossener Stahlhelm mit Wangenklappen
+(10 %).“ · steel_armor „Plattenpanzer aus gefaltetem Stahl (28 %).“ · steel_legs „Stählerne Beinschienen (12 %).“ · steel_boots „Stahlstiefel
+mit Gelenkplatten (6 %).“ · rune_helm „Runenhelm aus Mithril; die Gravuren nähren dein Mana (10 %, +15 Mana).“ · rune_armor „Leichter
+Mithril-Kettenpanzer voller Runen (27 %, +25 Mana).“ · rune_legs „Runen-Beinschienen aus Mithril (11 %, +10 Mana).“ · rune_boots „Leichte
+Runenstiefel (6 %, +10 Mana).“ · rune_cloak „Umhang mit eingewebten Silberrunen (+20 Mana, +40 % Kälteschutz).“ · talisman_wolf „Ein
+Wolfszahn an einer Lederschnur. Hat einen Sockel.“ · silver_ring „Ein schlichter Silberring (+20 Mana). Hat einen Sockel.“ ·
+talisman_silver „Silberamulett mit Runenknoten (+15 Mana). Hat einen Sockel.“ · rune_amulet „Mithril-Amulett, in dem Runen pulsieren
+(+30 Mana). Hat einen Sockel.“ · helm_jarl „Der Helm eines vergessenen Jarls, goldbeschlagen. Legendär.“ · cloak_valkyrie „Federleichter
+Umhang der Walküren – du läufst schneller und frierst nie. Legendär.“ · talisman_odin „Ein Bernsteinauge in Gold gefasst – Odins Blick
+schärft deinen Geist. Legendär. Hat einen Sockel.“
+
+**Shields** (type `shield`, stack 1; `block` = blocked share, `stamina` = block stamina cost base)
+
+| id | name | block | stamina | armor | other | w | rarity | mat | tier | desc |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `iron_shield` | Eisenbeschlagener Schild | 0.78 | 8 | 0.02 | — | 7.0 | common | iron_ingot | iron | „Rundschild mit eisernem Rand und Buckel (blockt 78 %).“ |
+| `steel_shield` | Stahlschild | 0.82 | 7 | 0.03 | — | 8.0 | rare | steel_ingot | steel | „Ein Schild aus Stahlplatten (blockt 82 %).“ |
+| `rune_shield` | Runenschild | 0.84 | 6 | 0.03 | mana 15 | 6.0 | epic | rune_ingot | rune | „Leichter Mithrilschild mit leuchtenden Runen (blockt 84 %, +15 Mana).“ |
+| `shield_yggdrasil` | Yggdrasil-Schild | 0.90 | 5 | 0.05 | staminaRegen 0.10 | 6.0 | legendary | rune_ingot | legend | „Aus dem Holz des Weltenbaums geschnitzt (blockt 90 %). Legendär.“ |
+
+**Saddles** (type `saddle`, stack 1) and **mount armour** (type `barding`, stack 1, `armor` = damage reduction of the creature)
+
+| id | name | species | w | rarity | color | desc |
+|---|---|---|---|---|---|---|
+| `elk_saddle` | Elchsattel | elk | 12 | common | `#7a4a28` | „Breiter Ledersattel mit Geweihgriffen. Wird beim Anlegen dauerhaft an den Elch gebunden.“ |
+| `sabretooth_saddle` | Säbelzahnsattel | sabretooth | 12 | rare | `#8a5a2a` | „Fellgepolsterter Sattel mit Bronzebeschlägen. Wird beim Anlegen dauerhaft gebunden.“ |
+| `panther_saddle` | Panthersattel | panther | 10 | rare | `#2a2430` | „Schlanker, lautloser Sattel aus dunklem Leder. Wird beim Anlegen dauerhaft gebunden.“ |
+| `griffin_saddle` | Greifensattel | griffin | 16 | epic | `#c8b07a` | „Sattel mit Steigbügeln und Haltegurten für den Flug. Wird beim Anlegen dauerhaft gebunden.“ |
+| `iceboar_saddle` | Keilersattel | iceboar | 12 | common | `#6a5a4a` | „Kurzer, fester Sattel für den Rücken eines Eis-Keilers. Wird beim Anlegen dauerhaft gebunden.“ |
+| `horse_armor` | Eisen-Pferdepanzer | horse | 30 | rare | `#8f98a2` | barding `armor: 0.25`: „Kettenbehang und Rossstirn aus Eisen. Dein Pferd erleidet 25 % weniger Schaden.“ |
+| `bear_armor` | Runen-Bärenrüstung | bear | 40 | epic | `#5a7cff` | barding `armor: 0.30`: „Mithrilplatten mit Runen für einen Kriegsbären (−30 % Schaden).“ |
+| `mammoth_armor` | Mammut-Kriegspanzer | mammoth | 80 | epic | `#7d8690` | barding `armor: 0.30`: „Stahlplatten, Kettenvorhänge und Stoßzahnkappen für ein Kriegsmammut (−30 % Schaden).“ |
+| `griffin_armor` | Greifen-Brustplatte | griffin | 24 | epic | `#cfd6e0` | barding `armor: 0.25`: „Eine leichte Brustplatte aus Stahl und Silber für einen Greif (−25 % Schaden).“ |
+
+Barding `gearTier`: horse_armor `iron`, bear_armor `rune`, mammoth_armor `steel`, griffin_armor `steel`. Barding is not upgradable.
+
+### 23.5 Core: recipes, engrams, eras
+
+**Recipes** (`RECIPES[outId]`; every id in exactly one engram, §4.7; `xp` in brackets)
+
+| station | out (count) | cost | engram |
+|---|---|---|---|
+| furnace | bronze_ingot (1) | copper_ore 2, tin_ore 1, wood 1 [3] | e_furnace |
+| furnace | steel_ingot (1) | iron_ingot 2, wood 2, flint 1 [5] | e_steel |
+| furnace | silver_ingot (1) | silver_ore 2, wood 1 [4] | e_silver |
+| furnace | rune_ingot (1) | rune_ore 2, silver_ingot 1, wood 2 [8] | e_rune_forge |
+| workbench | bronze_pick | bronze_ingot 4, wood 4, hide 1 [16] | e_bronze_tools |
+| workbench | steel_pick | steel_ingot 4, wood 4, hide 2 [36] | e_steel |
+| workbench | leather_helm / leather_legs / leather_boots | hide 5 fiber 4 [10] / hide 8 fiber 6 [12] / hide 5 fiber 4 [10] | e_leather |
+| workbench | talisman_wolf | wolf_pelt 1, hide 1, fiber 4 [10] | e_leather |
+| workbench | cloak_fur | fur 8, hide 2, fiber 6 [14] | e_fur |
+| workbench | bronze_helm / bronze_armor / bronze_legs / bronze_boots | bronze_ingot 4 hide 2 [16] / bronze_ingot 10 hide 4 fiber 6 [30] / bronze_ingot 6 hide 2 [20] / bronze_ingot 3 hide 3 [14] | e_bronze_armor |
+| workbench | iron_legs / iron_boots / iron_shield | iron_ingot 8 hide 2 [26] / iron_ingot 4 hide 3 [18] / iron_ingot 6 wood 10 hide 4 [24] | e_iron_armor |
+| workbench | silver_ring / talisman_silver | silver_ingot 3 [20] / silver_ingot 4, hide 1, fiber 2 [24] | e_silver |
+| workbench | steel_helm / steel_armor / steel_legs / steel_boots / steel_shield | steel_ingot 6 hide 2 [30] / steel_ingot 14 hide 6 fiber 8 [60] / steel_ingot 9 hide 3 [40] / steel_ingot 5 hide 3 [26] / steel_ingot 8 wood 8 hide 4 [34] | e_steel_armor |
+| workbench | rune_helm / rune_armor / rune_legs / rune_boots | rune_ingot 5 silver_ingot 2 hide 2 [40] / rune_ingot 12 silver_ingot 4 hide 6 [80] / rune_ingot 7 silver_ingot 2 hide 3 [50] / rune_ingot 4 silver_ingot 2 hide 3 [36] | e_rune_armor |
+| workbench | rune_cloak / rune_shield / rune_amulet | silver_ingot 4 rune_ingot 2 fur 10 hide 4 [40] / rune_ingot 6 silver_ingot 2 wood 10 [44] / rune_ingot 2 silver_ingot 2 [30] | e_rune_armor |
+| workbench | elk_saddle / iceboar_saddle | hide 14 fiber 16 wood 6 [40] / hide 12 fur 8 iron_ingot 4 [40] | e_beast_saddles |
+| workbench | sabretooth_saddle / panther_saddle | hide 16 fur 10 bronze_ingot 6 sabre_fang 1 [55] / hide 14 fur 8 silver_ingot 2 [55] | e_predator_saddles |
+| workbench | griffin_saddle | hide 20 fur 12 steel_ingot 6 silver_ingot 4 griffin_feather 4 [80] | e_griffin_saddle |
+| workbench | horse_armor | iron_ingot 18, hide 10, fiber 10 [60] | e_horse_barding |
+| workbench | bear_armor / mammoth_armor / griffin_armor | rune_ingot 10 steel_ingot 6 fur 12 [90] / steel_ingot 20 rune_ingot 6 hide 20 wood 20 [120] / steel_ingot 10 silver_ingot 6 rune_ingot 4 [90] | e_war_barding |
+
+Legendary items, gems and trophies have **no recipe**.
+
+**Eras**: `ERAS[2].desc` → „Bronze, Eisen und Silber: Schmelzofen, Erzadern und die ersten Rüstungssets.“; append
+`{ id: 5, name: 'Stahl- & Runen-Ära', key: 'era5', desc: 'Stahl, Runenerz und Kriegspanzer – die Ausrüstung der Jarle.' }` (icon `era5`).
+
+**Engrams** — existing engrams get extra recipes (cost unchanged): `e_furnace` += bronze_ingot · `e_leather` += leather_helm, leather_legs,
+leather_boots, talisman_wolf · `e_fur` += cloak_fur · `e_iron_armor` += iron_legs, iron_boots, iron_shield. `e_rune_altar.desc` → „Erbaue
+einen Runen-Opferaltar: das Seelen-Ritual verwandelt deine gezähmten Tiere in Elementar-Gefährten.“ New engrams (append after the last engram
+of their era; `pieces: []`, `starter: false`):
+
+| id | name | era | level | cost | requires | recipes | desc |
+|---|---|---|---|---|---|---|---|
+| `e_bronze_tools` | Bronzewerkzeug | 3 | 7 | 3 | e_furnace | bronze_pick | „Die Bronzespitzhacke bricht Silberadern.“ |
+| `e_bronze_armor` | Bronzerüstung | 3 | 8 | 5 | e_furnace, e_leather | bronze_helm, bronze_armor, bronze_legs, bronze_boots | „Das Bronze-Set: Helm, Schuppenpanzer, Beinschienen und Stiefel.“ |
+| `e_silver` | Silberschmelze | 3 | 11 | 5 | e_furnace | silver_ingot, silver_ring, talisman_silver | „Silberbarren, Ringe und Amulette für Runenkundige.“ |
+| `e_horse_barding` | Rossharnisch | 4 | 12 | 5 | e_iron_armor, e_horse_saddle | horse_armor | „Ein eiserner Panzer für dein Pferd.“ |
+| `e_beast_saddles` | Bestiensättel | 4 | 13 | 6 | e_bear_saddle | elk_saddle, iceboar_saddle | „Sättel für Urzeit-Elch und Eis-Keiler.“ |
+| `e_predator_saddles` | Raubtiersättel | 4 | 15 | 6 | e_bear_saddle | sabretooth_saddle, panther_saddle | „Sättel für Säbelzahntiger und Schatten-Panther.“ |
+| `e_griffin_saddle` | Greifensattel | 4 | 18 | 8 | e_predator_saddles | griffin_saddle | „Reite einen Frost-Greif und gleite über die Gipfel.“ |
+| `e_steel` | Stahlschmiede | 5 | 14 | 6 | e_iron_armor | steel_ingot, steel_pick | „Stahlbarren und die Stahlspitzhacke, die jedes Erz bricht.“ |
+| `e_steel_armor` | Stahlrüstung | 5 | 15 | 8 | e_steel | steel_helm, steel_armor, steel_legs, steel_boots, steel_shield | „Das Stahl-Set und der Stahlschild.“ |
+| `e_rune_forge` | Runenschmiede | 5 | 18 | 8 | e_steel, e_silver | rune_ingot | „Schmilz Runenerz mit Silber zu Runenbarren.“ |
+| `e_rune_armor` | Runenrüstung | 5 | 20 | 10 | e_rune_forge | rune_helm, rune_armor, rune_legs, rune_boots, rune_cloak, rune_shield, rune_amulet | „Das Runen-Set für Runenmagier, Runenumhang, Runenschild und Runenamulett.“ |
+| `e_war_barding` | Kriegspanzer | 5 | 20 | 8 | e_rune_forge, e_bear_saddle | bear_armor, mammoth_armor, griffin_armor | „Runen-Bärenrüstung, Mammut-Kriegspanzer und Greifen-Brustplatte.“ |
+
+Engram costs: 116 → **194** (+78). Points (3 + ⌊L/2⌋ per level-up): 120 at L17, 184 at L22, **198 at L23 → everything is unlockable at
+level 23** (the highest engram level is 20). Update notes/00-core.js.md and the §4.7 statement accordingly.
+
+### 23.6 Core: `ORES` and mining rules
+`ORES` is keyed by **node type** (20-world `node.type`); `rock` and `iron` are listed so every stone/ore check can use `GEAR.mineNode(type)`.
+```js
+const ORES = {
+  rock:       { tier: 1, name: 'Felsen',        ore: null },
+  iron:       { tier: 1, name: 'Eisenader',     ore: 'iron_ore' },          // stays tier 1: the starter pick mines iron (tests/s1.js:62-68)
+  ore_copper: { tier: 1, name: 'Kupferader',    ore: 'copper_ore', hp: 100, rate: 0.10, kill: 3, stone: 0.04, gem: null,
+                count: 45, s: [0.9, 1.4], band: 0xc8733a, patina: 0x4f9a7a, xp: [2, 8], skill: [3, 10] },
+  ore_tin:    { tier: 1, name: 'Zinnader',      ore: 'tin_ore',    hp: 100, rate: 0.10, kill: 3, stone: 0.04, gem: null,
+                count: 35, s: [0.9, 1.4], band: 0xb9c0c4, patina: 0x8a8f94, xp: [2, 8], skill: [3, 10] },
+  ore_silver: { tier: 2, name: 'Silberader',    ore: 'silver_ore', hp: 150, rate: 0.07, kill: 2, stone: 0.03, gem: { hit: 0.03, kill: 0.25 },
+                count: 30, s: [0.95, 1.5], band: 0xe8f0ff, patina: 0x9aa6b8, xp: [3, 12], skill: [3, 14] },
+  ore_rune:   { tier: 3, name: 'Runenerzader',  ore: 'rune_ore',   hp: 220, rate: 0.05, kill: 2, stone: 0.02, gem: { hit: 0.05, kill: 0.40 },
+                count: 18, s: [1.0, 1.6], band: 0x5a8cff, patina: 0x1d2a55, glow: 0x6fa8ff, xp: [4, 16], skill: [4, 18] }
+};
+```
+- **Tier rule**: a node of tier T is mined only with `GEAR.pickTier(held) ≥ T` (stone 1, bronze 2, iron 3, steel 4). Lower → nothing
+  happens, refusal hint (23.10) „Zu hart: Silberader braucht mindestens eine Bronzespitzhacke.“ (`ORES[t].name`, `PICK_NAMES[tier]`).
+- **Yield** per effective hit (like iron, 20-world.js:3273-3299): `_acc += applied × rate × ym` → whole units of `ore`; `_acc2 += applied
+  × stone × ym` → stone; on destroy `+kill × ym` ore and +1 stone. `ym` = `stoneMult × skillBonus('mining')` (60-combat, unchanged).
+- **Gems** (silver / rune veins only; `Math.random`, so tests can pin it): each effective hit `Math.random() < gem.hit` and the destroying
+  hit additionally `Math.random() < gem.kill` → one gem `GEAR.GEM_IDS[Math.floor(Math.random() × 3)]`; reported in `res.gems` (23.12).
+- XP per hit / destroy = `xp[0] / xp[1]`, mining skill XP = `skill[0] / skill[1]`.
+
+### 23.7 Core: creatures, elemental forms, mount abilities, stances
+
+**New optional `CREATURE_DEFS` fields** (all species may carry them; missing = old behaviour):
+`levels: [min, max]` (wild level = `min + floor(rand^1.8 × (max − min + 1))`, clamped to max; species without it keep `1 + floor(rand^1.8 × 8)`),
+`spawn: { minH, maxH, minNf, minPm, minForest, minSlope, maxSlope }` (23.14.2), `bags` (pack / saddlebag slots), `irritable` (boar-like warn
+→ charge when the player lingers < 3.3 m), `nocturnal` (aggro × 1.5 at night, × 0.6 by day), `glider` (wild glide-leaps), `biped` (troll model
++ AI), `trophy` (item id used for the alpha trophy). Existing species get `bags`: deer 12, boar 12, wolf 12, horse 16, bear 20, mammoth 30
+(never shrink an existing pack; `Inventory` of a creature = `new Inventory(def.bags || 12, c)` instead of 50-creatures.js:328).
+
+**Six new species** (append after `mammoth`; `knockback`, `color` as listed; `torporDecay` per row; `drops` with `chance` default 1):
+
+| id | name | hp | stam | walk / run | turn | dmg | atkR / cd | temper. | aggro | ride | saddle | diet | torpor / decay | tameNeed | xp | radius / height | carry | bags | biomes | count / pack | levels | ability | knock | color |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `elk` Urzeit-Elch | 520 | 320 | 3.0 / 13 | 2.8 | 22 | 2.4 / 1.6 | neutral | 14 | yes | elk_saddle | herb | 360 / 0.9 | 200 | 140 | 1.0 / 2.6 | 320 | 20 | forest, meadow | 6 / 2 | 3–12 | charge | 6 | `#6b5236` |
+| `sabretooth` Säbelzahntiger | 380 | 260 | 3.2 / 14 | 4.5 | 34 | 2.2 / 1.3 | aggressive | 24 | yes | sabretooth_saddle | meat | 300 / 1.0 | 190 | 160 | 0.85 / 1.4 | 220 | 12 | mountain, forest, meadow | 4 / 1 | 8–18 | leap | 5 | `#c48a3c` |
+| `panther` Schatten-Panther | 300 | 280 | 3.4 / 15 | 5.0 | 28 | 2.0 / 1.1 | aggressive | 20 | yes | panther_saddle | meat | 260 / 1.1 | 170 | 150 | 0.7 / 1.2 | 160 | 12 | forest | 5 / 1 | 6–16 | leap | 4 | `#1d1b24` |
+| `griffin` Frost-Greif | 600 | 380 | 3.4 / 16 | 3.6 | 36 | 2.6 / 1.5 | neutral | 16 | yes | griffin_saddle | meat | 420 / 0.8 | 260 | 260 | 1.2 / 2.4 | 260 | 16 | tundra, mountain | 3 / 1 | 12–22 | glide | 6 | `#d9dde3` |
+| `iceboar` Gepanzerter Eis-Keiler | 640 | 260 | 2.6 / 10 | 3.2 | 26 | 2.0 / 1.5 | neutral | 12 | yes | iceboar_saddle | herb | 380 / 0.9 | 210 | 150 | 0.95 / 1.6 | 300 | 18 | tundra | 6 / 2 | 5–14 | charge | 7 | `#9fb3c4` |
+| `troll` Nordischer Fels-Troll | 2200 | 300 | 2.4 / 6.5 | 1.8 | 70 | 3.2 / 2.4 | aggressive | 16 | **no** | null | meat | 900 / 0.6 | 400 | 450 | 1.1 / 3.4 | 500 | 24 | mountain | 2 / 1 | 15–25 | smash | 12 | `#7d7a70` |
+
+Flags / spawn: elk `spawn { minH: 12 }` · sabretooth `spawn { minH: 22, minSlope: 0.2 }`, `trophy: 'sabre_fang'` · panther
+`spawn { minForest: 0.75 }`, `nocturnal: true` · griffin `spawn { minH: 30, minNf: 0.45 }`, `glider: true`, `trophy: 'griffin_feather'` ·
+iceboar `spawn { maxH: 25, maxSlope: 0.25 }`, `irritable: true` · troll `spawn { minH: 25 }`, `biped: true`. All `tameable: true`.
+Drops: elk raw_meat 8–12, hide 6–9, fur 2–4, hacksilver 8–15 · sabretooth raw_meat 5–8, fur 4–6, sabre_fang 1 (chance 0.6), hacksilver
+12–24 · panther raw_meat 4–7, fur 4–6, hide 2–3, hacksilver 12–22 · griffin raw_meat 6–9, griffin_feather 2–4, fur 2–3, hacksilver 20–35 ·
+iceboar raw_meat 8–12, hide 5–8, fur 4–6, hacksilver 10–20 · troll stone 20–30, silver_ore 4–8, rune_ore 1–3 (chance 0.5), hacksilver 40–70.
+Descs: elk „Ein gewaltiger Elch aus der Urzeit. Friedlich, bis man ihn reizt – gezähmt bahnt er sich mit dem Ernte-Stoß seinen Weg.“ ·
+sabretooth „Ein Einzelgänger der Hochlandfelsen mit dolchlangen Fangzähnen. Springt seine Beute aus dem Hinterhalt an.“ · panther „Ein
+schwarzer Jäger des dichten Waldes – bei Nacht kaum zu sehen und doppelt gefährlich.“ · griffin „Halb Adler, halb Löwe: bewacht die Gipfel
+der Tundra und segelt in weiten Gleitsprüngen.“ · iceboar „Ein Keiler mit einem Panzer aus Eis und Horn. Wer ihm zu nahe kommt, wird
+überrannt.“ · troll „Ein uralter Troll aus den Gebirgspässen, stark wie ein Bergrutsch. Gezähmt ein unaufhaltsamer Kampfgefährte.“
+
+**`ELEMENTALS`** — every row (old and new) gains `nature: null`, `rune: null`, `rideable: true`, `elemName` (fire „Feuer“, frost „Frost“,
+thunder „Donner“, shadow „Schatten“, nature „Natur“, rune „Runen“). The thunder mammoth's ability label becomes **„Blitz-Stampfer“**; the
+shadow wolf gets ability „Schattensprung“. New rows (hpMult 1.25 unless listed; omitted multipliers = defaults):
+
+| species | id | name | stats | ability label | tribute items + silver | xp | color / css | icon |
+|---|---|---|---|---|---|---|---|---|
+| elk | `nature` | Waldgeist-Elch | speedMult 1.15, `nature: { heal: 2, r: 8, harvest: 1.5 }` | Waldgeist-Stoß | silver_ingot 2, hide 12, fur 6 + 600 | 250 | `0x7dff9a` / `#7dff9a` | elem_nature |
+| sabretooth | `fire` | Flammen-Säbelzahn | speedMult 1.2, crit 0.2, critMult 1.8, `ember: { dps: 8, t: 3, r: 1.1, life: 2.5 }` | Flammensprung-Biss | bronze_ingot 6, sabre_fang 2, fur 10 + 700 | 300 | `0xff6a1e` / `#ff6a1e` | elem_fire |
+| panther | `shadow` | Nachtschatten-Panther | scale 1.2, speedMult 1.4, crit 0.35, critMult 2.2 | Schattensprung-Biss | silver_ingot 3, fur 12 + 700 | 300 | `0x8a5cff` / `#8a5cff` | elem_shadow |
+| griffin | `thunder` | Sturm-Greif | speedMult 1.25, `thunder: { radius: 8, dmgMult: 1.8, knock: 14 }` | Sturmflug | steel_ingot 6, griffin_feather 4 + 1000 | 450 | `0xbfe6ff` / `#bfe6ff` | elem_thunder |
+| iceboar | `frost` | Gletscher-Keiler | dmgTakenMult 0.7, `frost: { k: 0.6, t: 4 }` | Gletscher-Ansturm | iron_ingot 8, fur 14 + 600 | 280 | `0x6fd0ff` / `#6fd0ff` | elem_frost |
+| troll | `rune` | Runen-Titan | hpMult 1.4, dmgTakenMult 0.6, scale 1.15, `rune: { stun: 1.2 }`, **`rideable: false`** | Runen-Beben | rune_ingot 4, silver_ingot 6, stone 60 + 1500 | 600 | `0xffc85a` / `#ffc85a` | elem_rune |
+
+Descs: nature „Ein Elch aus Moos und Licht: 15 % schneller, heilt dich und deine Gefährten in 8 m Umkreis um 2 Leben pro Sekunde, sein
+Stoß erntet anderthalbfach.“ · fire (sabretooth) „Glühende Fänge: 20 % schneller, 20 % Chance auf kritische Bisse, die Glutspur verbrennt
+Feinde.“ · shadow (panther) „Ein Panther aus Schatten: 40 % schneller, 35 % Chance auf kritische Bisse mit 2,2-fachem Schaden.“ · thunder
+(griffin) „Sturmgefieder: 25 % schneller, jede Landung nach einem Gleitflug entlädt einen Blitzschlag im Umkreis von 8 m.“ · frost
+(iceboar) „Ein Panzer aus Gletschereis: nimmt 30 % weniger Schaden, sein Ansturm und seine Hauer verlangsamen Feinde.“ · rune (troll)
+„Ein Titan aus Runenstein: 40 % mehr Leben, nimmt 40 % weniger Schaden, sein Runen-Beben betäubt Feinde 1,2 s lang. Nicht reitbar.“
+`Creature.canRide()` = `alive && tamed && (elem ? form().rideable !== false : def.rideable && saddled)`.
+
+**`MOUNT_ABILITIES`** (keyed by species; `cd`/`cost` replace `CRT_RIDE[sp].cd/cost`, which stay as fallback; damage factors × `dmgValue()`):
+```js
+const MOUNT_ABILITIES = {
+  horse:      { kind: 'jump',   name: 'Sprung',         cd: 0.9, cost: 18, airV: 8.4 },
+  bear:       { kind: 'roar',   name: 'Gebrüll',        cd: 8,   cost: 35 },
+  mammoth:    { kind: 'stomp',  name: 'Stampfen',       cd: 6,   cost: 60 },
+  wolf:       { kind: 'leap',   name: 'Schattensprung', cd: 4,   cost: 20, airV: 6.0, push: 13, dmg: 1.2, r: 2.2, knock: 5 },   // Fenrir only (rideable as elemental)
+  elk:        { kind: 'charge', name: 'Ernte-Stoß',     cd: 7,   cost: 40, t: 1.2, speed: 1.6, dmg: 0.8, r: 3.0, knock: 8, harvest: true, frost: null },
+  sabretooth: { kind: 'leap',   name: 'Sprung-Biss',    cd: 5,   cost: 30, airV: 6.5, push: 14, dmg: 1.4, r: 2.4, knock: 6 },
+  panther:    { kind: 'leap',   name: 'Sprung-Biss',    cd: 4,   cost: 25, airV: 7.0, push: 15, dmg: 1.2, r: 2.2, knock: 5 },
+  griffin:    { kind: 'glide',  name: 'Gleitflug',      cd: 1.0, cost: 20, airV: 9.5, fall: 2.5, drain: 8 },
+  iceboar:    { kind: 'charge', name: 'Eis-Ansturm',    cd: 6,   cost: 35, t: 1.0, speed: 1.5, dmg: 1.0, r: 2.6, knock: 10, harvest: false, frost: { k: 0.6, t: 3 } },
+  troll:      { kind: 'smash',  name: 'Felsschlag',     cd: 8,   cost: 0,  dmg: 1.5, r: 4.0, knock: 10, ai: true }      // AI only, never on Space
+};
+```
+Label shown = `ELEMENTALS[sp].ability` when the creature is in its form, else `MOUNT_ABILITIES[sp].name` (replaces `UI_ABILITY_LABEL`).
+
+**`STANCES`**:
+```js
+const STANCES = {
+  ORDER: ['aggressive', 'neutral', 'passive'],
+  aggressive: { name: 'Aggressiv', sub: 'Angreifen',    color: '#e2574a', icon: 'stance_aggressive', desc: 'Greift jedes feindliche Tier in der Nähe an.' },
+  neutral:    { name: 'Neutral',   sub: 'Beschützen',   color: '#e8c547', icon: 'stance_neutral',    desc: 'Verteidigt dich, deine Gefährten und sich selbst.' },
+  passive:    { name: 'Passiv',    sub: 'Zurückhalten', color: '#7ecb6b', icon: 'stance_passive',    desc: 'Greift nie an und bleibt bei dir.' }
+};
+```
+
+### 23.8 Core: InputManager
+- **Ctrl-wheel**: the wheel listener (00-core.js:761-765) keeps the `_onGameSurface` early return and `preventDefault`; an event with
+  `ctrlKey || metaKey` (trackpad pinch arrives as ctrl-wheel) adds its sign to the new field **`wheelZoom`** instead of `wheel`. `endFrame`
+  and `reset` zero both. `wheel` keeps its meaning (sum of signs of plain events) — build mode and the hotbar read it.
+- **Free cursor** (`cursorFree`, read-only bool): while `AltLeft` or `AltRight` is held **and** `gameplay()` is true → `cursorFree = true`,
+  `exitLock()` marked as self-unlock **without** the automatic re-lock (00-core.js:786-790 skips `requestLock` while `cursorFree`) and
+  without `openPause`. While `cursorFree`: mouse buttons on the game surface are **not recorded** and never call `requestLock` (00-core.js:
+  729-744), mouse deltas are not accumulated (no mouse look, also not the "button held" fallback). On Alt release (or `blur`, or
+  `gameplay()` turning false) → `cursorFree = false`; if `gameplay()` → `requestLock()`. Alt stays in `CORE_PREVENT_PLAIN`. Keys keep
+  working while the cursor is free (WASD, digits, Z U G Y, J …). Never required: with no pointer lock the HUD is clickable anyway.
+
+### 23.9 Player (40-player)
+- **Equip**: `equip = { head, body, legs, feet, cloak, shield, talisman }` (item ids | null) and `equipMeta = { <slot>: { up: 0, gem: null } }`
+  (7 objects created in the constructor, mutated in place).
+  - `equipFromInventory(i) -> bool`: `slot = GEAR.slotOf(id)` (null → false). `taken = G.inv.removeAt(i, 1)`; the worn piece (if any) goes
+    back **into slot i** via `G.inv.putAt(i, { id: old, count: 1, up, gem })` (always fits — slot i was just freed); `equip[slot] = taken.id`,
+    `equipMeta[slot] = GEAR.cleanInst(...)`; emits `'equipChanged'`(slot); `_coldTimer = 0`; `_gearDirty = true`.
+  - `unequip(slot) -> bool`: slot ∈ `GEAR.SLOTS`; `G.inv.freeSlots() < 1` → notify warn „Inventar voll“ + false; else `G.inv.addSlot({ id,
+    count: 1, up, gem })`, meta reset, `'equipChanged'`(slot).
+  - `equipItem(slot) -> { id, count: 1, up?, gem? } | null` (fresh object, UI only) · `setEquipMeta(slot, up, gem) -> bool` (validated via
+    `cleanInst`, emits `'equipChanged'`(slot)) · `heldSlot() -> G.inv.slots[hotbarIndex] | null` (the live object; read only).
+- **Gear cache** `gear` (one object, `GEAR.compute(this.equip, this.equipMeta, this.heldSlot(), this.gear)`): recomputed in `update` when
+  `_gearDirty` (set by `'equipChanged'`, `'hotbarChanged'`, `'invChanged'` of `G.inv`, load). After a recompute, if the signature (7 ×
+  id/up/gem + held instKey) changed: `G.craft.syncPlayerStats()` (if present), emit **`'gearChanged'`** (payload `this.gear`).
+  `player.deserialize` computes it at once (no emit before `'loaded'`), then calls `G.craft.syncPlayerStats()` so magic (loads last) sees it.
+- **Effects of `gear`** (all clamps in 23.2.1):
+  - move speed: `maxSp × (1 + gear.speed)` on foot (after the existing factors; not swimming).
+  - stamina regen (`_updateStamina` :1017): `r × (1 + gear.staminaRegen)`; HP regen (`_updateSurvival` :1006): `+ gear.hpRegen` per second
+    while alive, hunger > 0 and thirst > 0 (also during `_sinceHurt < 5`).
+  - **cold** (:955-973): `coldRes = gear.cold`; `fire = G.building.isWarmAt(pos)`; `cold = temperatureCold && !fire && coldRes < 1`;
+    `k = cold ? 1 − coldRes : 0` (0..1); stamina regen × `(1 − 0.4k)` (old: × 0.6), hunger × `(1 + 0.25k)` (old: × 1.25), freezing (night,
+    tundra/mountain) dps `0.6 × k`. Fur armour alone (cold 1.0) = old "warm". Cold note text unchanged.
+  - `attr.maxStamina` / `attr.carry` include the gear through `G.craft.syncPlayerStats()` (23.15); `attr.melee` does not (combat adds
+    `gear.melee`).
+- **Weight**: `carryWeight()` = `G.inv.weight()` (worn gear excluded, as before); `_refreshWeight` unchanged; `_weightDirty` also on
+  `'gearChanged'` (carry may change).
+- **Hotbar wheel** (`_hotkeys` :384): when `G.input.wheel !== 0 && !G.building.active` → step `dir = sign(wheel)` (+1 = scroll down = next
+  slot) → `selectHotbar((hotbarIndex + dir + 8) % 8)` (wrap; empty slots are not skipped). Rate limit like 70-building (own fields):
+  `PLY_WHEEL_CD = 0.1` s, `PLY_WHEEL_CD_STREAM = 0.2` s when the previous wheel frame was < 0.06 s ago; one step per accepted frame.
+  Works on foot, mounted, in the boat; not while dead / menus (gameplay gate as digits).
+- **Camera zoom** (:1268): `if (inp.wheelZoom !== 0 && !G.building.active) zoom = clamp(zoom + inp.wheelZoom × 0.1, 0.6, 1.8)`; the plain
+  wheel no longer zooms. `zoom` stays saved.
+- **`dropItem(invIdx, n = Infinity) -> { ok, reason }`** (refusal order, warn notify by the caller UI): no item → „Kein Gegenstand.“ · dead
+  → silent · `boat` → „Vom Boot aus kannst du nichts abwerfen.“ · `swimming` → „Im Wasser kannst du nichts abwerfen.“ · then `s =
+  G.inv.removeAt(invIdx, n)` → `G.world.dropBag(x, y, z, [s])` at 0.9 m in front of the player (mounted: 0.6 m beside the mount's flank;
+  y = max(terrain, building floor)); `null` from the world → re-insert with `G.inv.putAt`/`addSlot`, „Hier kannst du nichts abwerfen.“.
+  Success: sound `drop`, notify `item` „Abgeworfen: 5× Stein“ (gear with `up`: „Abgeworfen: Stahlhelm +2“).
+- **Mounted** (`_updateMounted` :782-814): Space edge → `G.creatures.mountAbility(m)`; **every frame** `G.creatures.mountAbilityHeld(m,
+  inp.down('Space'))` (glide). LMB: held food/drink → `_useHeldFood` (unchanged); held **bow** (`tool === 'bow'`) → `G.combat.playerAttack()`
+  (draw/shoot as on foot, Q ammo toggle works); everything else → `mountAttack` (unchanged). `aiming` stays false while riding.
+- **Model**: `refreshModelEquipment` (:1875-1897): `_eqState = { hand, head, body, legs, feet, cloak, shield, talisman, up: { <slot>: 0..5 } }`,
+  compared by a string signature (no allocation per frame), then `model.setEquipment(st)`.
+- **Save** `player`: `equip` (7 keys, item ids), `equipMeta: { <slot>: { up?, gem? } }` (only non-default slots; omitted when empty).
+  `deserialize`: each slot accepted only if `GEAR.slotOf(id) === slot`; meta via `cleanInst`; missing keys → null (old saves: body/head/shield
+  load unchanged).
+
+### 23.10 Combat (60-combat)
+- **Armour** (`damagePlayer` :2429-2442): `armor = p.gear ? p.gear.armor : <old body+head sum>`, then H2 exactly as now (`armorMod` or
+  `min(armor, CMB_ARMOR_CAP)`). **Shield**: `block = p.gear && p.gear.block > 0 ? p.gear.block : ITEMS[shield].block`; stamina cost ×
+  `(1 + gear.blockStamina)`.
+- **Mounted branch** (:2377-2382) — supersedes §22.10's "bypasses all hooks": compute `dirX/dirZ` like the on-foot path, `amount =
+  G.magic.preHit(amount, source)` (H1), then `amount = G.magic.absorbHit(amount, source, dirX, dirZ)` (H3: thorns reflect/leech/mana,
+  Frostschild absorbs); the remainder (> 0) → `G.creatures.damage(m, rem, { source })` (mount armour applies there, 23.14.6). Rider armour /
+  shield / avatar armour do not protect the mount.
+- **Weapon damage**: `_strikeCreature` (:944): `dmg × GEAR.upMult(held.up) × (1 + gear.melee + gear.dmg)` (held = `p.heldSlot()`; flat `frost`
+  unchanged). **Bow**: arrow `dmg = (ammo.dmg + bow.dmg) × bonus × upMult(bow up) × (1 + gear.dmg)`.
+- **Bow from the saddle**: `playerAttack` refuses `p.mount` **only for non-bow items**; `_startBow` / `_releaseBow` (:1098) allow riding;
+  origin while riding = `(p.pos.x + fx·0.45 − fz·0.18, p.pos.y + 1.0, p.pos.z + fz·0.45 + fx·0.18)`; the arrow test already skips the mount
+  (:1154). `_resolveMelee` keeps its mount refusal.
+- **Mining** (`_strikeNode` :991-1054, `_pickNode` :837-866): stone/ore checks via `GEAR.mineNode(type)` (also :245 `CMB_isStoneNode`,
+  :1043, the raycast spheres :1177/:1361/:2117 and 40-player camera spheres :1218). Call `G.world.damageNode(n, item.dmg, item.tool, mult,
+  GEAR.pickTier(item.id))`. `res.tierLow` → hint key `tier` (gap 2 s) „Zu hart: <ORES[type].name> braucht mindestens eine
+  <GEAR.PICK_NAMES[tierLow]>.“ + sound `error`; `_pickNode` scores a too-weak pick as not `suited`. XP/skill XP from `ORES[type].xp/skill`
+  (iron/rock unchanged). Each id in `res.gems` → float „Rubin gefunden!“ (gem colour, big) + sound `gem` + aggregated item notify.
+- **Overflow** (`_give` :682): leftovers that fit neither `G.inv` nor `spill` → `G.world.dropBag(player pos, [{ id, count: left }])` +
+  hint key `full` „Inventar voll – der Rest liegt im Beutebeutel zu deinen Füßen.“ (replaces „Inventar voll“ there).
+- `CMB_MOUNT` += elk `{ dmgMult 1.0, reach 2.0, arc 1.0, maxHits 2, knock 6, stamina 14, cooldown 1.2, dur 0.9, impact 0.55, nodeDmg 40,
+  yieldMult 1.2, maxNodes 3, branches: false, shake 0.2, voice 'elk', voiceP 0.25, pitch 1 }`, sabretooth `{ 1.3, 1.8, 0.9, 2, 5, 12, 0.9,
+  0.6, 0.45, 0, 1, 0, false, 0.14, 'sabre', 0.3, 1 }`, panther `{ 1.4, 1.6, 0.9, 1, 4, 10, 0.8, 0.55, 0.42, 0, 1, 0, false, 0.12,
+  'panther', 0.3, 1 }`, griffin `{ 1.2, 2.0, 1.0, 2, 6, 14, 1.1, 0.8, 0.5, 0, 1, 0, false, 0.16, 'griffin', 0.3, 1 }`, iceboar `{ 1.1, 1.8,
+  0.9, 2, 7, 14, 1.2, 0.7, 0.45, 0, 1, 0, false, 0.18, 'boar', 0.3, 0.75 }` (field order as `CMB_MOUNT_DEFAULT`).
+- `elementalStrike` needs no new branch (fire ember trail / shadow crit / frost slow read the form generically); `nature` and `rune` effects
+  are owned by 50-creatures (23.14.7).
+
+### 23.11 Magic (65-magic)
+- **Every spell from every mount**: the `'mounted'` refusal of `_check` (MAG_SELF_BUFF, :1196) is removed — supersedes the §22.20 final-fix
+  rule. Riding origin, no cast animation and mount exclusion stay. Frostschild/Dornen-Aura protect the ridden mount through the mounted H1/H3
+  path (23.10); the avatar armour bonus does not reach the mount.
+- **Gear feeds the stats** (in `_recompute`, after talents/staff/runes; additive like every source): `maxMana += gear.mana`, `allDmg +=
+  gear.spellDmg`, `regenMult += gear.manaRegen` (gear = `G.player.gear`, missing → 0). `'gearChanged'` → `_recompute()` (mana clamps on the
+  next player update). Result: the 4-piece rune set really adds +25 % spell damage and +25 % mana regeneration (`spellValue` shows it).
+
+### 23.12 World (20-world)
+- **`regionInfo(x, z, out) -> out`** `{ biome, h, nf, pm, slope, forest, coast }` (fills the caller's object; `nf/pm` = the `WLD_oNf/WLD_oPm`
+  side channel of `WLD_terrain`, `forest = WLD_forest(x, z)`, `coast = WLD_oS`). No allocation when `out` is passed.
+- **Ore veins**: after the last `scatter` of `_placeNodes` (after `fiber_plant`, 20-world.js:1907-1912) a **separate `new SeededRNG(9173)`**
+  places `ore_copper`, `ore_tin`, `ore_silver`, `ore_rune` (in this order; count = `ORES[t].count`, maxTries 6000, minDist 6) so every v1–v5
+  node id/position stays identical (save `dead` ids). Accept `(x, z, h, s, nf, pm)`: copper/tin — `h ∈ [2.5, 24] && nf < 0.4 && pm < 0.35 &&
+  (s < 90 || slope > 0.3)`, p 0.6 (tin 0.5); silver — `(pm > 0.15 || h > 38) && h ≥ 18 && slope ≤ 0.95`, p 0.7; rune — `nf ≥ 0.9 && h ≥ 10
+  && slope ≤ 0.95`, p 0.9 if `pm > 0.1` else 0.6. `_addNode` case for `ore_*` like iron: `s ∈ ORES.s`, radius `0.82·s`, `hp = ORES.hp`, solid.
+  `_vilClearNodes` keeps running after it. Respawn/save as every node.
+- **Meshes**: `WLD_oreGeo(type)` (generalised `WLD_ironGeo` :743: same boulder, vertex-colour bands `band` + `patina`, nuggets) → one
+  `InstancedMesh` kind per ore type with `this._ironMat` (+4 draws, +4 shadow draws); `ore_rune` adds an `extra` layer of crystal shards
+  with an unlit `MeshBasicMaterial` 0x6fa8ff (glows at night; +1 draw, no shadow).
+- **`damageNode(node, dmg, toolType, yieldMult = 1, tier = 1)`** (:3235): rock/iron/ore_* need `toolType === 'pick'`; ore tier above `tier`
+  → `res.effective = false, res.tierLow = ORES[type].tier` (nothing changes); yields 23.6; `res.gems` = reused array of gem ids found by this
+  hit (pushed into `drops` too); sound `'mine'`. `harvestArea` never mines ore veins.
+- **Treasure chests** (`_openTreasure` :4447): after the v5 rolls, before `_lootFits`: `r() < 0.30` → one gem `GEAR.GEM_IDS[floor(r()·3)]`;
+  `r() < 0.04` → one legendary `GEAR.LEGENDARY[floor(r()·4)]`. The full-bag refusal is gone: the chest opens, what does not fit goes to
+  `dropBag` at the chest front, notify warn „Dein Gepäck ist voll – der Rest liegt im Beutebeutel neben der Truhe.“
+- **Loot bags** (`this.bags`, pool):
+  - `dropBag(x, y, z, items, opts) -> bag | null`: `items` = slot objects (instance data kept); currency never enters a bag (skipped). A bag
+    within 2.5 m with room for everything takes it; else a new bag `{ id, x, y, z, day: this.day, inv: new Inventory(16), model }` (more
+    than 16 stacks → several bags 0.7 m apart). Ground y = `getHeight` (pier/deck aware); over water y = `WATER_LEVEL` (bag floats, bobs).
+    Max **48** bags: when full, the oldest bag is removed (notify warn „Ein alter Beutebeutel ist zerfallen.“). Returns the last bag; null
+    only for invalid input. Emits `'bagsChanged'`.
+  - Despawn: in the slow tick, `this.day ≥ bag.day + 3` → removed (no notify). An emptied bag is removed unless `G.ui.bag === bag`.
+  - **Interaction kind 11** (explicit branch before the chest `else`): nearest bag within 1.8 m, `dist = max(0, d − 0.3)`, label
+    „[E] Beutebeutel aufheben · [Shift+E] öffnen“. Action `_actBag`: Shift held → `G.ui.openBag(bag)`; else every slot → `bag.inv.transferTo
+    (G.inv, i)`; sound `pickup`; one aggregated notify `item` „Aufgehoben: 3× Kupfererz, Stahlhelm +2“; leftovers → warn „Nicht alles passt
+    ins Gepäck – der Rest bleibt im Beutel.“
+  - Model `Models.createLootBag()` per live bag (geometry shared), visible within 90 m, bob 0.04 m / 2.4 s, glow sprite colour = best rarity
+    inside (`GEAR.RARITY_COLOR`), within 150 m `update` only.
+  - Save `world.bags = [{ x, y, z, day, inv: [...] }]` (≤ 48); `deserialize` clears (models back to the pool) and restores; missing → none.
+- `getInteractable` stays the owner of kinds 1–10; the NPC smith keeps kind 5 (his trade modal has the new tabs).
+
+### 23.13 Models (30-models; pure, cached, no lights)
+- **Viking** `setEquipment({ hand, head, body, legs, feet, cloak, shield, talisman, up })` (ids; `up = { slot: 0..5 }`):
+  look = `(slot, ITEMS[id].gearTier)`; unknown → the nearest tier (`legend` falls back to `rune`; legendary ids may have own looks in
+  `MDL_LEGEND[id]`). Shapes: head `cap` (leather) · `spangen` (bronze) · `nasal` (iron, today's helmet) · `closed` (steel) · `rune` · `jarl`;
+  body `leather` · `fur` · `scale` (bronze) · `mail` (iron, today's `iron`) · `plate` (steel) · `runemail`; legs `leggings` / `greaves`
+  overlays on hipL/hipR + knL/knR above y 0.31; feet `boots` / `sabatons` overlays on knL/knR (r > 0.075, no z-fight with the baked boot);
+  cloak on the animated `cape` pivot (fur, rune with emissive trim, valkyrie with white feathers) — **the fur armour's own cape is hidden while
+  a cloak is worn**; shield `MDL_shieldParts` keyed `shield:<tier>` on `shieldMount`; talisman = pendant on the chest front (ring: none).
+  Tier = material swap on shape geometry built once (placeholder-material pattern, MDL_staffPH): leather / leatherDark, bronze, iron /
+  chainmail, steel = `MDL_variant('iron', 0xcfd6e0, false, 1.25)`, rune = dark iron + emissive blue trim (`userData.mdlKeep`), legend = gold
+  trim. **Upgrade glow**: `up ≥ 4` → emissive trim on that piece (+4 faint, +5 strong). `placeStaff` z table includes cloaks and plate.
+  iceArmorLook: a tier swap while ice is active updates `userData.mdlPreIce` instead of `material`. Budget: full 7-slot set ≤ **56** main
+  draws, ≤ **24** shadow draws (overlays `castShadow = false`, ≤ 2 material groups per piece; only the cloak casts).
+- **Held items**: `bronze_pick`, `steel_pick` in `MDL_itemGeo` (copy `stone_pick`/`iron_pick` with `bronze` / steel variant). Riding pose +
+  `play('shoot')` must aim the bow with the upper body only (legs keep `MDL_RIDE`).
+- **Creatures**: `MDL_SPECIES` entries `elk` (palmate antlers, shaggy neck mane, hooves), `sabretooth` (long upper fangs on the jaw, short
+  tail, striped coat variant), `panther` (sleek, long tail with 2 segments, glowing-free eyes), `griffin` (eagle head + beak, feathered
+  forelegs with talons, lion hind legs, 2 wings from `MDL_ravenWing`-style sheets ×7 with a non-emissive feather material, casting shadow),
+  `iceboar` (boar body with ice-plate armour shards on the back, big tusks) — each with `seat`, `buildSaddle`, gait numbers; griffin and the
+  three barded species with `buildArmor`. A generic hook `S.animate(J, t, dt, opts)` after the legs (wings, manes, tail segments); the leg loop
+  tolerates `legs.length !== 4`. `update(dt, { speed, running, unconscious, dead, air, glide, charge })` — `glide` spreads the wings into the
+  gliding pose, `charge` lowers the head; new one-shot `play('leap', d)` (crouch + stretch) for sabretooth/panther/wolf and `play('smash', d)`
+  for the troll. **Troll**: new `MDL_makeTroll()` (biped rig `cr:troll` with Viking-like pivots, mossy stone skin, huge hands, a stone club
+  optional), same handle interface `{ group, species, radius, height, seat, setSaddle (no-op), setArmor (no-op), play, update }`,
+  `Models.createCreature('troll')` dispatches to it. `MDL_RIDE` poses for elk, sabretooth, panther, griffin, iceboar.
+- **Mount armour** `setArmor(itemId | null)` mirroring `setSaddle` (lazy build, then visibility): horse (crinet, chanfron, mail drape),
+  bear (rune plates, emissive runes), mammoth (plates + mail curtains + tusk caps), griffin (breastplate). Armour part keys are outside the
+  `cr:` prefix (added by hand like `iceArmorLook._part`) so elemental/spirit looks never reset their tier materials; the parts are skipped by
+  `MDL_elemClass` (like saddle/bridle).
+- **Elemental looks**: `MDL_ELEM_LOOK.nature` (moss-green emissive veins, leaf/firefly sprites) and `.rune` (golden emissive rune lines,
+  floating rune sprites); dressings for elk+nature, sabretooth+fire, panther+shadow, griffin+thunder, iceboar+frost, troll+rune (beside the
+  four existing pairs); `MDL_elemClass` gets a generic fallback by `MDL_variant` base name (fur/hide → coat, bone → tusk, eye → eye).
+- **Loot bag** `Models.createLootBag() -> { group, setGlow(hex), update(dt, t, { near }) }`: leather sack ≈ 0.45 m tall (from the `_pouch`
+  look, ×3.5) with tied neck, rope and bronze clasp, collapsed to ≤ 2 draw calls + 1 additive glow sprite; no shadow (or one shadow proxy).
+- **Budgets per visible creature** (main pass, incl. material groups): elk ≤ 26, sabretooth ≤ 24, panther ≤ 22, griffin ≤ 30, iceboar ≤ 24,
+  troll ≤ 28; shadow casters ≤ 8 meshes per species; saddle ≤ +8, armour ≤ +8 (mammoth ≤ +10).
+- 50-creatures `CRT_ALPHA[species].eye` values for the six species are reported by the models owner in notes/30-models.js.md „v6“ and copied
+  into 50-creatures (until then `[0.1, 0.05, 0.15, 0.03] × species scale`).
+
+### 23.14 Creatures (50-creatures)
+
+#### 23.14.1 Tables (all mandatory for every new species — `CRT_AI`/`CRT_ALPHA` are read unguarded)
+- `CRT_AI` (field order of the table): elk `{ 0.9, 0.55, 'elk', 1, 0, 1.8, 3.2, 'hoof', 0.4, 0.9, 1.1, 70, 4, 4 }` · sabretooth `{ 0.6, 0.45,
+  'sabre', 1, 0, 1.4, 2.6, null, 0, 1, 0.6, 90, 3, 6 }` · panther `{ 0.55, 0.42, 'panther', 1, 0, 1.3, 2.5, null, 0, 1, 0.5, 90, 2, 6 }` ·
+  griffin `{ 0.8, 0.5, 'griffin', 1, 0, 1.6, 3.0, null, 0, 1, 0.8, 80, 4, 5 }` · iceboar `{ 0.7, 0.45, 'boar', 0.75, 0, 1.2, 2.0, 'hoof', 0.3,
+  0.8, 0.6, 55, 5, 4 }` · troll `{ 1.2, 0.55, 'troll', 1, 0, 2.0, 2.6, 'trollStep', 0.7, 1, 1.6, 50, 25, 2.2 }`.
+- `CRT_RIDE`: elk `{ walk 5.0, accel 7, decel 7, turn 2.8, angAcc 9, gallopTurn 0.7, pivot 0.3, drain 10, regen 14, shake 0.04, shakeRun 0.1 }`,
+  sabretooth `{ 5.4, 8, 8, 3.2, 12, 0.9, 0.3, 11, 14, 0.05, 0.14 }`, panther `{ 5.6, 9, 9, 3.4, 13, 1.0, 0.3, 10, 15, 0.04, 0.12 }`, griffin
+  `{ 5.2, 7, 7, 2.9, 10, 0.8, 0.3, 11, 14, 0.03, 0.1 }`, iceboar `{ 4.4, 6, 7, 2.6, 9, 0.8, 0.3, 12, 13, 0.06, 0.16 }` (cd/cost from
+  `MOUNT_ABILITIES`).
+- `CRT_NAMES`: elk ['Eikþyrnir', 'Hjörtur', 'Mosi', 'Skógr', 'Vali'] · sabretooth ['Tanngrisnir', 'Skarpr', 'Raudr', 'Hildr'] · panther
+  ['Nótt', 'Myrkr', 'Skuggi', 'Svala'] · griffin ['Hræsvelgr', 'Vindr', 'Gustr', 'Sviptir'] · iceboar ['Hrímnir', 'Jökull', 'Frosti', 'Bryn'] ·
+  troll ['Hrungnir', 'Grjót', 'Bergi', 'Útgarðr'].
+- `CRT_ALPHA`: elk `{ trophy: null, silver: [70, 100] }`, sabretooth `{ trophy: 'sabre_fang', silver: [90, 130] }`, panther `{ trophy: null,
+  silver: [90, 130] }`, griffin `{ trophy: 'griffin_feather', silver: [120, 170] }`, iceboar `{ trophy: null, silver: [80, 110] }`, troll
+  `{ trophy: null, silver: [200, 300] }` + `eye` (23.13). **Every** `CRT_ALPHA` entry gets `rare` += `{ id: <gem roll>, chance: 0.5 }` and
+  `{ id: <legendary roll>, chance: 0.10 }` — implemented as two extra rolls in the alpha block of `_kill`: `Math.random() < 0.5` → one gem
+  `GEAR.GEM_IDS[floor(Math.random()·3)]`, then `Math.random() < 0.10` → one `GEAR.LEGENDARY[floor(Math.random()·4)]` (same aggregated notify).
+- `CRT_RUMOR_SPECIES` += `'sabretooth'` (weight 15 from player level 12) and `'troll'` (weight 10 from level 18), appended to the existing
+  weights.
+- `CRT_BAR_POOL` 10 → **14**.
+
+#### 23.14.2 Population and spawning
+`_populate` and the 1 Hz respawn treat new species like the old ones (`count`, `packSize`). `_findSpawnPoint`: after `randomPointInBiome`,
+`G.world.regionInfo(x, z, CRT_ri)` must satisfy `def.spawn` (`h ≥ minH`, `h ≤ maxH`, `nf ≥ minNf`, `pm ≥ minPm`, `forest ≥ minForest`,
+`slope ≥ minSlope`, `slope ≤ maxSlope`); after 10 failed tries the biome alone suffices (never no spawn). Wild level from `def.levels`.
+Species AI: `irritable` (iceboar) = the boar irritation branch (50-creatures.js:2777 family, generalised to `def.irritable || species ===
+'boar'`); `nocturnal` (panther) = aggro × (night ? 1.5 : 0.6), by day it prefers `idle`; sabretooth = solo chaser (no pack hunt);
+`glider` (griffin) = while chasing a target > 8 m away, every 6–10 s a glide-leap toward it (jump airV 9.5 + glide physics 23.14.7,
+lands ≤ 2 m before the target); troll = slow chaser, `smash` every 8 s when its target is within 4 m (23.14.7). Typical live wild count
+48 → 74 (+26).
+
+#### 23.14.3 Stances (behaviour) and modes
+- Fields: `mode ∈ ['follow', 'stay']` (movement), **`stance ∈ STANCES.ORDER`** (default `'neutral'`; tame completion → neutral). `CRT_MODES =
+  ['follow', 'stay']`. `setMode(c, 'aggressive')` stays accepted as a legacy alias (= mode follow + stance aggressive).
+- `setStance(c, stance) -> bool` (tamed, alive, not transient; emits `'creaturesChanged'`) · `commandStance(stance) -> n` (every tamed,
+  non-transient companion within 40 m, the summoned elemental and the mount; notify „Gefährten: Neutral (Beschützen)“, sound `command`, emits
+  `'stanceChanged' { stance, n }`; n = 0 → notify „Keine Gefährten in der Nähe.“) · `cycleStance()` (**KeyJ**, read in `update` next to
+  KeyF, gameplay gate): next of `activeCompanion().stance` (none → 'neutral') → `commandStance(next)`. `cycleMode()` (KeyF) now toggles
+  Folgen ⇄ Bleiben („Gefährten: Folgen“ / „Gefährten: Bleiben“).
+- AI (`_companionTarget` :3160, `damage` retaliation :3564): **passive** → never a target, never retaliates, switching to it drops the target
+  (state follow/stay); below 30 % hp it moves to the player's heel. **neutral** → creatures in chase/attack whose target is the player, the
+  mount or a companion within 26 m (stay 11 m) + the player's last struck target within 24 m (12 s) + retaliation. **aggressive** →
+  neutral + every wild creature with temperament `aggressive` within 25 m + neutral fighters with hp ≤ 2.5× own (the old aggressive rule).
+  Never unconscious / drugged (`torporHitT < 6`) / tamed targets. A ridden mount ignores its stance. Spirit wolves stay aggressive.
+- `activeCompanion() -> Creature | null` (cached, recomputed 4×/s, no allocation): ridden mount → summoned elemental → nearest tamed
+  non-transient companion within 60 m with mode follow → nearest within 60 m → null.
+
+#### 23.14.4 Auto-mount, bound saddles
+- `summonElemental(id, opts = {})`: after the success branch (:4329-4339), if `opts.mount && c.canRide() && !G.player.boat &&
+  !G.player.swimming && !G.player.dead && !G.building.active` → skip the scale-in (`_appearT = 0`, group scale = form scale at once; the
+  summon fx still plays) and `this.mount(c)` (a current mount is dismounted first by `mount`). The UI passes `{ mount: true }` from H and the
+  summon menu. Tamed (non-elemental) companions are not summoned, so there is no auto-mount for them.
+- **Bound saddles**: `equipSaddle(c)` unchanged (consumes the item) with notify „<Sattel> angelegt – fest an <Name> gebunden.“;
+  `unequipSaddle(c)` always returns false + notify info „Der Sattel ist fest an <Name> gebunden.“; `release` and `_kill` never return or drop
+  the saddle; `performRitual` keeps `saddled` (no item back, :4234-4239). Old saves: `saddled` flags load as they are; saddle items already in
+  inventories stay items. Release confirm text: „Wirklich freilassen? Der gebundene Sattel geht verloren.“
+
+#### 23.14.5 XP and levels
+Existing kill/assist XP (`_gainXP` :3774, cap `CRT_MAX_LEVEL` 40) stays. Added: (a) **rider share** — a creature killed by the player
+(melee, arrow, spell) while riding gives the mount 50 % of the companion kill XP that mount would have got for its own kill; (b) **escort
+share** — the summoned elemental (if within 30 m and not the mount) gets 25 % of it. Ability hits of the ridden mount count as its own hits
+(source = mount). Growth on top of `setLevel`: ride speeds × `(1 + 0.004·(L−1))` (in `drive`), `carry × (1 + 0.02·(L−1))`. Level-up notify
+unchanged („<Name> erreicht Stufe L!“). `level`, `xp` saved as now (also in spirit records).
+
+#### 23.14.6 Saddlebags and mount armour
+- Pack = saddlebag: `new Inventory(def.bags || 12)`; mount overload rule (`inv.weight() > carry(L)` → × 0.55) unchanged. Opened through the
+  tame menu (E/Shift+E as now), the HUD panel bag button and **KeyN** (23.17). Dismiss/banish keep the pack in the spirit record (as now);
+  **release** → pack into `G.inv`, overflow → `dropBag` at the creature; **death** → whole pack → `dropBag` at the corpse (any distance), notify
+  warn „Die Satteltaschen von <Name> liegen bei seinem Leichnam.“ (replaces „ging verloren“). `_giveLoot` overflow → bag at the player.
+- **Mount armour**: field `armor` (item id | null). `equipArmor(c, invIdx) -> { ok, reason }` (refusals: „Das passt nicht zu <Name>.“ when
+  `ITEMS[id].species !== c.species`, „Nur gezähmte Tiere tragen Panzerung.“) consumes that slot; an old armour goes back to `G.inv` (space
+  checked first: „Inventar voll“). `unequipArmor(c) -> { ok, reason }` back to `G.inv`. `damage()` for a tamed creature with armour: after the
+  elemental `dmgTakenMult`, `amount × (1 − ITEMS[armor].armor)`. `model.setArmor(id)` on equip/load. Emits `'creaturesChanged'`.
+
+#### 23.14.7 Abilities (`mountAbility(c)` :3926 — fixed order: validate kind **before** paying stamina/cooldown)
+Unknown kind / `ai: true` → false without cost. `cost = A.cost / CRT_beastBonus()`; success emits **`'mountAbility' { creature, kind }`**.
+- `jump` (horse): as now (`airV = A.airV + min(1.6, speed·0.1)`).  `roar`, `stomp`: as now (thunder mammoth: „Blitz-Stampfer“ = the existing
+  lightning shockwave).
+- `leap` (Fenrir wolf, sabretooth, panther): `airV = A.airV`, `speed = max(speed, A.push)` for the air time, model `play('leap')`, sound `leap`;
+  on landing (`c.landed`): every alive, conscious, untamed creature whose body edge is within `A.r` of the point 1.2 m ahead →
+  `dmgValue()·A.dmg`, knock `A.knock` away from the mount (elementals through `G.combat.elementalStrike` so fire burns / shadow crits apply).
+- `charge` (elk, iceboar): `c.chargeT = A.t`; top speed `runSpeed × A.speed` ignoring stamina drain; every 0.15 s: creatures in front (within
+  `A.r` of the point 2.0 m ahead, each once per charge) take `dmgValue()·A.dmg` + knock; `A.frost` → `applyStatus(c, 'slow', A.frost)`;
+  `A.harvest` → `G.world.harvestArea(front, A.r, CRT_STOMP_TYPES, ym)` (`ym` 1, Waldgeist-Elch `nature.harvest` 1.5) → `G.inv`, overflow →
+  mount pack (as stomp). Model `charge: true`, sound `charge`.
+- `glide` (griffin): grounded Space → takeoff `airV = A.airV` (pays cost, cd). `mountAbilityHeld(c, held)` (every mounted frame from 40-player):
+  while airborne, `airV < 0` and held → **gliding**: `airV = max(airV, −A.fall)`, forward speed kept ≥ `0.8 × runSpeed`, airborne turn
+  factor 0.7 (instead of 0.35), stamina −`A.drain`/s (0 → glide ends), model `glide: 1`, sound `glide` (loop-like, gap 1 s). Landing ends it;
+  the Sturm-Greif after ≥ 1.5 s of gliding → `G.combat.lightningShockwave(c, x, gy, z, thunder.radius)`. The deep-water forced dismount
+  (:1791) ignores creatures with `air > 0`.
+- `smash` (troll, AI only): `play('smash')`, after 0.6 s every hostile within `A.r`: wild troll → the player (`G.combat.damagePlayer(dmgValue()·
+  A.dmg, c)`) and companions; tamed troll → wild hostile creatures; knock `A.knock`; Runen-Titan adds `stunT = max(stunT, rune.stun)`.
+- `nature` aura (Waldgeist-Elch, summoned or tamed form): every 1 s while alive — the player (if within `r`, alive) `heal(nature.heal)` and
+  each companion within `r` `heal(c, nature.heal, { float: false })`.
+
+#### 23.14.8 Nameplates (pooled `CRT_Bar`)
+- Wild, awake animals within **30 m** and beyond **4 m** of the player get a plate even when unhurt (fade 26–30 m); hurt / drugged / KO /
+  hunting / alpha keep the old rules (also < 4 m). Pool 14, assigned every 0.2 s by priority (taming/KO > hunting the player > hurt > alpha >
+  tamed > the rest by distance), reused arrays, redraw only on change (signature += temperament, level colour, stance).
+- Content: aggression symbol (canvas-drawn, no font glyphs) — temperament `aggressive` red `#e2574a` downward claw triangle, `neutral`
+  (territorial) yellow `#e8c547` diamond, `skittish` (passive) green `#7ecb6b` circle — then „Name · St. L“. Level colour by `L − G.craft.level`:
+  ≥ +5 `#ff5a4a`, ≥ +2 `#ffb648`, ≥ −2 `#e8e2d0`, else `#9a9a9a`. Alphas: gold name „Alpha-<Name>“ (as now). Tamed plates show the stance gem
+  (`STANCES[stance].color`) instead of the mode gem.
+
+#### 23.14.9 Save (`_saveCreature` :4719, `_restore`, `_restoreSpirit` :4888)
+Record += `stance`, `armor` (id | null). Restore: `mode 'aggressive'` → mode `'follow'` + stance `'aggressive'` (if `stance` missing);
+unknown stance → `'neutral'`; `armor` kept only if `ITEMS[id].type === 'barding'` and its species matches. `_restoreSpirit`'s fixed field list
+gets `stance` and `armor` (otherwise banished elementals lose them). `def.bags` larger than the saved array: fine (`deserialize` overflow
+rules). Wild alphas of new species save/restore like the old ones.
+
+### 23.15 Crafting (80-crafting)
+- **Smith service** (`ref` = `{ where: 'inv', idx } | { where: 'equip', slot }`; `opts.free` skips the distance check):
+```js
+nearSmith() -> bool                     // horizontal distance ≤ 6 m to G.world.village.npcs entry with id 'smith'
+upgradeInfo(ref) -> { ok, reason, code, id, up, next, mat, n, have, silver, before, after }   // before/after = GEAR.itemStats objects
+upgrade(ref, opts) -> { ok, reason, code }
+socketInfo(ref) -> { ok, reason, code, id, gem, gems: [{ id, count }], silver }
+socketGem(ref, gemId, opts) -> { ok, reason, code }  ·  unsocketGem(ref, opts) -> { ok, reason, code }
+syncPlayerStats()                       // public alias of _syncPlayerStats (80-crafting.js:746-755), see below
+```
+  Refusal codes in order: `'far'` „Nur beim Waffenschmied in Kattegat.“ · `'none'` „Kein Gegenstand.“ · upgrade: `'notUpgradable'` „Dieser
+  Gegenstand lässt sich nicht aufwerten.“ · `'max'` „Bereits auf +5 aufgewertet.“ · `'mats'` „Benötigt 5× Stahlbarren (du hast 2).“ · `'gold'`
+  „Nicht genug Gold – du brauchst 4 Goldmünzen.“ (formatMoney of the silver). Socket: `'notSocketable'` „In diesen Gegenstand lässt sich kein
+  Edelstein sockeln.“ · `'full'` „Der Sockel ist belegt – entferne zuerst den Edelstein.“ · `'unknownGem'` „Unbekannter Edelstein.“ · `'noGem'`
+  „Du besitzt keinen Rohen Rubin.“ (accusative: Rohen Rubin / Rohen Saphir / Rohen Smaragd) · `'gold'`
+  „Nicht genug Silber – Sockeln kostet 1 Goldmünze.“ Unsocket: `'empty'` „Der Sockel ist leer.“ · `'space'` „Kein Platz im Gepäck.“ (free).
+  Success: materials via `G.inv.consume` (plain stacks first, 23.3), `spendSilver`, then `slot.up = next` + `G.inv.touch()` (inv) or
+  `G.player.setEquipMeta(...)` (equip); sounds `anvil` + `upgrade`; notify `item` „Stahlhelm auf +3 aufgewertet!“ / „Roher Rubin in
+  Wikinger-Schwert gesockelt.“; emits **`'itemUpgraded' { id, up, ref }`** /
+  **`'gemSocketed' { id, gem, ref }`**. Deterministic (no failure chance). All refusals are silent results (the UI notifies).
+- **Stats sync**: `_syncPlayerStats`: `maxStamina = round((base + inc·spent) × (1 + gear.maxStamina))`, `carry = base + inc·spent +
+  gear.carry` (`gear = G.player && G.player.gear`), hp/stamina clamped as now. Still runs on `'loaded'` and in `deserialize`.
+- **Traders**: smith `buys` += copper_ore 3, tin_ore 3, silver_ore 6, rune_ore 12, bronze_ingot 9, steel_ingot 18, silver_ingot 15,
+  rune_ingot 30, gem_ruby 60, gem_sapphire 60, gem_emerald 60, sabre_fang 35, griffin_feather 25; smith `offers` += bronze_pick 120,
+  iron_shield 160. Stable `offers` += elk_saddle 520, iceboar_saddle 560, sabretooth_saddle 700, panther_saddle 700, griffin_saddle 1400,
+  horse_armor 900. (Core items must exist before the offers — `CRF_buildTrader` drops unknown ids silently.)
+- Quest pool: gather += copper_ore, tin_ore (min level 4), silver_ore (min level 10); hunt += elk (6), iceboar (8), sabretooth (12).
+
+### 23.16 Building (70-building)
+`_refundPiece` (:3371) keeps chest contents with instance data as separate slot objects; `_payRefund` (:3386) uses `addSlot`; what does not
+fit (today lost, :2315-2326) → `G.world.dropBag(piece x, y, z, rest)` + notify „Ein Teil der Rückerstattung liegt im Beutebeutel.“ The
+`_chestFits` refusal before demolishing a chest stays (tests/g7.js:221). Nothing else.
+
+### 23.17 UI (90-ui + ui.html + ui.css)
+- **Equip doll** (ui.html:78-99): 7 `.eslot.<slot>` with `.slot[data-inv="e"][data-idx="<slot>"]` and `<b>` labels from `GEAR.SLOT_LABEL`.
+  Layout (percent of the doll box, centres): head (50, 6), talisman (84, 16), cloak (16, 16), body (84, 46), shield (16, 46), legs (84, 76),
+  feet (50, 92); no overlap at 1024×640. `UI_SLOT_LABEL/UI_SLOT_GHOST` → `GEAR.SLOT_LABEL/SLOT_GHOST`. Empty slot tip „<Label>|Leer. Klicke
+  im Inventar auf ein passendes Teil (oder Shift+Klick), um es anzulegen.“
+- **Rarity & instance on every slot grid** (`UI_SlotGrid.render` :489-533; diff key `GEAR.instKey(s)`): classes `.slot.r-common|r-rare|r-epic|
+  r-legendary` (border + inner glow from CSS vars `--r-common #c9ccd1`, `--r-rare #4aa3ff`, `--r-epic #b06cff`, `--r-legendary #ff9d2e`;
+  common = no glow), `.slot .up` badge „+3“ (top-left), `.slot .gem` dot in the gem colour (bottom-left). Also equip doll, HUD hotbar,
+  trader rows, craft output, smith lists.
+- **Tooltips** (`_tipHTML` :4514-4641): the slot instance comes from `_slotItem(inv, idx)`. Name `.tt-name.r-<rarity>` + „ +3“; type line
+  „Episch · Brustpanzer“ (`GEAR.RARITY_NAME` · slot label / type label); stat rows from `GEAR.itemStats` (Rüstung 27 %, Blocken 84 %,
+  Ausdauer-Regeneration +5 %, Kälteschutz +20 %, Mana +25, Laufgeschwindigkeit +3 %, Schaden 41); upgrade line „Aufwertung +3 (+24 %)“;
+  gem line „Sockel: Roher Rubin – +10 % Waffenschaden“ or „Sockel: leer“; set block `.tt-set` „Runen-Set (2/5 angelegt)“ with the tier lines
+  (`.on` gold / `.off` grey). **Compare** `.tt-cmp` (hovered item from `p`/`o`/`h`/trader/craft, not from `e`): header „Verglichen mit:
+  <Name des angelegten Teils>“ (or „Nichts angelegt“), one row per non-zero `STAT_KEYS` value: value + delta `.tt-up` green `#6fd36f`
+  „(+3 %)“ / `.tt-down` red `#ff6a5a` „(−2 %)“ (`STAT_BETTER` reverses), equal values without delta. Weapons compare `Schaden` (incl. up) and
+  `Abklingzeit` with the held weapon; barding compares with the armour of the creature of the open tame view. Gem and barding types:
+  `UI_TYPE_LABEL` += `gem: 'Edelstein', barding: 'Reittier-Panzerung'`; ore/ingot rows unchanged; picks add „Stufe 2 (Bronze)“.
+- **Character stats** (`_renderEquip` :2307-2335): armour = `G.magic ? G.magic.armorMod(gear.armor) : min(gear.armor, 0.75)` (no hard-coded
+  cap), block, Kälteschutz %, Mana, Laufgeschwindigkeit, Ausdauer-Regeneration, Nahkampfschaden, Zauberschaden, active set bonuses; tip
+  „Alle angelegten Teile, Aufwertungen, Edelsteine und Set-Boni addieren sich; Rüstung höchstens 75 %.“
+- **Sort**: player pane header `button[data-act="sort"]` „Sortieren“ → `G.inv.sort(8, 'type')` (hotbar untouched) and new
+  `button[data-act="sort-rarity"]` „Seltenheit“ → `G.inv.sort(8, 'rarity')`; the other pane (chest, bag, tame) header gets
+  `button[data-act="sort-other"]` „Sortieren“ → `other.sort(0, 'type')`.
+- **Shift+click** (`_slotClick` :4378): (1) a picked slot pending → move (unchanged); (2) `e` → unequip; `s` → bound-saddle notify; `a` →
+  `unequipArmor`; (3) chest/tame/bag view: barding matching the open creature (tame view, Shift or plain) → `equipArmor`, else `_quick`
+  (whole stack to the other container, Shift or plain — unchanged); (4) inventory/menu + Shift: gear (`GEAR.slotOf`) → `equipFromInventory`;
+  barding → notify „Panzerungen legst du im Reittier-Menü an.“; staff → `equipStaff`; anything else → `_quickHotbar` (unchanged; s8.js:70-73);
+  (5) plain click as today. Trader Shift = sell all (unchanged). `_slotHint` texts updated accordingly.
+- **Drop**: player pane header `button[data-act="drop"]` „Abwerfen“ (drop target for drag & drop = whole stack at once; click with a picked
+  slot → dialog). **Shift + right-click** on a player slot → dialog (count 1 → drops at once). Plain right-click keeps the split / half-move
+  (s8.js:66). Dialog `#ui-drop` (inside `#ui-modal`, cached): `#ui-drop-name`, `input#ui-drop-range[type=range]` + `input#ui-drop-n
+  [type=number]` (1..count, default = count), `button[data-act="drop-all"]` „Alle“, `button[data-act="drop-ok"]` „Abwerfen“,
+  `button[data-act="drop-cancel"]` „Abbrechen“; Enter = ok, Escape = cancel (does not close the modal). Calls `G.player.dropItem(idx, n)`,
+  refusals → `notify(reason, 'warn')`. `UI_FOOT.inventory` += „<kbd>Shift</kbd>+<kbd>Rechtsklick</kbd> abwerfen“.
+- **Bag modal** `openBag(bag)` (modal kind `'bag'`, `this.bag`, reuses `#view-chest` incl. take-all / put-all / sort-other; `_otherInv` returns
+  `this.bag.inv`; title „Beutebeutel“, sub „Zerfällt in 3 Tagen“ / „… in 1 Tag“; `_canOpen`/`_clearCtx` know it; closes when the bag is gone).
+- **Smith tabs** (`openTrader('smith', { tab = 'trade' })`, view `#view-trader` only for trader `'smith'`): `.smith-tabs` with
+  `button.smith-tab[data-act="smith-tab"][data-stab="trade|upgrade|socket"]` „Handel“ · „Aufwerten“ · „Sockeln“ (`.on`). *upgrade*: list
+  `.sm-item[data-act="smith-pick"][data-ref="equip:body"|"inv:12"]` of every upgradable item (worn first, then bag; rarity classes, „+2“),
+  detail `.sm-detail`: name, „+2 → +3“, rows before → after (green), cost „5× Stahlbarren (du hast 7) · 4 Goldmünzen“, `button[data-act=
+  "smith-upgrade"]` „Aufwerten (+3)“ (disabled with the reason as `data-tip` when `!upgradeInfo.ok`; at +5 „Höchste Stufe erreicht“). *socket*:
+  list of socketable items, detail with the socket state, per gem in `G.inv` `button[data-act="smith-socket"][data-gem]` „Roher Rubin
+  einsetzen (×2) · 1 Goldmünze“, `button[data-act="smith-unsocket"]` „Edelstein entfernen“. Refresh on `invChanged`, `equipChanged`,
+  `walletChanged`, `itemUpgraded`, `gemSocketed`. Greeting „Bring mir Barren und Gold, und ich mache aus deinem Eisen eine Legende.“
+- **Tame view** (`_renderTame` :2659): bound saddle slot `s` (label „Gebunden“; click → notify); `button[data-act="saddle"]` „Sattel anlegen
+  (dauerhaft)“; armour slot `.slot[data-inv="a"][data-idx="0"]` „Panzerung“ (ghost icon `barding`; drop target; `_slotItem('a')` → `{ id:
+  c.armor, count: 1 }`); movement `button.mode[data-act="mode"]` Folgen / Bleiben; stance `button.stance[data-act="stance"][data-stance]
+  [data-cid]` ×3; XP line „Stufe 7 · 340 / 365 EP“ + bar; pack title „Satteltaschen · 16 Plätze · 82 / 320 kg“ (non-rideables „Gepäck“);
+  pack grid up to 30 slots (10 cols ≥ 25, 8 cols ≥ 13, else 6). Companions tab rows get stance chips and the armour icon.
+- **HUD weight** `#hud-weight` (in `#hud`, bottom-right: right 1.1 em, bottom 1.1 em, width 14 em): `.hw-ico` (icon `weight`),
+  `#hud-weight-text` „68,5 / 140 kg“ (`UI_dec`, German comma, capacity rounded), `.hw-bar > i#hud-weight-fill` (scaleX ≤ 1); classes on
+  `#hud-weight`: `warn` (yellow `#e8c547`) at ratio ≥ 0.8, `over` (red `#ff5a4a`, pulsing) at ratio > 1.0. Ratio = `P.weight / P.attr.carry`.
+  DOM touched only on change (cached text/class), refreshed from `_updHud` when `_dWeight` or 4×/s. `data-tip` „Traglast|Angelegte
+  Ausrüstung zählt nicht. Ab 80 % gelb; über 100 % überladen: langsamer, kein Sprint.“ Hidden like the hotbar under `.hud-modal`.
+- **HUD companion panel** `#hud-comp` (in `#hud-left` **after `#hud-bars`**, i.e. directly under the player bars; min-width 20.25 em,
+  ≈ 7 em tall): row `#hud-comp-icon` (form icon or species icon) · `#hud-comp-name` · `#hud-comp-lvl` „St. 7“ · `#hud-comp-elem` (chip
+  `elemName` in the form colour; hidden without form) · `button#hud-comp-bag` (icon `bag`, tip „Satteltaschen [N]“); `#hud-comp-bars` HP +
+  stamina (`mkBar`, 17 em × 1.05 em); `#hud-comp-xp > i` (0.25 em); `#hud-comp-ability` (`<kbd>Leertaste</kbd>`, `#hud-comp-ability-name`,
+  `.cd > i`; only while the shown companion is ridden and has a Space ability); `.hud-stance` = 3 × `button.stance[data-stance]` (label
+  `STANCES[s].name` + `<small>` sub, `.on` on the current stance, colours from `STANCES`) + `<kbd>J</kbd>`. Shows
+  `G.creatures.activeCompanion()` (hidden when null), values per frame from the creature, DOM only on change. Buttons `pointer-events:auto`;
+  click (only `G.input.gameplay()`; pointer free via Alt or no lock) → `G.creatures.commandStance(s)`; bag button → `openTameMenu(c)`.
+  **`#hud-mount` is removed** (markup + cache + update block :1307-1337 move into `#hud-comp`). `#hud-buffs` `max-width: 34em`.
+  While Alt is held a hint `#hud-cursor` „Mauszeiger frei“ shows above the hotbar (cached; hidden otherwise).
+- **Keys** (`_keys`): **KeyN** (gate as H) → `openTameMenu(activeCompanion())` if it is ridden or within 14 m, else notify „Kein Gefährte in
+  der Nähe.“; in the summon modal Digit1..9, Digit0 pick card 1..10 (`UI_SUMMON_KEYS`); H calls `summonElemental(id, { mount: true })`
+  (`summonKey` :1994-2006, `_summonPick` :3322).
+- **Lists**: `UI_ELEM_SPECIES` = horse, wolf, bear, mammoth, elk, sabretooth, panther, griffin, iceboar, troll (+ `UI_FORM_FALLBACK`);
+  ritual empty-state text „Führe ein gezähmtes Pferd, Wolf, Bär, Mammut, Urzeit-Elch, Säbelzahntiger, Schatten-Panther, Frost-Greif,
+  Eis-Keiler oder einen Fels-Troll zum Altar.“ `UI_MODES = ['follow', 'stay']`; `UI_ABILITY_LABEL` replaced by `MOUNT_ABILITIES`.
+- **Texts**: `UI_CONTROLS` — `['1 – 8 · Mausrad', 'Schnellleiste wählen']`, `['Strg + Mausrad', 'Kamera-Zoom (Trackpad: zwei Finger
+  spreizen)']`, `['F', 'Gefährten: Folgen / Bleiben']`, `['J', 'Gefährten-Verhalten: Aggressiv / Neutral / Passiv']`, `['N', 'Satteltaschen des
+  Gefährten']`, `['Alt (halten)', 'Mauszeiger frei – Schaltflächen im HUD anklicken']`, `['Leertaste', 'Springen · Reittier-Fähigkeit (Greif:
+  halten = Gleitflug)']`. Start legend: „1–8 / Rad Schnellleiste“, add „J Verhalten“. Furnace title (`UI_STATION_TITLE.furnace`) „Erz zu Barren“.
+  `UI_FOOT.companions` mentions F, J, N, H.
+- Every new id is in ui.html **and** cached in `UIManager.init` (missing ids abort init, 90-ui.js:701-703).
+
+### 23.18 Minimap (85-minimap)
+World map POI kind `bag` (id `'bag:<bag.id>'`, label „Beutebeutel“, small brown sack glyph, only within explored cells) + legend row „Beutebeutel“;
+corner minimap draws bags within its radius as 3 px brown dots. Companion/elemental dots use `ELEMENTALS[sp].css` (nature/rune automatic).
+Refresh on `'bagsChanged'`.
+
+### 23.19 Assets
+**Icons** (`iconSVG`, every new `ITEMS` id resolves; no pouch fallback for these): all 54 new item ids of 23.4, species `elk`,
+`sabretooth`, `panther`, `griffin`, `iceboar`, `troll`, `elem_nature`, `elem_rune`, `stance_aggressive`, `stance_neutral`, `stance_passive`,
+`weight`, `bag`, `barding`, `upgrade`, `socket`, `era5`, abilities `ab_leap`, `ab_charge`, `ab_glide`, `ab_smash`.
+**Sounds** (AUD_SOUNDS + AUD_DEFS, prio 1 unless noted): `drop` (soft sack thud), `gem` (crystal clink, gap 0.1), `upgrade` (anvil ring +
+rising shimmer, prio 2), `command` (short whistle, gap 0.3), `leap` (pounce whoosh), `charge` (hoof rush + snort), `glide` (wind rush, gap
+1.0), `smash` (rock boom, prio 2); voices `elk` (bugle), `sabre` (roar), `panther` (snarl), `griffin` (screech), `troll` (deep growl); step
+`trollStep`. Iceboar uses `boar` at pitch 0.75.
+
+### 23.20 Loop (99-loop), events, save, debug
+- No new save key, no new load-order entry (bags ride in `world`, which loads before `craft`; bags never hold currency). `SaveFormat` unchanged.
+- **Events** (additions to §3): `'gearChanged'` (P.gear) · `'itemUpgraded' { id, up, ref }` · `'gemSocketed' { id, gem, ref }` ·
+  `'bagsChanged'` · `'stanceChanged' { stance, n }` · `'mountAbility' { creature, kind }`.
+- `G.debug`: `giveInst(id, { up, gem }, n = 1)` · `gear(set = 'steel', up = 0)` (gives + equips the 4 set pieces (+ the tier's shield) and
+  returns `P.gear`) · `ore(type)` (tp next to the nearest alive node of that type, facing it; returns the node) · `smith()` (tp 2 m in front
+  of Brokk, facing him) · `beast(species, dist = 12, opts)` (wild creature of any species in front, like `spellTarget`) · `tame(species, dx,
+  dz)` works for all 12 species · `bag(items)` (drop bag in front) · `state()` += `weight, carry, armor (gear), stance, companion`.
+
+### 23.21 Tests (`node tests/local.cjs g12 g13 g14 g15 g16`; owner 99-loop; real input paths wherever they exist)
+- **g12.js — equipment**: Tab → inventory: 7 `.slot[data-inv="e"]` with labels Helm…Talisman; give the steel set + steel_shield +
+  silver_ring and equip each **by real click** → `P.equip` all 7; `P.gear.armor` = 0.56 × 1.2 (+0.03 shield) = 0.702 → `damagePlayer(100)` loses
+  `100 × (1 − min(0.75, 0.702))` (Math.random pinned); rarity classes on slots (`r-rare` steel, `r-epic` rune, `r-legendary` legendary,
+  computed border colours = the 4 hex values); hover `bronze_armor` while `steel_armor` is worn → `.tt-cmp` with a red armour delta „(−8 %)“,
+  hover `rune_armor` → green Mana delta; set bonuses: 1 steel piece → none, 2 → staminaRegen +0.10, 4 → melee 0.20 + armour ×1.2; bronze 4 →
+  `attr.maxStamina` × 1.15; rune 4 → `G.magic.stats.allDmg` +0.25 and `regenMult` +0.25, bolt damage ratio 1.25 (via `spellValue`); smith:
+  E at Brokk opens the trader, tab „Aufwerten“, upgrade steel_helm +1…+5 by clicks: material 2/3/5/8/12 steel_ingot and silver 150/300/600/1050/
+  1800 consumed exactly, armour × 1.40 at +5, +6th refused „Bereits auf +5 aufgewertet.“; refusals 'mats', 'gold', 'far' (away from Brokk);
+  socket a ruby into an iron_sword (inventory −1, fee 100) → melee hit × 1.10 with pinned random, unsocket returns it; sapphire into the
+  talisman → maxMana +30; instance survives unequip/equip, move, sort, chest round trip, save → load, slot 1 save/load, export/import.
+- **g13.js — mining & smelting**: every ore type has ≥ 50 % of `ORES.count` nodes; each node's `regionInfo` matches its rule (copper/tin
+  coast/hills, silver highland, rune `nf ≥ 0.9`); v5 node ids unchanged (positions of nodes 0..N−1 equal a fixed checksum list taken before
+  v6); stone pick on silver → no ore + hint „Zu hart: Silberader braucht mindestens eine Bronzespitzhacke.“, bronze pick works; iron pick on
+  rune ore works, bronze refused; `Math.random` pinned 0.01 → gem on a silver hit (float + notify), pinned 0.99 → none; furnace smelts bronze
+  (2 copper + 1 tin + 1 wood), steel, silver, rune ingots (exact costs); after unlocking the engrams (real clicks in the Engramme tab) every
+  set piece, shield, talisman, pick, saddle and all 4 mount armours are crafted at a workbench with exact costs; engram total 194 and all
+  unlockable at level 23; picks show „Stufe“ in the tooltip.
+- **g14.js — mounts & beasts**: bound fire horse: H → summoned **and mounted** in the same frame (`P.mount === c`, scale = full), H again →
+  dismissed; tame a horse, saddle (item consumed), `unequipSaddle` refused „… gebunden“, release confirm text; a v5 save with a saddled horse
+  loads saddled and rideable; mounted with a bow: LMB draw/release → arrow spawned, ammo −1, wild boar hit; every spell (Z U G Y with all 12
+  learned and swapped through the bar) casts from a horse, a bear and the Fenrir (no 'mounted' refusal); Frostschild absorbs a hit on the
+  mount; mount XP: rider kill → mount `xp` +50 % share, level-up notify; saddlebag: N opens the mount's pack, 16 slots, ores moved in, weight
+  shown, save → load keeps it, death → `dropBag` at the corpse; Space per species: horse jump (air > 0), bear roar, mammoth stomp, elk charge
+  (trees in front harvested, wood + in `G.inv`), sabretooth/panther leap (landing damages a boar 2 m ahead), griffin glide (fall speed ≤ 2.5
+  m/s while Space held, lands later than a plain jump), iceboar charge slows a target, `'mountAbility'` per use; J cycles stance (notify
+  „Gefährten: Neutral (Beschützen)“), HUD buttons (`#hud-comp .stance`) clicked set it; passive wolf ignores a boar hitting the player,
+  neutral wolf defends, aggressive wolf attacks an idle wolf 15 m away; nameplates: an unhurt deer at 20 m has a plate, at 34 m none, ≤ 14
+  plates with 20 animals around, level colour/temperament; all 6 new species: spawn in their biome/rule (`regionInfo`), tame by torpor + food,
+  ride the 5 rideables (camera distance per table), troll refuses riding (`canRide() === false`), each elemental form via ritual (nature heals
+  the player 2 HP/s, rune stun, thunder glide landing shockwave), mount armour equips via the tame view (damage × 0.75 for horse_armor).
+- **g15.js — inventory comfort**: Shift+right-click on 10 stone → dialog, 4 dropped → bag in the world (`G.world.bags.length`), E picks it up
+  (count back), Shift+E opens the bag modal, drop gear +3 with a gem → pick up → instance intact; bag in a save loads; 3 days later it is gone;
+  full inventory + kill loot → bag at the player; weight HUD text „68,5 / 140 kg“ format, `warn` at 80 %, `over` above 100 %, updates on
+  pickup; wheel (`WheelEvent` deltaY 100) cycles 0→1, wrap 7→0 and 0→7 backwards, a 30-event swipe moves ≤ 6 slots, zoom unchanged by the
+  plain wheel, Ctrl+wheel changes `P.zoom`, in build mode the wheel still cycles pieces and not the hotbar; sort by type and by rarity (hotbar
+  untouched; gear instances kept); Shift+click: gear in the inventory equips, a worn piece Shift+click unequips, berries hotbar ⇄ backpack
+  (s8 rule), chest/bag/saddlebag views move whole stacks; slot instance data preserved through `move`, `_move` drag, chest, saddlebag, bag,
+  sort, save.
+- **g16.js — visual/UI pass** (1024×640 and 1280×720, g11 pattern): screenshots of every armour set on the Viking (front/back, + rune glow and
+  +5 trim), all 4 mount armours, the 6 beasts and their forms by day and night, nameplates, companion panel (riding + not), weight HUD warn/over,
+  smith tabs, compare tooltip, drop dialog; checks: `#hud-left` does not overlap `#hud-quests` with 9 buffs + status + companion panel,
+  `#hud-weight` does not overlap hotbar/ammo/feed/build bar, no console errors/warnings, light count unchanged, Viking with the full rune set ≤
+  56 main draws, each new species within its budget (23.13), village ≤ 152 calls; a **v5 save** (no `equipMeta`, no `stance`, no `bags`)
+  loads: equipment, inventory, companions (mode 'aggressive' → stance aggressive), magic intact.
+- **Existing tests to update in the same change** (owner 99-loop): tests/s4a.js:102-106 (F now toggles: 2 presses → `'stay,follow'`, notes
+  „Gefährten: Bleiben“ / „Gefährten: Folgen“; the following `key('KeyF')` → stay stays valid); tests/gameplay/g9.js:588-600 (iron_armor 0.24:
+  base loss 76, avatar armour `0.24 × 1.5 + 0.1 = 0.46` → 54, `armorMod(0.24)`), g9.js:707-710 (self buffs now cast from the saddle).
+  Must stay green unchanged: s1 (stone pick mines iron), s3, s5/r15 (build wheel), s8 (right-click split, Shift+click hotbar), g7:221
+  (chest demolish refusal), g10 (staff/sockets).
+
+### 23.22 Performance budget (summary)
+No new lights. World: +4 ore InstancedMeshes (+4 shadow) + 1 rune crystal layer; loot bags ≤ 2 draws + 1 sprite each, max 48, culled > 90 m.
+Viking ≤ 56 main / 24 shadow draws fully armoured. Creatures per 23.13; +26 wild animals (full AI/animation only within 160 m, hidden
+beyond 260 m as before). Nameplates: 14 pooled 256×128 canvas sprites (redraw only on change). HUD: weight and companion panel touch the DOM
+only on change. `GEAR.compute` runs on change only; combat reads `P.gear` (no per-hit summing). Shader warm-up of the tier materials, the new
+elemental looks and the loot-bag glow in `init()` (§21.15).
+
+### 23.23 As built (v6 integration; amendments to 23.1–23.22 — details in notes/<module>.md „v6“)
+**New fragment (orchestrator amendment to „No new fragment“)** — the six beast models live in **`src/32-beasts.js`** (owner mod-beasts; tag `BST_`,
+shared name **`MDL_BEASTS`** = `{ elk, sabretooth, panther, griffin, iceboar, troll }`, each a form-A descriptor run through `MDL_creatureFrom` or a
+form-B factory — the troll is the biped factory `BST_makeTroll`). 30-models' `Models.createCreature` dispatches `MDL_SPECIES` → `MDL_BEASTS` → deer
+fallback inside try/catch; a throwing builder falls back silently and is recorded in `Models.beastErrors` (`{}` in every run). Builder interface
+(rig/pivots, `play('leap'|'charge'|'glide'|'smash'|'stomp'|'attack')`, `setSaddle/setArmor`, `elemClass` + `.dress` look hooks, update state
+`{ air, glide, charge }`): notes/30-models.js.md „v6 – EARLY“. CRT_ALPHA eye values: notes/32-beasts.js.md „v6“ (already in 50-creatures).
+**Core** — `GEAR.compute`: the set bonus `armorPct` multiplies the **armour-slot sum only**, the shield's armour is added afterwards (steel set +
+steel_shield = 0.56 × 1.2 + 0.03 = **0.702**, as §23.21's g12 number; iron set + iron_shield = 0.48 × 1.1 + 0.02). Items in the wrong slot are
+ignored, every stat is rounded to 6 decimals. Note: the cloaks carry armour (`cloak_fur` 0.02) — steel set + fur cloak + steel_shield = 0.726.
+`GEAR.cleanInst` clamps `up > 5` to 5 (4th arg `out`); `itemStats` sets `weaponDmg = 0` for non-weapons. Extras: `GEAR.CHECK` (silent self-check,
+`[]` = consistent), `GEAR.fmtStat(k, v)`. `Inventory.add` with an `inst` that validates to nothing = plain add; `putAt` of currency pays into the
+wallet; `_removeRaw` second pass: unsocketed before socketed, back slots first; `sort` never splits unknown ids. Free cursor: blur / hidden tab
+ends it without a lock request; re-checked in `endFrame`. Engram total **194**, everything unlockable at level 23 (not 22) — §4.7 updated.
+Armour/shield/talisman colours chosen by tier (not in the contract).
+**Icons** — extra `ab_jump`, `ab_roar`, `ab_stomp` (every `MOUNT_ABILITIES` kind has `'ab_' + kind`); `weight` is its own icon (no longer an
+alias of `carry`); the bare id `aggressive` keeps the v4 companion-mode icon — callers use `STANCES[s].icon`.
+**Audio** — optional extras beyond §23.19, now wired by the integration pass: `mine_copper|tin|silver|rune` (20-world `res.sound` per ore via
+`WLD_ORE_SND`; iron/rock keep `mine`), `smelt` (80-crafting, furnace recipes instead of `craft`), `equip_<gearTier>` (40-player
+`equipFromInventory`, table `PLY_EQUIP_SND`), `tick` (wheel hotbar step), `bag_open` (90-ui bag modal). `socket` stays unused (§23.15 says
+`anvil` + `upgrade` for socketing too). The iceboar voice is `boar` at pitch 0.75.
+**World** — tin/silver/rune ore share one extra `MeshStandardMaterial` on the plain rock texture (the iron texture's rust made them read as iron);
+copper uses `_ironMat`. Placement adds two RNG-free rejections (no vein in Kattegat, none within 7 m of a runestone) so node ids 0..3430 and the
+chest spots are identical to v5; veins are ids 3431..3558 at the full counts **45 / 35 / 30 / 18**. `dropBag` merging resets the bag's day; a bag
+dropped on a foundation rests on its floor; single slot objects are accepted. Extra public `pickUpBag(bag)` (E action) and `oreCounts`;
+`'bagsChanged'` carries the bag or null. The world positions/rotates the bag group (the model's `update` never moves it). Fallback sack without
+`Models.createLootBag`.
+**Models** — gear pieces are built once per (shape, tier) (`vkg:<slot>:<shape>:<sub>:<tier>`) and collapsed into ≤ 2 vertex-coloured families
+(Standard for metal tiers, Lambert otherwise); only +4/+5 is a material swap (shared uniforms `MDL_UPK`). Viking eyes/beard beads, arm rings and shin
+wraps are separate non-casting meshes; helms, shields, leg/feet overlays and talismans cast no shadow (body piece, cloak and fur cape do).
+Measured: full steel set + rune cloak + steel shield + rune amulet + iron_sword **47 main / 22 shadow** draws (budget 56/24; v5 iron kit was 40/32).
+Mount armour (no shadow casters): horse +8 (28→36), bear +5, mammoth +7, griffin +5. Generic nature look +9 draws, rune +6. Loot bag 2 draws, no
+shadow. Extra API: `Models.gearLook(slot, id)`, `Models.createGearWarmup()` (99-loop attaches it for the warm-up frames only, then removes it),
+`Models.beastErrors`, helpers `MDL_armorPart / MDL_saddlePart / MDL_saddleBuild / MDL_gearMat`.
+**Beasts (32-beasts)** — main draws base/budget: elk 20/26, sabretooth 22/24, panther 19/22, griffin 29/30, iceboar 22/24, troll 24/28 (elemental
+forms 24/23/20/30/24/28); saddles +7…+8, griffin armour +5. The panther's eyes get a subtle emissive eyeshine only (no glow sprite outside alpha /
+shadow form). Troll: `setSaddle/setArmor` no-ops, `play('leap'|'glide')` ignored, `play('stomp')` = smash. Griffin saddle sits between the folded
+wings (visible from above / while gliding).
+**Player** — the gear signature ignores the held stack's count (no 'gearChanged' per mined stone). `refreshModelEquipment` compares field by field.
+`equipFromInventory / unequip / setEquipMeta / selectHotbar` recompute `P.gear` at once ('gearChanged' fires before 'equipChanged'); `'loaded'`
+recomputes and emits once. `dropItem` returns `{ ok, reason, bag }`; count 1 → „Abgeworfen: Stein“. Camera table for the new mounts
+`PLY_CAM_MOUNT / _H`: elk 8 / 1.1, sabretooth 6.6 / 1.0, panther 6.2 / 1.0, griffin 8 / 1.1, iceboar 6.8 / 1.0. Ore veins block the camera.
+**Creatures** — a tamed animal's death puts its barding into the corpse bag with the pack; release returns the barding too. The escort share (25 %)
+applies to every player kill, not only while riding. `_boarCharge` runs for `def.irritable` (iceboar) with the species voice. A far-away
+companion's silent loot overflow is dropped at that companion. Extras: `summonElemental` → `{ …, mounted }`, `abilityLabel(c)`, armour refusals
+„Kein Gegenstand.“ / „Keine Panzerung angelegt.“. KeyJ from neutral goes to the next of `STANCES.ORDER` (passive). Balance as contracted: a griffin
+glide from flat ground lasts ≈ 0.75 s, so the Sturm-Greif lightning (≥ 1.5 s gliding) needs a start from a height (g14 must glide down a slope).
+Fix pass: while `gliding || flight`, `Creature._advance` keeps the absolute altitude (`air += previous groundY − ground`, ±4 m/step guard), so
+ground falling away under the wings lengthens the glide and rising ground ends it sooner (before, `air` was height above the current ground and a
+glide down a slope still ended after ≈ 0.7 s).
+**Combat** — combat refuses a too-weak pick itself before calling `damageNode` (same hint as `res.tierLow`; non-picks pass tier 1); the „Zu hart“
+error sound plays with the throttled (2 s) hint. A gem reported only in `res.gems` is handed over by combat (no double count). Mounted branch: H3
+only when H1 left > 0; a fully absorbed hit does not shake. Missing / null `dropBag` → the old „Inventar voll“ hint.
+**Magic** — `'loaded'` also runs `_recompute()` (saves without a magic section see `P.gear`). Sources add: with the iron rune staff (base `allDmg`
+1.05) the 4-piece rune set gives 1.30 / 1.05 ≈ 1.238 on bolts — g12's ratio 1.25 holds only from base `allDmg` 1.
+**Building** — the legacy village refund bag lies 1.4 m beside the last land-gate storage chest (or at the first refunded piece); demolish uses the
+piece position as specified. Helpers `BLD_REFUND_BAG_TXT, BLD_hasInst, BLD_slotCopy, BLD_savedSlot, BLD_addSlot, BLD_dropRefund`.
+**Crafting** — refs also as UI strings `'inv:12'` / `'equip:body'`; `upgradeInfo(ref, opts)`, `socketInfo(ref, gemId?, opts?)`. `socketInfo` without
+any gem → code 'noGem' „Du besitzt keinen Edelstein.“; gem entries carry `name`. `unsocketGem` plays `anvil`, notifies „Roher Rubin aus <Item>
+entfernt.“ and emits `'gemSocketed' { id, gem: null, removed, ref }`. Results carry `id` + `up`/`gem`. `syncPlayerStats` keeps values written
+directly to `P.attr` (tests / debug) as an offset and derives invested points for saves without `stats`.
+**Minimap / UI** — world-map legend row „Beutebeutel“ (kind `bag`, same sack glyph; added by the integration pass). `UI_SlotGrid` diffs by
+id/count/up/gem fields (no `instKey` strings). Stance buttons carry STANCES tooltips + J hint; tooltip weapon compare without a held weapon shows
+„Nichts angelegt“; the bag view hides put-all / put-similar; disabled smith buttons also show the reason as a visible line; armour/block shown as
+plain percent, other stats via `GEAR.fmtStat`.
+**Loop / tests** — bags ride in the `world` section (no new save key). Updated as provably outdated by §23: s4a (F toggles), g9 (iron 0.24, saddle
+casts), **s4b** (LMB with the bow in hand now shoots from the saddle → the mount attack checks hold the tranq club), **v3** (full bag: the chest
+opens, overflow in a bag beside it + warn; second check opens another chest with room), **g6** (10-species empty-state text / 10 form previews; H
+and the summon menu auto-mount → the test dismounts with E; the summoned bear is stepped out of the altar prompt; the ritual keeps the bound saddle,
+`unequipSaddle` refuses „… fest an … gebunden“). Integration walk-through (scratch, deleted): 95/95 checks through real paths — 7 slots by clicks,
+set bonus, smith +1…+5 and sockets at Brokk, every ore with the wrong/right pick + gem, smelt + craft (bronze_helm, horse_armor), H auto-mount, bow
+and bolt from the saddle + rider XP, Space of 8 species, J + HUD stance (Alt), N saddlebag, armour via the tame view (×0.75), nameplates 20/34 m,
+elk tamed by torpor + food and ridden, ritual forms of all 6 new species, drop dialog → bag → Shift+E / E with a +3 helmet, wheel/zoom, sort,
+Shift+click, save / slot 1 / export-import with instances, stances, barding and bags, v5-style save (mode 'aggressive' → follow + aggressive).
+Full suite green (r13 / r16 known flakes pass on rerun); g12–g16 are not written yet.
+**Fix pass after g12–g16** — UI: the engram tab subtitle reads „Wissen der fünf Ären“, `.eng-cols` lays out one column per era in a single row
+(`grid-auto-flow: column`); the tame view's pack title („Satteltaschen · n Plätze · w / cap kg“) refreshes on every 'invChanged' of the open
+creature's inventory; from 5 active buff / effect badges `#hud-buffs` gets `.compact` (icon + time, name hidden but kept in the DOM) so 8–9 badges +
+status + bars + companion panel stay below `#hud-quests` at 1024×640 and 1280×720; up to 1100 px wide the tracker is hidden in build mode (the
+column is lifted there); the ammo counter also shows while riding (bow from the saddle) — still hidden on a boat; the Alt hint `#hud-cursor` sits
+just below the crosshair (no longer under the [E] prompt); a gem float („Rubin gefunden!“) gets `.ftxt.gem` (bigger, outlined, 1.8 s); the pick
+tooltip compares against the pick in hand, else the best other pick in the bag (rows Abbaustufe + Schaden; „Keine andere Spitzhacke dabei“ when
+there is none); the character stat tile for stamina regeneration is labelled „Ausd.-Regen.“. Models: iceboar horn plates are smaller staggered
+scales in a pale ice-grey (frost form: class 'ice', no longer black); the Walkürenumhang uses a flat white family with a soft self-light
+(`MDL_valkMat`) instead of the cloth weave; the rune vein shows more grey rock between the blue patina (look table only, `ORES` unchanged).
+Tests adjusted as provably wrong: **g14** (thunder glide) lets go of Space after 2 s of gliding — with the altitude kept, a glide down a long
+mountain side outlasts the 400-step loop; **g2** („companion follows back out“) compares the raw distance with 4.5 instead of the 2-decimal INFO
+value (the run stops at hypot < 4.5, and 4.4996 rounded up to 4.5).
+**Final fix pass (review findings; details in notes/<module>.md „v6 final fix“)** — amendments:
+- **Input (§23.8 / §23.9)**: Ctrl rolls on the **release of a tap** (≤ 0.45 s, no Ctrl wheel in between — core `ctrlWheelUsed`); C
+  still rolls on the press. Wheel: Shift+wheel uses `deltaX`; one step per notch (`deltaMode ≥ 1` or |delta| ≥ 50), pixel streams step
+  at the gesture start and then per 100 px — in the new core field `wheelStep`, which the hotbar reads (the raw `wheel` keeps its
+  meaning for build mode, s5 / r15); pinch zoom scales with the pixel delta (`d / 40`). Hotbar cadence: 3 fast steps per
+  gesture (0.06 s, backlog ≤ 2), then 0.25 s without backlog (replaces 0.1 / 0.2 s). Ctrl / Cmd wheel is `preventDefault`ed whenever
+  the game runs; it zooms only on the game surface or over the HUD during gameplay. The free cursor releases held mouse buttons, and
+  focus loss while it is on opens the pause menu (as the v1–v5 lock loss did).
+- **Compare tooltips (§23.17, mapping note 1)**: gear pieces add a loadout „what if“ block (`GEAR.compute` now vs. with the hovered
+  piece; armour after `armorMod` / cap; set tiers lost / gained). Weapon „Schaden“ includes the socketed gem's `dmg` on both sides.
+  The smith's detail icon resolves its instance by ref (no self-compare). The drop dialog refuses 0 / empty / negative amounts.
+- **Economy (§23.15 / §23.6)**: Brokk sells `iron_pick` / `bronze_pick` only with `e_iron_tools` / `e_bronze_tools` learnt (offer
+  field `engram`, canBuy code `'engram'`). Smith buys `silver_ore` 3, `rune_ore` 5, `bronze_ingot` 10, `steel_ingot` 24 (every ingot ≥
+  its ore). Gem roll per hit = `gem.hit × applied / 15`. Silver veins regrow after 660 s, rune veins after 1320 s (`ORES[t].respawn`).
+- **Bags (§23.12)**: at the 48 cap the oldest bag **by day** (ties: lowest id) crumbles — never the bag open in the bag modal, never
+  one created by the same drop. `dropItem` pulls the drop point in front of a wall (0.35 m before the first structure surface).
+- **Creatures (§23.14)**: one XP share per companion and kill (`max`, not the sum: a mount that bit the prey gets the 60 % assist
+  share, not 50 % + 60 %; the same for the escort share). Gliding bodies (glide / wild glide-leap; plain jumps keep the ground rules) test blocking against their own height and ignore the
+  deep-water rule (a griffin may glide over the sea; touching down in deep water = forced dismount / swim as usual; a fully blocked
+  glide ends). Wild glide-leaps re-aim their speed every step and land ≈ 2 m before the target's body edge. Spawn-rule tries 40.
+- **Nameplates (§23.14.8)**: 512 × 128 canvas, 30 px name font (outline scales with it), constant apparent size from ≈ 4.4 m to
+  ≈ 24 m (then world-sized), biped plates at `hgt × 1.3 + 0.35`.
+- **Models / CSS**: leather skirt panels mid-brown (leather family), Walkürenumhang plain white with tidy feather rows; stance chips
+  ≥ 9 / 8 px, companion panel hidden under modals, capped beside the build bar at ≤ 1100 px.
+- **Not changed (by design / open decisions)**: bags still despawn at `day ≥ bag.day + 3` (2–3 in-game days; the modal says „in 3
+  Tagen“); a mounted player must dismount to pick up a bag (E = Absteigen); a single item (even a legendary) drops on Shift+right-click
+  without confirmation; the bronze pick stays a short step before iron; legendary drop rates as contracted; Ctrl+W outside fullscreen
+  remains a browser shortcut. `_removeRaw`'s second pass is „lowest instance weight first“ (`up·2 + (gem ? 1 : 0)`): an unsocketed +0
+  before a socketed +0, a socketed +0 before an unsocketed +1 — the wording above („unsocketed before socketed“) applies at equal `up`.
+- **Tests**: g12–g16 extended with checks for every fix (see notes/99-loop.js.md „v6 final fix“); s3 steps once after the Ctrl keyup.

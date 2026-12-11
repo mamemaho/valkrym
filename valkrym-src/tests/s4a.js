@@ -99,11 +99,11 @@ G.debug.tp(horse.pos.x + 1.8, horse.pos.z); P.camYaw = -Math.PI / 2; step(4);
 keyDown('ShiftLeft'); key('KeyE'); keyUp('ShiftLeft'); step(2);
 ok('Shift+E opens the companion menu', G.ui.modal === 'tame' && !P.mount, G.ui.modal);
 key('Escape'); step(2);
-// --- F cycles follow/stay/aggressive
+// --- F toggles follow/stay (v6 §23.14.3: the stance moved to KeyJ)
 const modes = [];
-for (let i = 0; i < 3; i++) { key('KeyF'); modes.push(horse.mode); }
-ok('F cycles modes', modes.join() === 'stay,aggressive,follow', modes);
-ok('mode notifications', noted(/Gefährten: Bleiben/) && noted(/Gefährten: Aggressiv/) && noted(/Gefährten: Folgen/), NOTES.filter((n) => /Gefährten/.test(n.t)).map((n) => n.t));
+for (let i = 0; i < 2; i++) { key('KeyF'); modes.push(horse.mode); }
+ok('F toggles modes', modes.join() === 'stay,follow', modes);
+ok('mode notifications', noted(/Gefährten: Bleiben/) && noted(/Gefährten: Folgen/), NOTES.filter((n) => /Gefährten/.test(n.t)).map((n) => n.t));
 // follow: horse keeps near while the player walks away
 G.debug.tp(horse.pos.x, horse.pos.z + 3); step(2);
 P.camYaw = 0; keyDown('KeyW'); adv(8); keyUp('KeyW'); adv(4);

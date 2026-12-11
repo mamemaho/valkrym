@@ -199,3 +199,47 @@ objects of this system; option objects are only read). Every cross-module call i
   `G.world.raycastStatic` are now also tested on the line chest (player pos + 1.4) → hit point. Before, a wall the player stood against (its plane
   ≈ 0.52 m from his centre) lay before the search start: bolt and chain struck a boar behind it for 62.8 / 76.3. The first structure on that line
   wins (kind 'structure', `dist` = distance from the chest, creature / node null) when it is more than 0.15 m before the point.
+
+## v6 – Ausrüstung, Bergbau, Reittiere (contract §23.10)
+
+New top-level names (all `CMB_`): `CMB_ore`, `CMB_oreTier`, `CMB_pickTier`, `CMB_upMult`, `CMB_PAL_ORE`, `CMB_orePal`, `CMB_GEM_TEXT`.
+`CMB_isStoneNode(type)` now = `!!GEAR.mineNode(type)` (falls back to rock/iron without the core table) and is used by every stone/ore check:
+`_pickNode`, `_strikeNode`, `_aimPoint`, `_flyArrow` (sphere + "shatters on rock"), `_castRay`. Every `GEAR` access is `typeof`-guarded. No new
+pools, no lights; the per-hit option objects of melee (`_hOpts`), non-elemental mount blows (`_mdOpts`) and the hit on the ridden mount
+(`_mhOpts`) are now reused (they were literals before) — nothing is allocated per hit.
+
+- **Armour** (`damagePlayer`): `armor = P.gear.armor` when the cache holds a finite number (40-player computes it), else the old body + head
+  sum (player module without v6 / before the first compute). H2 unchanged (`armorMod` or the 0.75 cap). Measured: gear.armor 0.702 →
+  `damagePlayer(100)` = 29.8 lost.
+- **Shield**: block share `= P.gear.block > 0 ? P.gear.block : ITEMS[shield].block` (only while a shield is worn and blocking); stamina cost
+  × `max(0, 1 + gear.blockStamina)` (Eisen-Set 4: −20 %).
+- **Mounted branch** (supersedes §22.10's bypass): unit direction to the attacker as on foot → H1 `G.magic.preHit` → H3
+  `G.magic.absorbHit(amount, source, dirX, dirZ)` (only when > 0 is left) → remainder > 0 → `G.creatures.damage(mount, rem, { source })`
+  (barding applies there). Rider armour / shield / avatar armour do not protect the mount. Still returns 0 (the player loses no hp). A fully
+  absorbed hit does not shake the camera. Non-finite hook results fall back to the unhooked value (as on foot).
+- **Weapon damage**: `_strikeCreature` × `GEAR.upMult(heldSlot.up)` (weapons/tools only, never fists) × `max(0, 1 + gear.melee + gear.dmg)`;
+  flat `frost` unscaled. Arrows: `(ammo.dmg + bow.dmg) × skillBonus × upMult(bow up) × max(0, 1 + gear.dmg)`. Held slot = `P.heldSlot()`
+  (fallback `G.inv.slots[hotbarIndex]`). The ±6 % spread and the 7 % crit stay (pin `Math.random` in tests: 0.5 → spread 1.0, no crit).
+- **Bow from the saddle**: `playerAttack` refuses `p.mount` only when the held item is no bow (`refusal 'busy'`); `_releaseBow` no longer
+  refuses riding; origin while riding `(x + fx·0.45 − fz·0.18, y + 1.0, z + fz·0.45 + fx·0.18)`. `_resolveMelee` keeps its mount refusal.
+- **Mining tiers**: `damageNode(n, dmg, tool, mult, pickTier)` (5th arg = `GEAR.pickTier(item.id)`, 1 for non-picks = the world default).
+  Extra safety: combat refuses a pick whose tier is below `ORES[type].tier` **before** calling the world (a world without tier support can
+  never give ore to a too weak pick); `res.tierLow` from the world gives the same refusal. Refusal: dull thud + 3 sparks + hint key `tier`
+  (gap 2 s) „Zu hart: <ORES[type].name> braucht mindestens eine <GEAR.PICK_NAMES[tier]>.“ + sound `error` (with the hint). Non-picks on
+  stone keep „Dafür brauchst du eine Spitzhacke“. `_pickNode`: a too weak pick is not `suited`.
+- **Ore veins** (`ore_copper/tin/silver/rune`): XP per hit / destroy `ORES[type].xp[0] / xp[1]`, mining skill XP `skill[0] / skill[1]`;
+  rock and iron unchanged. Chip palette from `ORES.band/patina` (built once per type), iron-like sparks.
+- **Gems**: each id in `res.gems` → float „Rubin gefunden!“ / „Saphir gefunden!“ / „Smaragd gefunden!“ (ends with „!“ → big) in
+  `GEAR.GEMS[id].color`, sound `gem` (once per hit), a few sparks; the item comes with `res.drops` (aggregated `+1 Roher Rubin`). If a
+  world reports a gem only in `res.gems` and not in `drops`, combat hands it over itself (no double count).
+- **Overflow** (`_give`): what fits neither `G.inv` nor `spill` (mount pack) → `G.world.dropBag(player x, y, z, [{ id, count }])` (one
+  reused slot + list; the world copies) + hint `full` „Inventar voll – der Rest liegt im Beutebeutel zu deinen Füßen.“ (+ `error`, gap 3 s).
+  Without `dropBag` / when it returns null the old „Inventar voll“ stays.
+- **`CMB_MOUNT`** += `elk`, `sabretooth`, `panther`, `griffin`, `iceboar` exactly as §23.10 (elk harvests ≤ 3 trees/bushes at × 1.2 ×
+  beastmaster). Voices `elk` / `sabre` / `panther` / `griffin` / `boar` (sounds of 10-audio). The troll is not rideable → no entry.
+  Elemental forms keep going through `elementalStrike` (fire sabretooth crit 0.2 × 1.8 and the frost boar's slow are read from the form).
+
+Verified (private build, ad-hoc scenario through tools/smoke.cjs): stone pick on silver → no hp loss, no ore, hint text exact; bronze pick
+works, `Math.random` 0.01 → gem in inventory + float „Rubin gefunden!“ `#e0324a`; bronze on rune refused („… eine Eisenspitzhacke.“), iron
+works; gear armour 0.702 → 29.8 lost; mounted 60 with preHit ×0.5 / absorb −10 → mount takes 20, player 0; iron sword +5 with melee 0.2 +
+dmg 0.1 → × 1.82; bow +2 from a mount with ruby → × 1.16 × 1.1, origin y + 1.0; sword from the saddle refused; full inventory → bag + text.

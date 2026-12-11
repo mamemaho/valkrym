@@ -9,14 +9,31 @@
 const CRT_NEAR = 160;                   // beyond: AI at ~5 Hz, no animation
 const CRT_HIDE = 260;                   // beyond: hidden
 const CRT_BAR_RANGE = 35;               // overhead bars only within this distance
-const CRT_BAR_POOL = 10;                // max. simultaneously visible bar sets
+const CRT_BAR_POOL = 14;                // max. simultaneously visible bar sets (v6: 10 → 14, §23.14.1)
+const CRT_PLATE_R = 30;                 // v6 (§23.14.8): wild, awake, unhurt animals wear a plain nameplate within this range …
+const CRT_PLATE_FADE = 26;              // … fading out from here …
+const CRT_PLATE_MIN = 4;                // … and only beyond this distance from the player
 const CRT_PLAYER_R = 0.45;
 const CRT_MAX_SLOPE = 1.25;             // gradient creatures refuse to climb
 const CRT_BOUND = WORLD_SIZE / 2 - 12;
 const CRT_MAX_LEVEL = 40;
-const CRT_MODES = ['follow', 'stay', 'aggressive'];
-const CRT_MODE_LABEL = { follow: 'Folgen', stay: 'Bleiben', aggressive: 'Aggressiv' };
-const CRT_MODE_COLOR = { follow: '#7ecb6b', stay: '#8fb2d9', aggressive: '#e2574a' };
+// v6 (§23.14.3): `mode` is movement only; behaviour lives in the orthogonal `stance` (STANCES.ORDER). 'aggressive' as a
+// mode is a legacy alias (= mode follow + stance aggressive) accepted by setMode / spawn / restore.
+const CRT_MODES = ['follow', 'stay'];
+const CRT_MODE_LABEL = { follow: 'Folgen', stay: 'Bleiben' };
+const CRT_STANCE_ORDER = ['aggressive', 'neutral', 'passive'];
+const CRT_STANCE_FB = {                 // (STANCES of core is read first; this is the fallback while it is missing)
+  aggressive: { name: 'Aggressiv', sub: 'Angreifen', color: '#e2574a' },
+  neutral: { name: 'Neutral', sub: 'Beschützen', color: '#e8c547' },
+  passive: { name: 'Passiv', sub: 'Zurückhalten', color: '#7ecb6b' }
+};
+const CRT_COMMAND_R = 40;               // m: commandStance reaches companions this close (+ the summoned elemental + the mount)
+const CRT_ACTIVE_R = 60;                // m: activeCompanion() candidates
+const CRT_TEMPER_COLOR = { aggressive: '#e2574a', neutral: '#e8c547', skittish: '#7ecb6b' };   // nameplate symbol
+const CRT_SPAWN_RULE_TRIES = 40;        // §23.14.2 (final fix: 40, was 10 — panther / sabretooth rules have a 5–20 % base rate): after this many failed regionInfo checks the biome alone suffices
+const CRT_RIDER_SHARE = 0.5;            // §23.14.5: the ridden mount gets this share of the companion XP of the rider's kills
+const CRT_ESCORT_SHARE = 0.25;          // … the summoned elemental (within CRT_ESCORT_R, not the mount) this share
+const CRT_ESCORT_R = 30;
 const CRT_STOMP_TYPES = ['tree', 'bush', 'narco_bush', 'apple_tree', 'fiber_plant'];
 const CRT_FORAGE_TYPES = ['bush', 'narco_bush'];
 const CRT_AVOID = [0, 0.7, 1.4, 2.1, 2.8];
@@ -43,9 +60,24 @@ const CRT_ALPHA = {
   bear:    { trophy: 'bear_pelt',    silver: [80, 120],  eye: [0.118, 0.08, 0.335, 0.034],
              rare: [{ id: 'rune_tome', chance: 0.5, min: 1, max: 1 }, { id: 'rune_frost', chance: 0.35 }, { id: 'rune_soul', chance: 0.2 }] },
   mammoth: { trophy: 'mammoth_tusk', silver: [100, 140], eye: [0.56, 0.19, 0.86, 0.082],
-             rare: [{ id: 'rune_tome', chance: 0.75, min: 1, max: 2 }, { id: 'rune_thunder', chance: 0.4 }, { id: 'rune_soul', chance: 0.25 }] }
+             rare: [{ id: 'rune_tome', chance: 0.75, min: 1, max: 2 }, { id: 'rune_thunder', chance: 0.4 }, { id: 'rune_soul', chance: 0.25 }] },
+  // v6 (§23.14.1): eye = the eye spheres of 32-beasts.js relative to each model's 'head' pivot (eye centre − head pivot)
+  elk:        { trophy: null,              silver: [70, 100],  eye: [0.15, 0.09, 0.13, 0.026] },
+  sabretooth: { trophy: 'sabre_fang',      silver: [90, 130],  eye: [0.095, 0.06, 0.2, 0.026] },
+  panther:    { trophy: null,              silver: [90, 130],  eye: [0.058, 0.055, 0.165, 0.019] },
+  griffin:    { trophy: 'griffin_feather', silver: [120, 170], eye: [0.115, 0.09, 0.15, 0.032] },
+  iceboar:    { trophy: null,              silver: [80, 110],  eye: [0.19, 0.04, 0.24, 0.022] },
+  troll:      { trophy: null,              silver: [200, 300], eye: [0.11, 0.08, 0.35, 0.034] }
 };
-const CRT_RUMOR_SPECIES = ['wolf', 'bear', 'mammoth'];
+// v6 (§23.14.1): every alpha kill additionally rolls a gem (0.5) and a legendary piece (0.10) — see _kill
+const CRT_ALPHA_GEM = 0.5;
+const CRT_ALPHA_LEGEND = 0.10;
+const CRT_RUMOR_SPECIES = ['wolf', 'bear', 'mammoth', 'sabretooth', 'troll'];
+// rumour weights (relative) by player level: [from level, weight below level 6, below 12, from 12]
+const CRT_RUMOR_W = {
+  wolf: [0, 70, 45, 30], bear: [0, 30, 40, 40], mammoth: [0, 0, 15, 30],
+  sabretooth: [12, 15, 15, 15], troll: [18, 10, 10, 10]
+};
 
 // Elemental companions (v4, CONTRACT §21.6). ELEMENTALS (core) is read, never written.
 const CRT_RITUAL_R = 12;                // m: an animal must stand this close to the altar
@@ -90,7 +122,14 @@ const CRT_AI = {
   wolf:    { atkDur: 0.55, impact: 0.42, voice: 'growl',    voicePitch: 1.0,  group: 0, stride: 1.2, strideRun: 2.2, step: null,          stepVol: 0,    stepPitch: 1,    wade: 0.45, leash: 90, mass: 1,   accel: 5 },
   horse:   { atkDur: 0.9,  impact: 0.66, voice: 'neigh',    voicePitch: 1.0,  group: 0, stride: 1.7, strideRun: 3.3, step: 'hoof',        stepVol: 0.42, stepPitch: 1,    wade: 0.95, leash: 80, mass: 3,   accel: 4.5 },
   bear:    { atkDur: 0.9,  impact: 0.5,  voice: 'bearRoar', voicePitch: 1.0,  group: 0, stride: 1.5, strideRun: 2.4, step: null,          stepVol: 0,    stepPitch: 1,    wade: 1.0,  leash: 50, mass: 6,   accel: 3.2 },
-  mammoth: { atkDur: 1.1,  impact: 0.6,  voice: 'trumpet',  voicePitch: 0.9,  group: 3, stride: 2.4, strideRun: 3.1, step: 'mammothStep', stepVol: 0.75, stepPitch: 1,    wade: 2.3,  leash: 60, mass: 30,  accel: 1.8 }
+  mammoth: { atkDur: 1.1,  impact: 0.6,  voice: 'trumpet',  voicePitch: 0.9,  group: 3, stride: 2.4, strideRun: 3.1, step: 'mammothStep', stepVol: 0.75, stepPitch: 1,    wade: 2.3,  leash: 60, mass: 30,  accel: 1.8 },
+  // v6 (§23.14.1)
+  elk:        { atkDur: 0.9,  impact: 0.55, voice: 'elk',     voicePitch: 1.0,  group: 0, stride: 1.8, strideRun: 3.2, step: 'hoof',      stepVol: 0.4,  stepPitch: 0.9,  wade: 1.1,  leash: 70, mass: 4,   accel: 4 },
+  sabretooth: { atkDur: 0.6,  impact: 0.45, voice: 'sabre',   voicePitch: 1.0,  group: 0, stride: 1.4, strideRun: 2.6, step: null,        stepVol: 0,    stepPitch: 1,    wade: 0.6,  leash: 90, mass: 3,   accel: 6 },
+  panther:    { atkDur: 0.55, impact: 0.42, voice: 'panther', voicePitch: 1.0,  group: 0, stride: 1.3, strideRun: 2.5, step: null,        stepVol: 0,    stepPitch: 1,    wade: 0.5,  leash: 90, mass: 2,   accel: 6 },
+  griffin:    { atkDur: 0.8,  impact: 0.5,  voice: 'griffin', voicePitch: 1.0,  group: 0, stride: 1.6, strideRun: 3.0, step: null,        stepVol: 0,    stepPitch: 1,    wade: 0.8,  leash: 80, mass: 4,   accel: 5 },
+  iceboar:    { atkDur: 0.7,  impact: 0.45, voice: 'boar',    voicePitch: 0.75, group: 0, stride: 1.2, strideRun: 2.0, step: 'hoof',      stepVol: 0.3,  stepPitch: 0.8,  wade: 0.6,  leash: 55, mass: 5,   accel: 4 },
+  troll:      { atkDur: 1.2,  impact: 0.55, voice: 'troll',   voicePitch: 1.0,  group: 0, stride: 2.0, strideRun: 2.6, step: 'trollStep', stepVol: 0.7,  stepPitch: 1,    wade: 1.6,  leash: 50, mass: 25,  accel: 2.2 }
 };
 
 // Riding feel: speeds (m/s), linear accel/decel (m/s²), max turn rate (rad/s) + angular acceleration (rad/s²),
@@ -103,6 +142,12 @@ const CRT_RIDE = {
   // v4 (§21.6.1): the Schatten-Fenrir carries a rider. pivot: the contract's 3.2 would clamp the pivot slow-down
   // factor above 1 (= 3.2× speed while turning) — read as 0.32 (see notes, v4 deviations).
   wolf:    { walk: 5.5, accel: 7,   decel: 8,   turn: 3.0, angAcc: 10,  gallopTurn: 1.8,  pivot: 0.32, drain: 10, regen: 14, shake: 0.12, shakeRun: 0.25, cd: 2,   cost: 15 },
+  // v6 (§23.14.1): cd / cost come from MOUNT_ABILITIES (these are only the fallback)
+  elk:        { walk: 5.0, accel: 7, decel: 7, turn: 2.8, angAcc: 9,  gallopTurn: 0.7, pivot: 0.3, drain: 10, regen: 14, shake: 0.04, shakeRun: 0.1,  cd: 7,   cost: 40 },
+  sabretooth: { walk: 5.4, accel: 8, decel: 8, turn: 3.2, angAcc: 12, gallopTurn: 0.9, pivot: 0.3, drain: 11, regen: 14, shake: 0.05, shakeRun: 0.14, cd: 5,   cost: 30 },
+  panther:    { walk: 5.6, accel: 9, decel: 9, turn: 3.4, angAcc: 13, gallopTurn: 1.0, pivot: 0.3, drain: 10, regen: 15, shake: 0.04, shakeRun: 0.12, cd: 4,   cost: 25 },
+  griffin:    { walk: 5.2, accel: 7, decel: 7, turn: 2.9, angAcc: 10, gallopTurn: 0.8, pivot: 0.3, drain: 11, regen: 14, shake: 0.03, shakeRun: 0.1,  cd: 1.0, cost: 20 },
+  iceboar:    { walk: 4.4, accel: 6, decel: 7, turn: 2.6, angAcc: 9,  gallopTurn: 0.8, pivot: 0.3, drain: 12, regen: 13, shake: 0.06, shakeRun: 0.16, cd: 6,   cost: 35 },
   generic:{ walk: 3.5, accel: 6,   decel: 7,   turn: 2.6, angAcc: 9,   gallopTurn: 0.8,  pivot: 0.3,  drain: 10, regen: 12, shake: 0,    shakeRun: 0,    cd: 2,   cost: 15 }
 };
 
@@ -112,11 +157,24 @@ const CRT_NAMES = {
   wolf: ['Fenrir', 'Geri', 'Freki', 'Sköll', 'Hati', 'Garm', 'Vidar'],
   horse: ['Sleipnir', 'Gullfaxi', 'Skinfaxi', 'Hrimfaxi', 'Falhofnir', 'Glad', 'Gyllir'],
   bear: ['Björn', 'Bersi', 'Bjarki', 'Hrammi', 'Bruni', 'Jorek'],
-  mammoth: ['Ymir', 'Brimir', 'Aurgelmir', 'Thrym', 'Bergelmir', 'Hrungnir']
+  mammoth: ['Ymir', 'Brimir', 'Aurgelmir', 'Thrym', 'Bergelmir', 'Hrungnir'],
+  // v6 (§23.14.1)
+  elk: ['Eikþyrnir', 'Hjörtur', 'Mosi', 'Skógr', 'Vali'],
+  sabretooth: ['Tanngrisnir', 'Skarpr', 'Raudr', 'Hildr'],
+  panther: ['Nótt', 'Myrkr', 'Skuggi', 'Svala'],
+  griffin: ['Hræsvelgr', 'Vindr', 'Gustr', 'Sviptir'],
+  iceboar: ['Hrímnir', 'Jökull', 'Frosti', 'Bryn'],
+  troll: ['Hrungnir', 'Grjót', 'Bergi', 'Útgarðr']
 };
 
 // Scratch objects (never hold on to them across calls).
-const CRT_anim = { speed: 0, running: false, unconscious: false, dead: false, tamed: false };
+// v6: + air / glide / charge (Models.createCreature update state: airborne legs, spread wings, lowered head)
+const CRT_anim = { speed: 0, running: false, unconscious: false, dead: false, tamed: false, air: 0, glide: 0, charge: false };
+const CRT_ri = { biome: '', h: 0, nf: 0, pm: 0, slope: 0, forest: 0, coast: 0 };   // G.world.regionInfo result (reused)
+const CRT_hv = new THREE.Vector3();     // ability probe point (charge / leap / harvest)
+const CRT_barSort = (a, b) => b._barScore - a._barScore;
+const CRT_KINDS = ['jump', 'roar', 'stomp', 'leap', 'charge', 'glide'];   // Space abilities mountAbility knows (smash: AI only)
+const CRT_NOFLOAT = Object.freeze({ float: false });
 const CRT_tmpColor = new THREE.Color();
 const CRT_bv = new THREE.Vector3();     // body sample against structures (Creature._bodyCollide)
 
@@ -175,6 +233,101 @@ function CRT_mmss(sec) {
 }
 
 function CRT_num(v, def) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : def; }
+
+// ── v6 helpers (§23.14) ──────────────────────────────────────────────────────────────────────
+// The Space ability of a species: MOUNT_ABILITIES (core) — or, while core lacks it, a minimal entry from def.ability +
+// CRT_RIDE (cd / cost). null: no ability.
+const CRT_ABIL_FB = {};
+function CRT_ability(species) {
+  const T = typeof MOUNT_ABILITIES !== 'undefined' ? MOUNT_ABILITIES : null;
+  const A = T ? T[species] : null;
+  if (A && typeof A.kind === 'string') return A;
+  let f = CRT_ABIL_FB[species];
+  if (f === undefined) {
+    const def = CREATURE_DEFS[species], R = CRT_RIDE[species] || CRT_RIDE.generic;
+    const kind = def && typeof def.ability === 'string' ? def.ability : null;
+    f = kind ? { kind, name: '', cd: R.cd, cost: R.cost } : null;
+    CRT_ABIL_FB[species] = f;
+  }
+  return f;
+}
+
+function CRT_stanceOk(s) { return s === 'aggressive' || s === 'neutral' || s === 'passive'; }
+
+// STANCES[s] (core) or the local fallback — { name, sub, color }
+function CRT_stanceDef(s) {
+  const T = typeof STANCES !== 'undefined' ? STANCES : null;
+  const e = T && CRT_stanceOk(s) ? T[s] : null;
+  return e && typeof e.name === 'string' ? e : (CRT_STANCE_FB[s] || CRT_STANCE_FB.neutral);
+}
+
+// Nameplate level colour by the difference to the player's level (§23.14.8)
+function CRT_levelColor(L) {
+  const cr = G.craft, d = L - (cr ? CRT_num(cr.level, 1) : 1);
+  return d >= 5 ? '#ff5a4a' : (d >= 2 ? '#ffb648' : (d >= -2 ? '#e8e2d0' : '#9a9a9a'));
+}
+
+// Does (x, z) satisfy the species' numeric spawn rule (def.spawn, answered by G.world.regionInfo)? true without a rule
+// or without the world query.
+function CRT_spawnOk(def, x, z) {
+  const s = def ? def.spawn : null, w = G.world;
+  if (!s || typeof s !== 'object' || !w || typeof w.regionInfo !== 'function') return true;
+  let r = null;
+  try { r = w.regionInfo(x, z, CRT_ri); } catch (err) { return true; }
+  if (!r || typeof r !== 'object') return true;
+  if (typeof s.minH === 'number' && !(r.h >= s.minH)) return false;
+  if (typeof s.maxH === 'number' && !(r.h <= s.maxH)) return false;
+  if (typeof s.minNf === 'number' && !(r.nf >= s.minNf)) return false;
+  if (typeof s.minPm === 'number' && !(r.pm >= s.minPm)) return false;
+  if (typeof s.minForest === 'number' && !(r.forest >= s.minForest)) return false;
+  if (typeof s.minSlope === 'number' && !(r.slope >= s.minSlope)) return false;
+  if (typeof s.maxSlope === 'number' && !(r.slope <= s.maxSlope)) return false;
+  return true;
+}
+
+// Slot helpers (§23.3): copies carry instance data (up / gem) through GEAR when core has it.
+function CRT_hasInst(s) {
+  if (!s) return false;
+  if (typeof GEAR !== 'undefined' && typeof GEAR.hasInst === 'function') return GEAR.hasInst(s);
+  return (s.up | 0) > 0 || !!s.gem;
+}
+function CRT_slot(s, n) {
+  if (!s || typeof s.id !== 'string') return null;
+  const cnt = n === undefined ? s.count : n;
+  if (typeof GEAR !== 'undefined' && typeof GEAR.slotCopy === 'function') { try { return GEAR.slotCopy(s, cnt); } catch (err) { /* plain */ } }
+  return { id: s.id, count: cnt };
+}
+// Adds n (default s.count) of slot s to inv; instance data kept (never merged). Returns the leftover.
+function CRT_invAdd(inv, s, n) {
+  const cnt = n === undefined ? s.count : n;
+  if (!inv || typeof inv.add !== 'function') return cnt;
+  return inv.add(s.id, cnt, CRT_hasInst(s) ? s : null);
+}
+// A loot bag in the world (20-world, §23.12) — null if the world cannot take it.
+function CRT_dropBag(x, y, z, items) {
+  const w = G.world;
+  if (!w || typeof w.dropBag !== 'function' || !items || !items.length) return null;
+  try { return w.dropBag(x, y, z, items) || null; } catch (err) { return null; }
+}
+
+// Nameplate canvas (final fix: 512 × 128, sprite aspect 4 : 1) and the distance factor's cap (constant apparent size to
+// ≈ 24 m from the camera)
+const CRT_BAR_W = 512, CRT_BAR_ASPECT = CRT_BAR_W / 256, CRT_BAR_KMAX = 2.2;
+
+// v6 final fix: seconds until a body at height `air` with vertical speed airV touches down (gravity 24, the fall
+// speed capped at `fall` — spread wings). The ground is taken as flat.
+function CRT_airTime(air, airV, fall) {
+  const g = 24;
+  let a = air > 0 ? air : 0, v = airV, T = 0;
+  if (v > 0) { T += v / g; a += v * v / (2 * g); v = 0; }
+  const v0 = -v;                                                 // current fall speed (≥ 0)
+  if (v0 < fall) {
+    const ta = (fall - v0) / g, da = v0 * ta + 0.5 * g * ta * ta;
+    if (da >= a) T += (-v0 + Math.sqrt(v0 * v0 + 2 * g * a)) / g;
+    else T += ta + (a - da) / fall;
+  } else T += a / v0;
+  return T;
+}
 
 // Is the spot (x, z) off-limits for something standing on ground height curY that takes a step of length `run`?
 // Water deeper than `wade` and steep walls block; walking downhill on land never does. An animal that already stands
@@ -325,7 +478,7 @@ class Creature {
     this.mode = 'follow';
     this.saddled = false;
     this.rider = false;
-    this.inv = new Inventory(def.id === 'mammoth' ? 24 : 12, this);
+    this.inv = new Inventory(def.bags > 0 ? Math.floor(def.bags) : (def.id === 'mammoth' ? 24 : 12), this);   // v6: def.bags = saddlebags
     this.target = null;                 // null | 'player' | Creature
     this.alive = true;
     this.alpha = false;                 // alpha beast (v2): stronger, larger, immune to torpor — set by spawn({ alpha: true })
@@ -423,7 +576,26 @@ class Creature {
     this.guard = false;                 // wild rune-chest guard (not population, not saved)
     this._loadHp = 0;                   // elemental restored from a save: its saved hp (Seelenstärke arrives after the load)
 
+    // ── v6 (§23.14) ──
+    this.stance = 'neutral';            // companion behaviour (STANCES.ORDER): 'aggressive' | 'neutral' | 'passive'
+    this.armor = null;                  // mount armour (barding item id) | null
+    this.chargeT = 0; this.chargeAcc = 0; this._chHit = []; this._chLoot = [];   // charge: time left, hit tick, hit once each, harvest
+    this.leapA = null;                  // leap in the air: its MOUNT_ABILITIES entry (landing → _leapLand)
+    this.gliding = false; this.glideT = 0; this.glideFall = 2.5; this.glideSndT = 0;   // glide: on, s glided this flight, max fall
+    this.flight = false;                // wild glide-leap in progress (griffin)
+    this.flightT = null;                // … its target (creature | 'player'), steered toward in _flightStep
+    this.glideCd = rand(3, 6);          // wild glider: seconds to the next glide-leap
+    this.smashCd = rand(2, 4); this.smashHit = true;   // troll: next smash, its blow landed
+    this.natureT = 1;                   // Waldgeist-Elch: aura tick
+    this._barScore = 0; this._barStamp = 0; this._barPlain = false;   // nameplate assignment (_assignBars)
+
     this.setLevel(level, true);
+  }
+
+  // v6 (§23.14.5): carrying capacity of the pack at the current level (× (1 + 0.02 (L − 1))); 0 = no limit
+  carry() {
+    const c = CRT_num(this.def.carry, 0);
+    return c > 0 ? c * (1 + 0.02 * (this.level - 1)) : 0;
   }
 
   // ── stats ──────────────────────────────────────────────────────────────────────────────────
@@ -500,8 +672,13 @@ class Creature {
     return (F ? CRT_num(F.speedMult, 1) : 1) * (this.slowT > 0 ? this.slowK : 1);
   }
 
-  // Can the player ride it? Elementals need no saddle (the Schatten-Fenrir included).
-  canRide() { return this.alive && this.tamed && (this.elem ? !!this.form() : (!!this.def.rideable && this.saddled)); }
+  // Can the player ride it? Elementals need no saddle (the Schatten-Fenrir included) — v6: unless their form says
+  // rideable: false (Runen-Titan); the Fels-Troll is never ridden.
+  canRide() {
+    if (!this.alive || !this.tamed) return false;
+    if (this.elem) { const F = this.form(); return !!F && F.rideable !== false; }
+    return !!this.def.rideable && this.saddled;
+  }
 
   // def.dmg scaled by level; tamed creatures additionally by the player's beastmaster skill.
   // v5: × G.magic.elemDmgMult() for an elemental (Seelenstärke), × spiritPower for a spirit wolf.
@@ -881,14 +1058,20 @@ class Creature {
       wx = sx; wz = sz; wr = run;
       if (run > 1e-6) {
         nx = x0 + sx; nz = z0 + sz;
-        const gy = this.groundY;
-        if (this._noGo(nx, nz, wade, gy, run)) {
+        // final fix: on the wings (glide, wild glide-leap) the body's own height counts, not the ground below it — deep
+        // water under the wings never blocks (a griffin glides off the coast; landing there swims / dismounts as
+        // usual) and only terrain rising steeply above the body is a wall. A blocked glide ends (no hovering).
+        // (Jumps and leaps keep the ground rules: no horse jumps into the sea.)
+        const air = this.air > 0 && (this.gliding || this.flight);
+        const gy = air ? p.y : this.groundY, wd = air ? 1e9 : wade;
+        if (this._noGo(nx, nz, wd, gy, run)) {
           this.blocked = true;
-          if (!this._noGo(nx, z0, wade, gy, run)) nz = z0;
-          else if (!this._noGo(x0, nz, wade, gy, run)) nx = x0;
+          if (!this._noGo(nx, z0, wd, gy, run)) nz = z0;
+          else if (!this._noGo(x0, nz, wd, gy, run)) nx = x0;
           else { nx = x0; nz = z0; }
           this.speed *= Math.max(0, 1 - 6 * dt);
           this.kx = 0; this.kz = 0;
+          if (air && this.gliding && nx === x0 && nz === z0) this.gliding = false;
         }
       }
       if (this.kx !== 0 || this.kz !== 0) {
@@ -934,9 +1117,14 @@ class Creature {
     const bl = G.building;
     if (bl && typeof bl.getFloorHeight === 'function') { const f = bl.getFloorHeight(p.x, p.z, p.y); if (f > h) h = f; }
     if (!(h === h)) h = this.groundY;
+    const g0 = this.groundY;
     this.groundY = h;
     if (this.air > 0 || this.airV > 0) {
+      // v6 fix: a glider keeps its absolute altitude — ground falling away below the spread wings lengthens the glide
+      // (Sturm-Greif: ≥ 1.5 s down a slope → landing lightning); rising ground meets it sooner. ±4 m/step guards teleports.
+      if ((this.gliding || this.flight) && g0 === g0) { const dg = g0 - h; if (dg > -4 && dg < 4) this.air += dg; }
       this.airV -= 24 * dt;
+      if (this.gliding && this.airV < -this.glideFall) this.airV = -this.glideFall;   // v6: spread wings
       this.air += this.airV * dt;
       if (this.air <= 0) { this.air = 0; this.airV = 0; this.landed = true; }
       p.y = h + this.air;
@@ -955,44 +1143,69 @@ class Creature {
     this._driven = true;
     const def = this.def, R = CRT_RIDE[this.species] || CRT_RIDE.generic, A = CRT_AI[this.species];
     // v4: elemental form (speedMult) and frost slow scale walk AND gallop; a freeGallop form gallops for free
-    const F = this.form(), sm = this.speedMult(), walk = R.walk * sm, run = def.runSpeed * sm;
+    // v6 (§23.14.5): companion levels add 0.4 % ride speed each
+    const F = this.form(), sm = this.speedMult(), grow = 1 + 0.004 * (this.level - 1), walk = R.walk * sm * grow, run = def.runSpeed * sm * grow;
     dirX = CRT_num(dirX, 0); dirZ = CRT_num(dirZ, 0);
     let len = Math.sqrt(dirX * dirX + dirZ * dirZ);
     if (len > 1) { dirX /= len; dirZ /= len; len = 1; }
     const airborne = this.air > 0;
-    const moving = len > 0.05 && this.stompT <= 0;
+    const charging = this.chargeT > 0 && this.stompT <= 0;           // v6: Ernte-Stoß / Eis-Ansturm (straight on, full tilt)
+    const steer = len > 0.05 && this.stompT <= 0;
+    const moving = steer || charging;
 
     if (this.exhausted && this.stamina > this.maxStamina * 0.25) this.exhausted = false;
-    const gallop = moving && !!sprint && !this.exhausted && this.stamina > 0;
+    const gallop = steer && !!sprint && !this.exhausted && this.stamina > 0;
+
+    // v6: gliding (griffin, Space held while falling — see mountAbilityHeld): wings carry the speed, stamina drains
+    if (airborne && this.gliding) {
+      const GA = CRT_ability(this.species);
+      this.glideT += dt;
+      this.stamina -= CRT_num(GA && GA.drain, 8) * dt;
+      this.staminaDelay = 1.2;
+      if (this.stamina <= 0) { this.stamina = 0; this.gliding = false; }
+      if (this.speed < run * 0.8) this.speed = run * 0.8;
+      this.glideSndT -= dt;
+      if (this.glideSndT <= 0) { this.glideSndT = 1; CRT_sound('glide', this.pos, 0.8); }
+    }
 
     // turning with angular inertia (bang-bang with braking → no overshoot)
     let diff = 0, rate = 0;
-    if (moving) {
+    if (steer) {
       diff = angleDiff(this.yaw, Math.atan2(dirX, dirZ));
       const ad = diff < 0 ? -diff : diff;
       const speedK = this.speed > walk ? lerp(1, R.gallopTurn, clamp((this.speed - walk) / Math.max(0.1, run - walk), 0, 1)) : 1;
-      const maxRate = R.turn * speedK * (airborne ? 0.35 : 1);
+      const maxRate = R.turn * speedK * (airborne ? (this.gliding ? 0.7 : 0.35) : 1);
       rate = Math.min(maxRate, Math.sqrt(2 * R.angAcc * ad)) * (diff < 0 ? -1 : 1);
     }
     const dv = rate - this.yawVel, av = R.angAcc * (moving ? 1 : 1.6) * dt;
     this.yawVel += dv > av ? av : (dv < -av ? -av : dv);
     let dyaw = this.yawVel * dt;
-    if (moving && diff !== 0 && dyaw / diff > 1) { dyaw = diff; this.yawVel = 0; }
+    if (steer && diff !== 0 && dyaw / diff > 1) { dyaw = diff; this.yawVel = 0; }
     this.yaw += dyaw;
     if (this.yaw > 50 || this.yaw < -50) this.yaw = angleDiff(0, this.yaw);
 
     // speed with linear inertia
     if (!airborne) {
       const ad = diff < 0 ? -diff : diff;
-      const align = moving ? clamp(1.3 - ad / 1.3, Math.min(R.pivot, 1), 1) : 0;
-      let top = gallop ? run : walk;
-      if (def.carry > 0 && this.inv.weight() > def.carry) top *= 0.55;       // overloaded pack animal
-      if (this.groundY < WATER_LEVEL - 0.35) top *= 0.6;                     // wading
-      const target = top * len * align;
-      if (target > this.speed) this.speed = Math.min(target, this.speed + R.accel * dt);
-      else this.speed = Math.max(target, this.speed - R.decel * (moving ? 1 : 1.25) * dt);
+      if (charging) {
+        // the charge ignores stamina and the pack's load: run speed × A.speed, reached quickly
+        const CA = CRT_ability(this.species);
+        let target = run * CRT_num(CA && CA.speed, 1.5);
+        if (this.groundY < WATER_LEVEL - 0.35) target *= 0.6;
+        if (target > this.speed) this.speed = Math.min(target, this.speed + R.accel * 2.5 * dt);
+        else this.speed = Math.max(target, this.speed - R.decel * dt);
+      } else {
+        const align = steer ? clamp(1.3 - ad / 1.3, Math.min(R.pivot, 1), 1) : 0;
+        let top = gallop ? run : walk;
+        const cap = this.carry();
+        if (cap > 0 && this.inv.weight() > cap) top *= 0.55;                   // overloaded pack animal
+        if (this.groundY < WATER_LEVEL - 0.35) top *= 0.6;                     // wading
+        const target = top * len * align;
+        if (target > this.speed) this.speed = Math.min(target, this.speed + R.accel * dt);
+        else this.speed = Math.max(target, this.speed - R.decel * (moving ? 1 : 1.25) * dt);
+      }
     }
-    if (gallop && this.speed > walk * 1.05 && !(F && F.freeGallop)) {
+    if (gallop && !charging && this.speed > walk * 1.05 && !(F && F.freeGallop)) {
       this.stamina -= R.drain / CRT_beastBonus() * dt;         // Bestienmeister: mounts last longer at the gallop
       this.staminaDelay = 1.2;
       if (this.stamina <= 0) { this.stamina = 0; this.exhausted = true; }
@@ -1019,7 +1232,9 @@ class Creature {
 class CRT_Bar {
   constructor() {
     const cv = document.createElement('canvas');
-    cv.width = 256; cv.height = 128;
+    // final fix: 512 wide (was 256) — long v6 names („Gepanzerter Eis-Keiler · St. 12“, „Alpha-Troll · St. 14“) keep a
+    // readable font instead of shrinking to 13 px and clipping the level; the gauges stay 184 px in the middle
+    cv.width = CRT_BAR_W; cv.height = 128;
     this.canvas = cv;
     this.ctx = cv.getContext('2d');
     const tex = new THREE.CanvasTexture(cv);
@@ -1036,7 +1251,10 @@ class CRT_Bar {
     this.owner = null;
     this.base = 1; this.k = 0;
     this.hp = -1; this.tor = -1; this.tame = -1; this.lv = -1; this.nm = null; this.tm = false; this.md = ''; this.el = null;
+    this.st = ''; this.lc = ''; this.tp = '';   // v6: stance, level colour, temperament (redraw signature)
+    this.plain = false;                         // v6: shown only because the animal is near (fades 26–30 m)
     this.range = CRT_BAR_RANGE;
+    this.fs = 0; this.tx0 = 0; this.tx1 = 0;
   }
 
   attach(c) {
@@ -1046,7 +1264,7 @@ class CRT_Bar {
     this.base = clamp(0.72 + c.def.height * 0.26, 0.95, 1.95) * 1.75 * (c.alpha ? 1.45 : 1);     // an alpha's tag reads from afar
     this.range = c.alpha ? CRT_ALPHA_TAG : CRT_BAR_RANGE;
     this.k = 0;                         // distance factor, applied by the system every frame
-    this.sprite.scale.set(this.base, this.base * 0.5, 1);
+    this.sprite.scale.set(this.base * CRT_BAR_ASPECT, this.base * 0.5, 1);
     this.sprite.visible = true;
   }
 
@@ -1062,9 +1280,38 @@ class CRT_Bar {
     const tor = c.tamed ? 0 : Math.ceil(clamp(c.torpor / c.def.torporMax, 0, 1) * 100);
     const tame = !c.tamed && c.state === 'unconscious' ? 1 + Math.floor(clamp(c.tameProgress, 0, 1) * 100) : 0;
     const nm = c.tamed ? c.name : (c.alpha ? 'Alpha-' + c.def.name : c.def.name);
-    if (hp === this.hp && tor === this.tor && tame === this.tame && c.level === this.lv && nm === this.nm && c.tamed === this.tm && c.mode === this.md && c.elem === this.el) return;
+    const lc = c.tamed ? '' : CRT_levelColor(c.level), tp = c.def.temperament || '';
+    if (hp === this.hp && tor === this.tor && tame === this.tame && c.level === this.lv && nm === this.nm && c.tamed === this.tm &&
+      c.mode === this.md && c.elem === this.el && c.stance === this.st && lc === this.lc && tp === this.tp) return;
     this.hp = hp; this.tor = tor; this.tame = tame; this.lv = c.level; this.nm = nm; this.tm = c.tamed; this.md = c.mode; this.el = c.elem;
+    this.st = c.stance; this.lc = lc; this.tp = tp;
     this._draw(c, hp / 100, tor / 100, tame > 0 ? (tame - 1) / 100 : -1);
+  }
+
+  // v6 (§23.14.8): aggression symbol of a wild animal, centred at (x, y), canvas paths only (no font glyphs):
+  // aggressive = red downward claw triangle, neutral (territorial) = yellow diamond, skittish = green circle.
+  _symbol(g, tp, x, y, u) {
+    g.beginPath();
+    if (tp === 'aggressive') {
+      g.moveTo(x - 8.5 * u, y - 6.5 * u); g.lineTo(x + 8.5 * u, y - 6.5 * u); g.lineTo(x, y + 8.5 * u);
+    } else if (tp === 'neutral') {
+      g.moveTo(x, y - 8 * u); g.lineTo(x + 7 * u, y); g.lineTo(x, y + 8 * u); g.lineTo(x - 7 * u, y);
+    } else g.arc(x, y, 6.5 * u, 0, Math.PI * 2);
+    g.closePath();
+    g.lineWidth = 3.5;
+    g.strokeStyle = 'rgba(8,6,4,0.92)';
+    g.stroke();
+    g.fillStyle = CRT_TEMPER_COLOR[tp] || CRT_TEMPER_COLOR.skittish;
+    g.fill();
+    if (tp === 'aggressive') {                            // three claw slashes across the triangle
+      g.lineWidth = 1.6;
+      g.strokeStyle = 'rgba(40,6,4,0.85)';
+      for (let k = -1; k <= 1; k++) {
+        g.beginPath();
+        g.moveTo(x + (k * 3.2 - 1.4) * u, y - 4.6 * u); g.lineTo(x + (k * 2.2 + 1.2) * u, y + 1.8 * u);
+        g.stroke();
+      }
+    }
   }
 
   _rr(g, x, y, w, h, r) {
@@ -1096,9 +1343,9 @@ class CRT_Bar {
   }
 
   _draw(c, hp, tor, tame) {
-    const g = this.ctx, W = 256, H = 128;
+    const g = this.ctx, W = CRT_BAR_W, H = 128;
     g.clearRect(0, 0, W, H);
-    const x0 = 36, bw = 184;
+    const bw = 184, x0 = (W - bw) / 2;
     let y = H - 6;
     y -= 16;
     const alpha = c.alpha && !c.tamed;
@@ -1108,22 +1355,25 @@ class CRT_Bar {
     if (tame >= 0) { y -= 14; this._gauge(g, x0 + 12, y, bw - 24, 11, tame, '#f6d273', '#a9741c', 'rgba(232,196,118,0.85)'); }
     // name tag
     const text = (c.tamed ? c.name : (alpha ? 'Alpha-' + c.def.name : c.def.name)) + ' · St. ' + c.level;
-    let size = 25;
+    let size = 30;                                       // (final fix: 30 px, was 25 — ≈ 12 px text on screen at every plate distance)
     g.font = 'bold ' + size + 'px Georgia, "Times New Roman", serif';
-    const dot = c.tamed ? 16 : (alpha ? 24 : 0);
-    const tw = g.measureText(text).width;
-    if (tw > 240 - dot) { size = Math.max(13, Math.floor(size * (240 - dot) / tw)); g.font = 'bold ' + size + 'px Georgia, "Times New Roman", serif'; }
+    const dot = c.tamed ? 16 : 24;                       // v6: every wild plate carries its temperament symbol (alpha: crown)
+    const tw = g.measureText(text).width, room = W - 16 - dot;
+    if (tw > room) { size = Math.max(13, Math.floor(size * room / tw)); g.font = 'bold ' + size + 'px Georgia, "Times New Roman", serif'; }
     const w2 = g.measureText(text).width;
     const tx = W / 2 + dot / 2, ty = y - 9;
+    this.fs = size; this.tx0 = tx - w2 / 2 - dot; this.tx1 = tx + w2 / 2;   // (read-only: font px and text span, for tests)
     g.textAlign = 'center';
     g.textBaseline = 'alphabetic';
     g.lineJoin = 'round';
-    g.lineWidth = 5;
+    g.lineWidth = Math.max(2.5, size * 0.2);             // (the outline scales with the font: no ink-blot at small sizes)
     g.strokeStyle = 'rgba(8,6,4,0.92)';
     g.strokeText(text, tx, ty);
     const F = c.elem ? c.form() : null;                // v4: an elemental's name glows in its form's colour
-    g.fillStyle = F && typeof F.css === 'string' ? F.css : (c.transient ? CRT_SPIRIT_CSS : (c.tamed ? '#f6dfa4' : (alpha ? '#ffb45e' : '#ece5d6')));
+    // (v6: a wild animal's name reads in its level colour — red: far above you … grey: no match for you)
+    g.fillStyle = F && typeof F.css === 'string' ? F.css : (c.transient ? CRT_SPIRIT_CSS : (c.tamed ? '#f6dfa4' : (alpha ? '#ffb45e' : (this.lc || '#ece5d6'))));
     g.fillText(text, tx, ty);
+    if (!c.tamed && !alpha) this._symbol(g, c.def.temperament, tx - w2 / 2 - 14, ty - size * 0.36, Math.max(0.7, size / 25));
     if (alpha) {                         // a small ember crown marks the alpha beast
       const dx = tx - w2 / 2 - 14, dy = ty - size * 0.36, u = Math.max(0.7, size / 25);
       g.beginPath();
@@ -1138,12 +1388,12 @@ class CRT_Bar {
       g.fillStyle = '#ffd9a0';
       g.fillRect(dx - 9 * u, dy + 3.2 * u, 18 * u, 1.6 * u);
     }
-    if (c.tamed) {                       // mode gem: green = follow, blue = stay, red = aggressive
+    if (c.tamed) {                       // v6: stance gem (STANCES colour: red aggressive, yellow neutral, green passive)
       const dx = tx - w2 / 2 - 11, dy = ty - size * 0.33;
       g.beginPath();
       g.moveTo(dx, dy - 7); g.lineTo(dx + 6, dy); g.lineTo(dx, dy + 7); g.lineTo(dx - 6, dy);
       g.closePath();
-      g.fillStyle = CRT_MODE_COLOR[c.mode] || '#ffffff';
+      g.fillStyle = CRT_stanceDef(c.stance).color || '#ffffff';
       g.fill();
       g.lineWidth = 2;
       g.strokeStyle = 'rgba(8,6,4,0.92)';
@@ -1234,6 +1484,12 @@ class MountAndTamingSystem {
     this._spiritWolves = [];                        // live transient spirit wolves (spiritWolves())
     this._swX = new Float64Array(CRT_SPIRIT_MAX); this._swZ = new Float64Array(CRT_SPIRIT_MAX);   // spots taken by this summon
     this._onTalents = (e) => this._refreshSoul(e);
+
+    // ── v6 (§23.14) ──
+    this._barCand = []; this._barStamp = 0;        // nameplate assignment by priority (reused)
+    this._activeC = null; this._activeT = 0;       // activeCompanion() cache (recomputed 4×/s)
+    this._leftBuf = [];                            // loot that fits nowhere → loot bag (_giveLoot)
+    this._abOpts = { torpor: 0, source: null, knockback: 0, dirX: 0, dirZ: 0, float: true };   // ability hits (reused)
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -1406,13 +1662,17 @@ class MountAndTamingSystem {
   }
 
   // A land point in the species' biomes. hidden = far away from the player (respawn out of sight).
+  // v6 (§23.14.2): a species with a numeric spawn rule (def.spawn) also needs G.world.regionInfo to agree — after
+  // CRT_SPAWN_RULE_TRIES failed checks the biome alone suffices (never no spawn).
   _findSpawnPoint(def, hidden) {
     const w = G.world, sp = w.spawnPoint;
     const safe = def.temperament === 'aggressive' ? 85 : 28;
-    let fallback = null;
-    for (let t = 0; t < 14; t++) {
+    const rule = !!(def.spawn && typeof def.spawn === 'object');
+    let fallback = null, ruleFails = 0;
+    for (let t = 0; t < (rule ? 14 + CRT_SPAWN_RULE_TRIES : 14); t++) {
       const p = w.randomPointInBiome(def.biomes);
       if (!p) continue;
+      if (rule && ruleFails < CRT_SPAWN_RULE_TRIES && !CRT_spawnOk(def, p.x, p.z)) { ruleFails++; continue; }
       if (hidden) {
         const dx = p.x - this._px, dz = p.z - this._pz;
         if (dx * dx + dz * dz < 125 * 125) continue;
@@ -1505,7 +1765,16 @@ class MountAndTamingSystem {
     if (!(id > 0)) id = this._nextId;
     if (id >= this._nextId) this._nextId = id + 1;
     const alpha = !!o.alpha && !o.tamed;
-    const level = o.level > 0 ? o.level : (alpha ? 3 + Math.floor(Math.random() * 4) : 1 + Math.floor(Math.pow(Math.random(), 1.8) * 8));
+    let level = o.level > 0 ? o.level : 0;
+    if (!level) {
+      // v6 (§23.7): def.levels [min, max] → min + floor(rand^1.8 × (max − min + 1)), clamped to max
+      const lv = def.levels;
+      if (Array.isArray(lv) && lv.length >= 2 && lv[0] > 0 && lv[1] >= lv[0]) {
+        const mn = Math.floor(lv[0]), mx = Math.floor(lv[1]);
+        level = Math.min(mx, mn + Math.floor(Math.pow(Math.random(), 1.8) * (mx - mn + 1)));
+        if (alpha) level = Math.min(CRT_MAX_LEVEL, level + 2);
+      } else level = alpha ? 3 + Math.floor(Math.random() * 4) : 1 + Math.floor(Math.pow(Math.random(), 1.8) * 8);
+    }
     const c = new Creature(species, id, level);
     if (alpha) { c.setAlpha(true, true); this._alphaLook(c); }
     x = clamp(CRT_num(x, 0), -CRT_BOUND, CRT_BOUND);
@@ -1526,10 +1795,15 @@ class MountAndTamingSystem {
       // v5: transient (spirit wolf): not a member of _tamed — no slot, no name pick, no 'creaturesChanged'
       c.transient = !!o.transient;
       c.name = this._cleanName(o.name) || (c.transient ? def.name : this._pickName(c));
-      c.mode = CRT_MODES.indexOf(o.mode) >= 0 ? o.mode : 'follow';
+      // v6 (§23.14.3): mode = movement (follow | stay); legacy mode 'aggressive' = follow + stance aggressive
+      let mode = o.mode, stance = CRT_stanceOk(o.stance) ? o.stance : null;
+      if (mode === 'aggressive') { mode = 'follow'; if (!stance) stance = 'aggressive'; }
+      c.mode = CRT_MODES.indexOf(mode) >= 0 ? mode : 'follow';
+      c.stance = c.transient ? 'aggressive' : (stance || 'neutral');      // (spirit wolves stay aggressive)
       c.state = c.mode === 'stay' ? 'stay' : 'follow';
       c.saddled = !c.transient && !!o.saddled && !!def.saddle;
       if (c.saddled) c.model.setSaddle(true);
+      if (!c.transient && typeof o.armor === 'string') this._setArmorRaw(c, o.armor);
       if (c.transient) {
         c.lifeT = Math.max(0.1, CRT_num(o.life, 25));
         c.spiritPower = clamp(CRT_num(o.power, 1), 0.1, 10);
@@ -1579,6 +1853,7 @@ class MountAndTamingSystem {
   _animState(c) {
     const a = CRT_anim;
     a.speed = c.speed; a.running = c.running; a.unconscious = c.state === 'unconscious'; a.dead = !c.alive; a.tamed = c.tamed;
+    a.air = c.alive && c.air > 0 ? c.air : 0; a.glide = c.alive && c.gliding ? 1 : 0; a.charge = c.alive && c.chargeT > 0;   // v6
     return a;
   }
 
@@ -1631,7 +1906,10 @@ class MountAndTamingSystem {
   update(dt) {
     if (!this._ready || !(dt > 0)) return;
     this._cachePlayer();
-    if (G.input.gameplay() && G.input.pressed('KeyF')) this.cycleMode();
+    if (G.input.gameplay()) {
+      if (G.input.pressed('KeyF')) this.cycleMode();
+      if (G.input.pressed('KeyJ')) this.cycleStance();               // v6 (§23.14.3)
+    }
     if (this._pTargetT > 0) { this._pTargetT -= dt; if (this._pTargetT <= 0) this._pTarget = null; }
     this._clock += dt;
     if (this._rumorT > 0) this._tickRumor(dt);
@@ -1665,6 +1943,8 @@ class MountAndTamingSystem {
       q.length = 0;
     }
     this._separate(dt);
+    this._activeT -= dt;                                               // v6: activeCompanion() cache, 4×/s
+    if (this._activeT <= 0) { this._activeT = 0.25; this._activeC = this._findActive(); }
     this._updateBars(dt);
     this._updateFx(dt);
     this._slowT -= dt;
@@ -1727,6 +2007,9 @@ class MountAndTamingSystem {
       c.abilityCooldown = c.abilityCd > 0 ? clamp(c.abilityCd / c.abilityMax, 0, 1) : 0;
     }
     if (c.stompT > 0) { c.stompT -= dt; if (c.stompT <= 0) this._stompImpact(c); }
+    if (c.chargeT > 0) { this._chargeTick(c, dt); if (!c.alive) return false; }   // v6: Ernte-Stoß / Eis-Ansturm
+    if (c.smashCd > 0) c.smashCd -= dt;
+    if (c.glideCd > 0) c.glideCd -= dt;
     // v4: status effects (frost slow, embers) and the scale-in of a fresh summon
     if (c.slowT > 0) { c.slowT -= dt; if (c.slowT <= 0) this._endSlow(c); }
     if (c.chillT > 0) { c.chillT -= dt; if (c.chillT <= 0) { c.chillT = 0; if (!(c.slowT > 0)) this._tintFrost(c, false); } }   // v5
@@ -1786,6 +2069,8 @@ class MountAndTamingSystem {
         CRT_sound('land', c.pos, 0.8);
         if (A.step) CRT_sound(A.step, c.pos, 0.7, A.stepPitch * 0.8); else CRT_sound('step', c.pos, 0.9, 0.55);
         CRT_shake(0.12);
+        this._onLand(c);                                       // v6: leap bite / glide landing (Sturm-Greif: lightning)
+        if (!c.alive) return false;
       }
       // Safety net: a mount that somehow stands far out of its depth (restored there, shoved in) lets its rider swim.
       if (c.air <= 0 && c.groundY < WATER_LEVEL - CRT_AI[c.species].wade - 0.7) {
@@ -1808,10 +2093,11 @@ class MountAndTamingSystem {
           if (c.stuckT > 1.2) { c.stuckT = 0; c.avoidSide = -c.avoidSide; if (c.state === 'wander') this._toIdle(c, rand(0.5, 2), false); }
         } else c.stuckT = 0;
       }
-      if (c.stunT > 0) { c.stunT -= dt; c._go(dt, 0, 0, 0, full, this._wade(c)); }
+      if (c.flight) this._flightStep(c, dt, full);              // v6: wild glide-leap (griffin) owns the frame while airborne
+      else if (c.stunT > 0) { c.stunT -= dt; c._go(dt, 0, 0, 0, full, this._wade(c)); }
       else if (c.tamed) this._actTamed(c, dt, full);
       else this._actWild(c, dt, full);
-      if (c.landed) c.landed = false;
+      if (c.landed) { c.landed = false; this._onLand(c); if (!c.alive) return false; }
     }
 
     if (full) {
@@ -1989,10 +2275,10 @@ class MountAndTamingSystem {
       else if (A.step) CRT_sound(A.step, c.pos, c.running ? 0.9 : 0.6, A.stepPitch * (0.94 + Math.random() * 0.12));
       else CRT_sound('step', c.pos, c.running ? 1 : 0.75, 0.6 * (0.94 + Math.random() * 0.12));     // paws: a dull thud, no hoof clatter
       CRT_shake(c.running ? R.shakeRun : R.shake);
-    } else if (A.step && (c.running || c.species === 'mammoth')) {
+    } else if (A.step && (c.running || c.species === 'mammoth' || c.def.biped)) {
       if (wet) { if (c.pd < 25) CRT_sound('splash', c.pos, 0.3); }
       else CRT_sound(A.step, c.pos, A.stepVol, A.stepPitch * (0.94 + Math.random() * 0.12));
-      if (c.species === 'mammoth' && c.pd < 16) CRT_shake(0.07 * (1 - c.pd / 16));
+      if ((c.species === 'mammoth' || c.def.biped) && c.pd < 16) CRT_shake(0.07 * (1 - c.pd / 16));   // (v6: the troll's tread)
     }
   }
 
@@ -2068,6 +2354,7 @@ class MountAndTamingSystem {
     }
     this._nightHunt();
     this._guardTick();
+    this._natureAura();                                    // v6: Waldgeist-Elch heals around itself once per second
     // respawn of the wild population (out of sight)
     for (const id in CREATURE_DEFS) {
       const def = CREATURE_DEFS[id];
@@ -2422,7 +2709,7 @@ class MountAndTamingSystem {
       const o = list[i];
       if (o === c || !o.alive || o.state === 'unconscious') continue;
       const hunting = o.target === c;
-      if (!hunting && (o.def.diet !== 'meat' || (o.tamed && o.mode !== 'aggressive'))) continue;
+      if (!hunting && (o.def.diet !== 'meat' || (o.tamed && o.stance !== 'aggressive'))) continue;   // (v6: stance)
       const dx = o.pos.x - c.pos.x, dz = o.pos.z - c.pos.z;
       if (dx > range || dx < -range || dz > range || dz < -range) continue;
       const d = Math.sqrt(dx * dx + dz * dz);
@@ -2447,6 +2734,7 @@ class MountAndTamingSystem {
     const def = c.def;
     let range = def.aggroRange;
     if (c.species === 'wolf') range *= 1 + 0.4 * CRT_num(G.world.nightFactor(), 0);
+    if (def.nocturnal) range *= CRT_num(G.world.nightFactor(), 0) > 0.5 ? 1.5 : 0.6;   // v6: the panther hunts at night
     let best = null, bd = Infinity;
     // (nothing inside the village's safe zone is prey: not the player, not his animals, not the deer at the fence)
     const zone = CRT_zone.on;
@@ -2661,9 +2949,18 @@ class MountAndTamingSystem {
     const order = [];
     if (species && CREATURE_DEFS[species]) order.push(species);
     else {
-      const cr = G.craft, lv = cr ? CRT_num(cr.level, 1) : 1;
-      const wWolf = lv < 6 ? 0.7 : (lv < 12 ? 0.45 : 0.3), wBear = lv < 6 ? 0.3 : 0.4, r = Math.random();
-      const first = r < wWolf ? 'wolf' : (r < wWolf + wBear ? 'bear' : 'mammoth');
+      // weights by player level (CRT_RUMOR_W; v6: + sabretooth from level 12, troll from level 18)
+      const cr = G.craft, lv = cr ? CRT_num(cr.level, 1) : 1, sps = CRT_RUMOR_SPECIES;
+      const wOf = (sp) => { const W = CRT_RUMOR_W[sp]; return W && CREATURE_DEFS[sp] && lv >= W[0] ? (lv < 6 ? W[1] : (lv < 12 ? W[2] : W[3])) : 0; };
+      let sum = 0;
+      for (let i = 0; i < sps.length; i++) sum += wOf(sps[i]);
+      let r = Math.random() * sum, first = 'wolf';
+      for (let i = 0; i < sps.length; i++) {
+        const w = wOf(sps[i]);
+        if (w <= 0) continue;
+        if (r < w) { first = sps[i]; break; }
+        r -= w;
+      }
       order.push(first);
       for (let i = 0; i < CRT_RUMOR_SPECIES.length; i++) if (CRT_RUMOR_SPECIES[i] !== first) order.push(CRT_RUMOR_SPECIES[i]);
     }
@@ -2774,14 +3071,15 @@ class MountAndTamingSystem {
     }
 
     if (tmp === 'neutral') {
-      if (!t && c.species === 'boar' && this._pOk && !this._pSafe && c.calmT <= 0) {
+      // v6 (§23.14.2): def.irritable (Eis-Keiler) shares the boar's temper
+      if (!t && (c.species === 'boar' || def.irritable) && this._pOk && !this._pSafe && c.calmT <= 0) {
         // a boar tolerates you … for a moment
         if (c.pd < 3.3 + this._pRad) {
           c.irrit += tdt;
           if (c.irrit > 1.2 && !c.warned) {
             c.warned = true;
             c.state = 'idle'; c.sub = 'warn'; c.stateT = 1.1; c.warnTarget = 'player';
-            CRT_sound('boar', c.pos, 0.8, 0.9);
+            CRT_sound(A.voice, c.pos, 0.8, 0.9 * A.voicePitch);
             return;
           }
           if (c.irrit > 3.6) { c.irrit = 0; c.warned = false; c.target = 'player'; c.state = 'chase'; c.sub = ''; c.chaseT = 0; }
@@ -2841,7 +3139,11 @@ class MountAndTamingSystem {
           if (c.stateT <= 0) this._endAlert(c);
         } else {
           c._go(dt, 0, 0, 0, full, wade);
-          if (c.stateT <= 0) this._pickWander(c);
+          if (c.stateT <= 0) {
+            // v6: a nocturnal animal mostly rests by day
+            if (def.nocturnal && !(CRT_num(G.world.nightFactor(), 0) > 0.5) && Math.random() < 0.7) this._toIdle(c, rand(6, 14), false);
+            else this._pickWander(c);
+          }
         }
         break;
       }
@@ -2874,7 +3176,21 @@ class MountAndTamingSystem {
     const reach = c.atkR + this._trad(t) * 0.8;
     if (!c.sightBlk) c.chaseT += dt;           // (time spent at a wall is counted by sightT, with its own limit)
 
-    if (c.species === 'boar' && (c.sub !== '' || !c.sightBlk) && this._boarCharge(c, dt, full, wade, dx, dz, d, reach)) return;
+    if ((c.species === 'boar' || c.def.irritable) && (c.sub !== '' || !c.sightBlk) && this._boarCharge(c, dt, full, wade, dx, dz, d, reach)) return;
+    // v6 (§23.14.7): troll smash (wild and tamed; AI only) — both fists, 0.6 s, everything hostile within A.r
+    if (c.sub === 'smash') { this._smashStep(c, dt, full, wade, dx, dz); return; }
+    if (c.def.biped && c.smashCd <= 0 && c.air <= 0 && !c.sightBlk) {
+      const SA = CRT_ability(c.species);
+      if (SA && SA.kind === 'smash' && d - this._trad(t) <= CRT_num(SA.r, 4)) {
+        if (this._lineBlocked(c, t)) c.smashCd = 1;
+        else { this._startSmash(c, SA); this._smashStep(c, dt, full, wade, dx, dz); return; }
+      }
+    }
+    // v6: a wild glider (griffin) closes the distance with a glide-leap every 6–10 s
+    if (c.def.glider && !c.tamed && c.glideCd <= 0 && c.air <= 0 && d > 8 && !c.sightBlk) {
+      if (!this._lineBlocked(c, t) && this._startFlight(c, t, dx, dz, d)) { this._flightStep(c, dt, full); return; }
+      c.glideCd = rand(1.5, 3);
+    }
 
     // A wall, a palisade or a closed door in the way: it stops at the outside of the timber and goes round — along
     // the obstacle towards an opening (a gap / open door it can see, else along the timber in one direction); a wild
@@ -3016,7 +3332,7 @@ class MountAndTamingSystem {
       c._go(dt, 0, 0, 0, full, wade);
       if (c.subT <= 0) {
         if (this._lineBlocked(c, c.target)) { c.sub = ''; c.sightBlk = true; c.chargeCd = rand(2, 3); return false; }   // timber in the way: no charge
-        c.sub = 'charge'; c.subT = 2.3; c.cyaw = Math.atan2(dx, dz); CRT_sound('boar', c.pos, 0.9, 0.82);
+        c.sub = 'charge'; c.subT = 2.3; c.cyaw = Math.atan2(dx, dz); CRT_sound(CRT_AI[c.species].voice, c.pos, 0.9, 0.82 * CRT_AI[c.species].voicePitch);
       }
       return true;
     }
@@ -3044,7 +3360,7 @@ class MountAndTamingSystem {
       if (this._lineBlocked(c, c.target)) { c.sightBlk = true; c.chargeCd = rand(1.5, 2.5); return false; }
       c.sub = 'windup'; c.subT = 0.75;
       c.model.play('hurt', 0.5);
-      if (c.voiceCd <= 0) { c.voiceCd = 2; CRT_sound('boar', c.pos, 0.7, 1.1); }
+      if (c.voiceCd <= 0) { c.voiceCd = 2; CRT_sound(CRT_AI[c.species].voice, c.pos, 0.7, 1.1 * CRT_AI[c.species].voicePitch); }
       return true;
     }
     return false;
@@ -3064,6 +3380,7 @@ class MountAndTamingSystem {
       else if (c.species === 'bear') CRT_sound('bearRoar', c.pos, 0.8, 1.1);
       else if (c.species === 'boar') CRT_sound('boar', c.pos, 0.7);
       else if (c.species === 'mammoth') CRT_sound('trumpet', c.pos, 0.7, 1.05);
+      else if (c.species !== 'deer' && c.species !== 'horse' && A.voice) CRT_sound(A.voice, c.pos, 0.7, A.voicePitch * rand(0.95, 1.1));   // v6 beasts
     }
   }
 
@@ -3129,6 +3446,7 @@ class MountAndTamingSystem {
       if (!ok) { this._dropTarget(c); t = null; }
     }
     if (c.state === 'attack') return;
+    if (t && c.stance === 'passive' && !c.transient) { this._dropTarget(c); t = null; }   // v6: a passive companion never fights
     if (!t && def.dmg > 0 && c.sub !== 'munch') {
       const nt = this._companionTarget(c);
       if (nt) { c.target = nt; c.state = 'chase'; c.sub = ''; c.forage = null; c.chaseT = 0; return; }
@@ -3154,11 +3472,15 @@ class MountAndTamingSystem {
     }
   }
 
-  // Who should this companion fight? Attackers of the player / of companions, the player's own quarry, and — in
-  // aggressive mode — every predator around plus neutral animals that fight back (boars), as long as they are not
-  // hopelessly out of its league (no wolf picks a fight with a peaceful mammoth). Harmless game is left alone.
+  // Who should this companion fight? (v6, §23.14.3 — by its stance)
+  // passive: nobody. neutral: attackers of the player / the mount / a companion (26 m, stay 11 m) and the player's own
+  // quarry (24 m, 12 s). aggressive: neutral + every predator around plus neutral animals that fight back (boars), as
+  // long as they are not hopelessly out of its league (no wolf picks a fight with a peaceful mammoth). Harmless game is
+  // left alone; never what sleeps, what the player is putting to sleep, or a tamed animal. Spirit wolves: aggressive.
   _companionTarget(c) {
-    const list = this.list, stay = c.mode === 'stay', aggr = c.mode === 'aggressive', fairHp = c.def.hp * 2.5;
+    const st = c.transient ? 'aggressive' : c.stance;
+    if (st === 'passive') return null;
+    const list = this.list, stay = c.mode === 'stay', aggr = st === 'aggressive', fairHp = c.def.hp * 2.5;
     let best = null, bd = Infinity;
     for (let i = 0; i < list.length; i++) {
       const o = list[i];
@@ -3212,7 +3534,8 @@ class MountAndTamingSystem {
       }
       if (bx !== 0 || bz !== 0) { c._go(dt, bx, bz, def.walkSpeed * 1.4, full, wade); return; }
     }
-    if (c.mode === 'stay') {
+    // v6: a passive companion below 30 % hp leaves its post and comes to the player's heel
+    if (c.mode === 'stay' && !(c.stance === 'passive' && c.hp < c.maxHp * 0.3 && this._pOk && !this._pBoat)) {
       c.state = 'stay';
       const dx = c.ax - c.pos.x, dz = c.az - c.pos.z, d2 = dx * dx + dz * dz;
       if (c.moving) { if (d2 < 1) c.moving = false; } else if (d2 > 9) c.moving = true;
@@ -3451,6 +3774,7 @@ class MountAndTamingSystem {
     c.hp = c.maxHp;
     c.stamina = c.maxStamina;
     c.mode = 'follow';
+    c.stance = 'neutral';                                       // v6 (§23.14.3)
     c.state = 'follow';
     c.sub = '';
     c.target = null;
@@ -3495,6 +3819,8 @@ class MountAndTamingSystem {
     // v4: an elemental form takes less (frost bear × 0.7); res.amount = the damage that really landed
     const F = c.elem ? c.form() : null;
     if (F && amount > 0) amount *= CRT_num(F.dmgTakenMult, 1);
+    // v6 (§23.14.6): mount armour (barding) of a tamed animal, after the form
+    if (c.tamed && c.armor && amount > 0) { const it = ITEMS[c.armor]; if (it) amount *= 1 - clamp(CRT_num(it.armor, 0), 0, 0.9); }
     res.amount = amount;
     if (F && amount > 0 && c.hp - amount <= 0) {
       // a soul-bound animal does not die: it is banished into the spirit realm (exhausted: 30 % hp, 60 s rest)
@@ -3524,7 +3850,7 @@ class MountAndTamingSystem {
       if (show) CRT_float(c, String(Math.max(1, Math.round(amount))), c.tamed ? '#ff7a6a' : '#ffe2b0');
       if (ko) c.tameEff = Math.max(0.3, c.tameEff - 0.08);        // beating a sleeping animal spoils the taming
     }
-    if (src === 'player' || (src && src.rider)) { this._pTarget = c; this._pTargetT = 8; }
+    if (src === 'player' || (src && src.rider)) { this._pTarget = c; this._pTargetT = 12; }   // (v6: neutral companions help for 12 s)
     if (amount > 0 && src !== null && src !== 'player' && src.tamed && !c.tamed) { src.hitWho = c; src.hitAt = this._clock; }   // → kill assist
     if (c.hp <= 0) {
       c.hp = 0;
@@ -3561,7 +3887,7 @@ class MountAndTamingSystem {
       }
     }
     if (!c.tamed) this._provoke(c, src);
-    else if (src && src !== 'player' && src.alive && !c.rider && !c.target && def.dmg > 0) {
+    else if (src && src !== 'player' && src.alive && !c.rider && !c.target && def.dmg > 0 && (c.transient || c.stance !== 'passive')) {   // (v6: passive never retaliates)
       c.target = src; c.state = 'chase'; c.sub = ''; c.forage = null; c.chaseT = 0;
     }
     return res;
@@ -3674,16 +4000,37 @@ class MountAndTamingSystem {
             this._addDrop(drops, r.id, randInt(mn, mx), false);
           }
         }
+        // v6 (§23.14.1): every alpha also rolls a raw gem (50 %) and a legendary piece (10 %) — same notification
+        if (typeof GEAR !== 'undefined' && GEAR) {
+          const gems = GEAR.GEM_IDS, leg = GEAR.LEGENDARY;
+          if (Array.isArray(gems) && gems.length && Math.random() < CRT_ALPHA_GEM) {
+            const id = gems[Math.min(gems.length - 1, Math.floor(Math.random() * 3))];
+            if (ITEMS[id]) this._addDrop(drops, id, 1, false);
+          }
+          if (Array.isArray(leg) && leg.length && Math.random() < CRT_ALPHA_LEGEND) {
+            const id = leg[Math.min(leg.length - 1, Math.floor(Math.random() * 4))];
+            if (ITEMS[id]) this._addDrop(drops, id, 1, false);
+          }
+        }
       }
-    }
-    if ((playerSide && !wasTamed) || (wasTamed && !c.transient && c.pd < 45)) {
-      // whatever it carried (taming food, loot, its saddle) is not lost
+      // whatever a wild animal carried (taming food) is not lost
       const slots = c.inv.slots;
-      for (let i = 0; i < slots.length; i++) if (slots[i]) drops.push({ id: slots[i].id, count: slots[i].count });
-      if (c.saddled && def.saddle) drops.push({ id: def.saddle, count: 1 });
+      for (let i = 0; i < slots.length; i++) if (slots[i]) drops.push(CRT_slot(slots[i]));
+    }
+    let packLeft = false;
+    if (wasTamed && !c.transient) {
+      // v6 (§23.14.6): the whole saddlebag (and the mount armour) stays at the corpse in a loot bag — at any distance;
+      // the bound saddle is gone with the animal
+      const items = [], slots = c.inv.slots;
+      for (let i = 0; i < slots.length; i++) if (slots[i]) items.push(CRT_slot(slots[i]));
+      if (c.armor && ITEMS[c.armor]) items.push({ id: c.armor, count: 1 });
+      if (items.length) {
+        if (CRT_dropBag(c.pos.x, c.groundY, c.pos.z, items)) packLeft = true;
+        else if (c.pd < 45) for (let i = 0; i < items.length; i++) drops.push(items[i]);   // (no world bags: the old rule)
+      }
+      if (c.armor) this._setArmorRaw(c, null);
     }
     c.inv.clear();
-    if (c.saddled) { c.saddled = false; c.model.setSaddle(false); }
     if (drops.length) {
       let primary = G.inv, secondary = null;
       if (killer && killer.alive && !killer.transient) {        // (v5: a spirit wolf's quarry goes to the player's bag)
@@ -3703,6 +4050,15 @@ class MountAndTamingSystem {
       }
       // Kill assists: every other companion that drew blood from it moments ago shares the experience — the last
       // bite alone does not decide who grows (two companions on one boar: both learn).
+      // v6 (§23.14.5): a kill by the player while riding → the mount gets 50 % of the companion kill XP; the summoned
+      // elemental (within 30 m, not the mount, not already sharing it as an assist) 25 %
+      // final fix: one share per companion and kill — a mount / elemental that also counts as an assist (bit it within
+      // CRT_ASSIST_TIME) gets only the assist share below (the larger one), never both
+      if (src === 'player') {
+        const m = this.mounted, el = this.summonedElemental();
+        if (m && m.alive && m.rider && m.tamed && !m.transient && !this._isAssist(m, c, killer)) this._gainXP(m, xp * CRT_RIDER_SHARE);
+        if (el && el !== m && !this._isAssist(el, c, killer) && Math.hypot(el.pos.x - this._px, el.pos.z - this._pz) <= CRT_ESCORT_R) this._gainXP(el, xp * CRT_ESCORT_SHARE);
+      }
       const tl = this._tamed;
       for (let i = 0; i < tl.length; i++) {
         const a = tl[i];
@@ -3725,9 +4081,15 @@ class MountAndTamingSystem {
       if (i >= 0) this._tamed.splice(i, 1);
       this._reslot();
       CRT_notify(c.displayName() + ' ist gefallen.', 'warn');
+      if (packLeft) CRT_notify('Die Satteltaschen von ' + c.displayName() + ' liegen bei seinem Leichnam.', 'warn');
       G.events.emit('creaturesChanged');
     }
     if (this._pTarget === c) { this._pTarget = null; this._pTargetT = 0; }
+  }
+
+  // v6 final fix: does companion a get the kill-assist share for c (see _kill)?
+  _isAssist(a, c, killer) {
+    return !!a && a !== killer && a.alive && a.hitWho === c && this._clock - a.hitAt < CRT_ASSIST_TIME && this._tamed.indexOf(a) >= 0;
   }
 
   // Merges a drop into the list: at least n of it (atLeast) or n on top of what is already there.
@@ -3745,19 +4107,28 @@ class MountAndTamingSystem {
   // +5 Hacksilber"). Currency never needs a slot: core's Inventory.add books it into the wallet and returns 0 left.
   // tell = false: a companion far from the player keeps the loot in its own pack, silently — only the coin, which
   // lands in the wallet whichever pack "takes" it, is reported (named after the hunter `who`).
+  // v6 (§23.3 / §23.14.6): drops are slot-like objects (instance data up / gem kept); what fits nowhere goes into a loot
+  // bag at the player (G.world.dropBag) — or, for a far companion's silent loot, at that companion.
   _giveLoot(drops, primary, secondary, tell = true, who = null) {
-    let text = '', coin = '', lost = false;
+    let text = '', coin = '', lost = false, bagged = false;
+    const rest = this._leftBuf;
+    rest.length = 0;
     for (let i = 0; i < drops.length; i++) {
       const d = drops[i];
       if (!d || !(d.count > 0) || !ITEMS[d.id]) continue;
-      let left = primary ? primary.add(d.id, d.count) : d.count;
-      if (left > 0 && secondary) left = secondary.add(d.id, left);
+      let left = primary ? CRT_invAdd(primary, d) : d.count;
+      if (left > 0 && secondary) left = CRT_invAdd(secondary, d, left);
       const got = d.count - left;
       if (got > 0) {
         text = CRT_lootText(text, d.id, got);
         if (!tell && ITEMS[d.id].type === 'currency') coin = CRT_lootText(coin, d.id, got);
       }
-      if (left > 0) lost = true;
+      if (left > 0) { lost = true; const sl = CRT_slot(d, left); if (sl) rest.push(sl); }
+    }
+    if (rest.length) {
+      const at = !tell && who instanceof Creature && who.alive ? who.pos : null;
+      bagged = !!CRT_dropBag(at ? at.x : this._px, at ? at.y : this._py, at ? at.z : this._pz, rest);
+      rest.length = 0;
     }
     if (!tell) {
       if (coin && who && who.tamed && G.craft && typeof G.craft.addCurrency === 'function') {
@@ -3767,7 +4138,7 @@ class MountAndTamingSystem {
       return;
     }
     if (text) { CRT_notify(text, 'item'); CRT_sound('pickup', null, 0.6); }
-    if (lost) CRT_notify('Inventar voll', 'warn');
+    if (lost) CRT_notify(bagged ? 'Inventar voll – der Rest liegt im Beutebeutel zu deinen Füßen.' : 'Inventar voll', 'warn');
   }
 
   // Companion XP: kills make tamed creatures grow (hp, stamina, damage).
@@ -3917,29 +4288,36 @@ class MountAndTamingSystem {
     c.wantMove = false;
     c._driven = false;
     c.stateT = rand(3, 8);
+    c.gliding = false;                                           // v6: no rider, no glide; a charge ends with the ride
+    if (c.chargeT > 0) this._endCharge(c);
     if (!c.alive) return;
     c.ax = c.pos.x; c.az = c.pos.z;
     c.state = c.mode === 'stay' ? 'stay' : 'follow';
   }
 
-  // Space while riding. horse: jump · bear: roar · mammoth: stomp. Returns true if the ability fired.
+  // Space while riding (v6, §23.14.7): the species' MOUNT_ABILITIES entry — jump (horse) · roar (bear) · stomp (mammoth) ·
+  // leap (Fenrir, sabretooth, panther) · charge (elk, iceboar) · glide (griffin: takeoff; holding Space glides, see
+  // mountAbilityHeld). The kind is validated BEFORE stamina / cooldown are paid; unknown kinds and AI-only abilities
+  // (troll smash) → false without cost. Success emits 'mountAbility' { creature, kind }. Returns true if it fired.
   mountAbility(c) {
     c = c || this.mounted;
     if (!(c instanceof Creature) || !c.alive || !c.rider) return false;
-    if (c.abilityCd > 0 || c.air > 0 || c.stompT > 0) return false;
-    const kind = c.def.ability || null;
-    if (!kind) return false;
-    const R = CRT_RIDE[c.species] || CRT_RIDE.generic;
-    const cost = R.cost / CRT_beastBonus();                     // Bestienmeister: abilities tire the mount less
+    if (c.abilityCd > 0 || c.air > 0 || c.stompT > 0 || c.chargeT > 0) return false;
+    const A = CRT_ability(c.species);
+    const kind = A ? A.kind : null;
+    if (!kind || A.ai || CRT_KINDS.indexOf(kind) < 0) return false;
+    const cd = Math.max(0.1, CRT_num(A.cd, 2));
+    const cost = Math.max(0, CRT_num(A.cost, 15)) / CRT_beastBonus();   // Bestienmeister: abilities tire the mount less
     if (c.stamina < cost) {
       if (c.tiredMsgT <= 0) { c.tiredMsgT = 4; CRT_notify(c.displayName() + ' ist erschöpft.', 'warn'); CRT_sound('error'); }
       return false;
     }
     c.stamina -= cost;
     c.staminaDelay = 1.2;
-    c.abilityCd = R.cd; c.abilityMax = R.cd; c.abilityCooldown = 1;
+    c.abilityCd = cd; c.abilityMax = cd; c.abilityCooldown = 1;
+    const voice = CRT_AI[c.species];
     if (kind === 'jump') {
-      c.airV = 8.4 + Math.min(1.6, c.speed * 0.1);
+      c.airV = CRT_num(A.airV, 8.4) + Math.min(1.6, c.speed * 0.1);
       c.air = 0.001;
       CRT_sound('jump', c.pos, 0.9, 0.8);
       if (Math.random() < 0.3) CRT_sound('neigh', c.pos, 0.5, 1.1);
@@ -3948,8 +4326,294 @@ class MountAndTamingSystem {
       c.model.play('stomp', 1.3);
       c.stompT = 0.78;                                         // the forefeet come down at ~60 % of the animation
       CRT_sound('trumpet', c.pos, 1, 0.95);
-    } else return false;
+    } else if (kind === 'leap') {
+      // a pounce: up and forward at full push for the air time; the landing bites (_leapLand)
+      c.airV = CRT_num(A.airV, 6.5);
+      c.air = 0.001;
+      c.speed = Math.max(c.speed, CRT_num(A.push, 13));
+      c.leapA = A;
+      c.model.play('leap', 0.9);
+      CRT_sound('leap', c.pos, 1);
+      if (voice && Math.random() < 0.4) CRT_sound(voice.voice, c.pos, 0.6, voice.voicePitch * 1.05);
+    } else if (kind === 'charge') {
+      c.chargeT = Math.max(0.2, CRT_num(A.t, 1.2));
+      c.chargeAcc = 0;
+      c._chHit.length = 0; c._chLoot.length = 0;
+      c.model.play('charge', c.chargeT);
+      CRT_sound('charge', c.pos, 1, voice ? voice.stepPitch : 1);
+      CRT_shake(0.12);
+    } else if (kind === 'glide') {
+      // takeoff (grounded): a strong wing beat up; holding Space while falling glides
+      c.airV = CRT_num(A.airV, 9.5);
+      c.air = 0.001;
+      c.glideT = 0; c.gliding = false; c.glideFall = Math.max(0.5, CRT_num(A.fall, 2.5)); c.glideSndT = 0;
+      c.model.play('glide', 1.2);
+      CRT_sound('jump', c.pos, 0.8, 0.7);
+      if (voice && Math.random() < 0.35) CRT_sound(voice.voice, c.pos, 0.55, voice.voicePitch);
+    }
+    G.events.emit('mountAbility', { creature: c, kind });
     return true;
+  }
+
+  // v6 (§23.14.7): called by 40-player every mounted frame with Space held / not held. Griffin: while airborne, falling and
+  // held (stamina left) → gliding (fall speed ≤ A.fall, speed kept ≥ 0.8 × run, turning 0.7, stamina − A.drain/s — see drive).
+  // Returns true while gliding.
+  mountAbilityHeld(c, held) {
+    if (!(c instanceof Creature) || !c.alive || !c.rider) return false;
+    const A = CRT_ability(c.species);
+    if (!A || A.kind !== 'glide') { if (c.gliding) c.gliding = false; return false; }
+    const on = !!held && c.air > 0 && c.airV <= 0 && c.stamina > 0;
+    if (on && !c.gliding) { c.glideFall = Math.max(0.5, CRT_num(A.fall, 2.5)); c.glideSndT = 0; }
+    c.gliding = on;
+    return on;
+  }
+
+  // Label of the Space ability (UI helper): the form's ability name while elemental, else MOUNT_ABILITIES[sp].name ('' = none).
+  abilityLabel(c) {
+    if (!(c instanceof Creature)) return '';
+    const A = CRT_ability(c.species);
+    if (!A || A.ai) return '';
+    const F = c.form();
+    if (F && typeof F.ability === 'string' && F.ability) return F.ability;
+    return typeof A.name === 'string' ? A.name : '';
+  }
+
+  // One ability blow of c on the creature t (leap, charge, smash): elementals strike through combat (fire burns, shadow
+  // crits, frost slows), everybody else through damage(). source = c (a ridden mount's hits count as its own).
+  _abilityHit(c, t, dmg, knock, dx, dz) {
+    const o = this._abOpts;
+    o.torpor = 0; o.source = c; o.knockback = knock; o.dirX = dx; o.dirZ = dz; o.float = true;
+    const cb = G.combat;
+    if (c.elem && cb && typeof cb.elementalStrike === 'function') return cb.elementalStrike(c, t, dmg, o);
+    return this.damage(t, dmg, o);
+  }
+
+  // Leap landing: every alive, conscious, untamed creature whose body edge is within A.r of the point 1.2 m ahead.
+  _leapLand(c, A) {
+    if (!c.alive) return;
+    const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw), px = c.pos.x + fx * 1.2, pz = c.pos.z + fz * 1.2;
+    const r = CRT_num(A.r, 2.2), dmg = c.dmgValue() * CRT_num(A.dmg, 1.2), knock = CRT_num(A.knock, 5);
+    const list = this.list;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t === c || t.tamed || !t.alive || t.state === 'unconscious') continue;
+      const dx = t.pos.x - px, dz = t.pos.z - pz;
+      if (dx > r + 4 || dx < -r - 4 || dz > r + 4 || dz < -r - 4) continue;
+      if (Math.sqrt(dx * dx + dz * dz) - t.rad > r) continue;
+      if (this.structureBetween(c, t)) continue;
+      let kx = t.pos.x - c.pos.x, kz = t.pos.z - c.pos.z;
+      if (kx * kx + kz * kz < 1e-4) { kx = fx; kz = fz; }
+      this._abilityHit(c, t, dmg, knock, kx, kz);
+    }
+    this._burst(px, c.groundY, pz, 0.6, 6, 2.6, 0.45);
+    if (c.rider) CRT_shake(0.18);
+  }
+
+  // Charge running (every frame while chargeT > 0): a hit check every 0.15 s, the end.
+  _chargeTick(c, dt) {
+    c.chargeT -= dt;
+    c.chargeAcc += dt;
+    if (c.chargeAcc >= 0.15) {
+      c.chargeAcc -= 0.15;
+      if (c.chargeAcc > 0.15) c.chargeAcc = 0;
+      this._chargeHit(c);
+    }
+    if (c.chargeT <= 0 || !c.alive || !c.rider) this._endCharge(c);
+  }
+
+  // Creatures in front (body edge within A.r of the point 2 m ahead, each once per charge) take dmgValue()·A.dmg + knock;
+  // A.frost slows them; A.harvest (elk) flattens the trees / bushes there (→ G.inv, overflow → the pack, then a bag).
+  _chargeHit(c) {
+    const A = CRT_ability(c.species);
+    if (!A || !c.alive) return;
+    const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw), px = c.pos.x + fx * 2.0, pz = c.pos.z + fz * 2.0;
+    const r = CRT_num(A.r, 2.6), dmg = c.dmgValue() * CRT_num(A.dmg, 1), knock = CRT_num(A.knock, 8);
+    const list = this.list, hit = c._chHit;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t === c || t.tamed || !t.alive || t.state === 'unconscious' || hit.indexOf(t) >= 0) continue;
+      const dx = t.pos.x - px, dz = t.pos.z - pz;
+      if (dx > r + 4 || dx < -r - 4 || dz > r + 4 || dz < -r - 4) continue;
+      if (Math.sqrt(dx * dx + dz * dz) - t.rad > r) continue;
+      if (this.structureBetween(c, t)) continue;
+      hit.push(t);
+      let kx = t.pos.x - c.pos.x, kz = t.pos.z - c.pos.z;
+      const kl = Math.sqrt(kx * kx + kz * kz);
+      kx = (kl > 1e-3 ? kx / kl : 0) + fx; kz = (kl > 1e-3 ? kz / kl : 0) + fz;   // away and onward
+      this._abilityHit(c, t, dmg, knock, kx, kz);
+      if (A.frost && t.alive) this.applyStatus(t, 'slow', A.frost);
+    }
+    if (A.harvest) {
+      const w = G.world;
+      if (w && typeof w.harvestArea === 'function') {
+        const F = c.form(), ym = F && F.nature ? CRT_num(F.nature.harvest, 1) : 1;
+        CRT_hv.set(px, c.pos.y, pz);
+        const drops = w.harvestArea(CRT_hv, r, CRT_STOMP_TYPES, ym);
+        if (drops && drops.length) {
+          this._giveLoot(drops, G.inv, c.inv, false);
+          for (let i = 0; i < drops.length; i++) { const d = drops[i]; if (d && d.count > 0 && ITEMS[d.id]) this._addDrop(c._chLoot, d.id, d.count, false); }
+          this._burst(px, c.groundY, pz, 1.0, 6, 3, 0.6);
+        }
+      }
+    }
+  }
+
+  // The charge is over: one aggregated harvest notification (+ XP like the stomp).
+  _endCharge(c) {
+    c.chargeT = 0; c.chargeAcc = 0;
+    c._chHit.length = 0;
+    const L = c._chLoot;
+    if (!L.length) return;
+    let text = '', total = 0, wood = 0;
+    for (let i = 0; i < L.length; i++) { text = CRT_lootText(text, L[i].id, L[i].count); total += L[i].count; if (L[i].id === 'wood') wood += L[i].count; }
+    L.length = 0;
+    CRT_notify(text, 'item');
+    CRT_sound('pickup', null, 0.6);
+    const cr = G.craft;
+    if (cr && total > 0) {
+      if (typeof cr.addXP === 'function') cr.addXP(Math.min(40, Math.round(total * 0.25)));
+      if (wood > 0 && typeof cr.addSkillXP === 'function') cr.addSkillXP('woodcutting', Math.min(20, wood * 0.2));
+    }
+  }
+
+  // Back on the ground (ridden or not): a leap bites, a wild glide-leap ends, a Sturm-Greif that glided ≥ 1.5 s
+  // discharges a lightning shockwave (thunder.radius).
+  _onLand(c) {
+    if (c.leapA) { const A = c.leapA; c.leapA = null; this._leapLand(c, A); }
+    if (c.flight) { c.flight = false; c.flightT = null; c.speed *= 0.35; }
+    const gt = c.glideT;
+    c.gliding = false; c.glideT = 0;
+    if (gt >= 1.5 && c.alive && c.tamed) {
+      const F = c.form(), cb = G.combat;
+      if (F && F.thunder && cb && typeof cb.lightningShockwave === 'function') cb.lightningShockwave(c, c.pos.x, c.groundY, c.pos.z, CRT_num(F.thunder.radius, 8));
+    }
+  }
+
+  // Wild glider (griffin): a glide-leap toward a target more than 8 m away — up with A.airV, then the clamped glide
+  // descent; the forward speed is chosen so it lands about 2 m before the target. Returns true when it took off.
+  _startFlight(c, t, dx, dz, d) {
+    const A = CRT_ability(c.species);
+    const airV = CRT_num(A && A.airV, 9.5), fall = Math.max(0.5, CRT_num(A && A.fall, 2.5)), g = 24;
+    const T = airV / g + fall / g + Math.max(0, airV * airV / (2 * g) - fall * fall / (2 * g)) / fall;   // flight time
+    const dist = d - this._trad(t) - c.rad - 2;
+    if (!(dist > 3) || !(T > 0.1)) return false;
+    c.flight = true; c.gliding = true; c.glideFall = fall; c.glideT = 0;
+    c.flightT = t;                                               // final fix: steered toward t in _flightStep
+    c.airV = airV; c.air = 0.001;
+    c.yaw = Math.atan2(dx, dz); c.yawVel = 0;
+    c.speed = clamp(dist / T, c.def.walkSpeed, c.def.runSpeed * 1.4);
+    c.glideCd = rand(6, 10);
+    c.model.play('glide', T);
+    if (c.pd < 60) { CRT_sound('glide', c.pos, 0.8); if (c.voiceCd <= 0) { c.voiceCd = 3; CRT_sound(CRT_AI[c.species].voice, c.pos, 0.8); } }
+    return true;
+  }
+
+  _flightStep(c, dt, full) {
+    c.wantMove = true;
+    c.running = true;
+    // final fix (§23.14.2 „lands ≤ 2 m before the target“): every step the forward speed is set to what the rest of the
+    // flight needs (remaining air time from the altitude above the touch-down ground and airV, gravity 24, glide fall cap)
+    // to end 2 m before the target's body edge (max runSpeed × 1.4) — the take-off estimate alone overshot by 1–2.8 m
+    // down a slope (longer air time) and fell short on level ground
+    const t = c.flightT;
+    if (t && (t === 'player' || t.alive)) {
+      const tp = this._tpos(t);
+      if (tp) {
+        const ex = tp.x - c.pos.x, ez = tp.z - c.pos.z;
+        const ed = Math.sqrt(ex * ex + ez * ez), rem = ed - this._trad(t) - c.rad - 2;
+        // remaining fall = altitude above the ground where it should touch down (a glider keeps its absolute height)
+        let hl = c.groundY;
+        if (ed > 1e-3 && rem > 0) { const k = rem / ed, h = G.world.getHeight(c.pos.x + ex * k, c.pos.z + ez * k); if (h === h) hl = h; }
+        const Tr = CRT_airTime(c.pos.y - hl, c.airV, c.glideFall > 0 ? c.glideFall : 2.5);
+        const want = rem > 0 ? rem / (Tr > 0.05 ? Tr : 0.05) : 0, top = c.def.runSpeed * 1.4;
+        c.speed = want < top ? want : top;
+      }
+    }
+    c._advance(dt, this._wade(c), full);
+    if (c.air <= 0 && !c.landed) { c.flight = false; c.gliding = false; c.flightT = null; }
+  }
+
+  // Troll smash (AI only, §23.14.7): both fists come down; the blow lands 0.6 s after the start.
+  _startSmash(c, A) {
+    c.sub = 'smash'; c.subT = 1.1; c.smashHit = false;
+    c.smashCd = Math.max(1, CRT_num(A.cd, 8));
+    c.model.play('smash', 1.1);
+    if (c.pd < 50) CRT_sound(CRT_AI[c.species].voice, c.pos, 0.9, 0.85);
+  }
+
+  _smashStep(c, dt, full, wade, dx, dz) {
+    c.subT -= dt;
+    if (!c.smashHit) c._face(dx, dz, dt, 1.0);
+    c._go(dt, 0, 0, 0, full, wade);
+    if (!c.smashHit && c.subT <= 0.5) { c.smashHit = true; this._smashImpact(c); }
+    if (c.subT <= 0) { c.sub = ''; if (c.attackCd < 0.6) c.attackCd = 0.6; }
+  }
+
+  // Every hostile within A.r of the impact: a wild troll hits the player (or his mount) and his companions, a tamed troll
+  // the wild hostile creatures; knock A.knock; the Runen-Titan stuns (rune.stun).
+  _smashImpact(c) {
+    if (!c.alive) return;
+    const A = CRT_ability(c.species), p = c.pos, gy = c.groundY;
+    const R = CRT_num(A && A.r, 4), dmg = c.dmgValue() * CRT_num(A && A.dmg, 1.5), knock = CRT_num(A && A.knock, 10);
+    const F = c.form(), stun = F && F.rune ? CRT_num(F.rune.stun, 0) : 0;
+    const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw), ix = p.x + fx * 1.0, iz = p.z + fz * 1.0;
+    if (c.pd < 70) {
+      CRT_sound('smash', p, 1);
+      CRT_shake(0.55 * clamp(1 - c.pd / 40, 0, 1));
+      this._shock(ix, gy, iz, R, 0.6);
+      this._burst(ix, gy, iz, 1.4, 14, 6, 0.8);
+    }
+    const list = this.list;
+    if (!c.tamed) {
+      if (this._pOk && !this._pBoat && !this._pSafe) {
+        const pp = this._pMount ? this._pMount.pos : G.player.pos, cb = G.combat;
+        const ex = pp.x - ix, ez = pp.z - iz;
+        if (Math.sqrt(ex * ex + ez * ez) - this._pRad <= R && !this._lineBlocked(c, 'player') && cb && typeof cb.damagePlayer === 'function') cb.damagePlayer(dmg, c);
+      }
+      const o = this._abOpts;
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if (t === c || !t.tamed || t.rider || !t.alive || t.state === 'unconscious') continue;
+        const dx = t.pos.x - ix, dz = t.pos.z - iz;
+        if (Math.sqrt(dx * dx + dz * dz) - t.rad > R || this.structureBetween(c, t)) continue;
+        o.torpor = 0; o.source = c; o.knockback = knock; o.dirX = t.pos.x - p.x; o.dirZ = t.pos.z - p.z; o.float = true;
+        this.damage(t, dmg, o);
+      }
+      return;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t === c || t.tamed || !t.alive || t.state === 'unconscious' || t.def.dmg <= 0) continue;
+      const tt = t.target;
+      const hostile = t === c.target || t.def.temperament === 'aggressive' || tt === 'player' || (tt && tt !== 'player' && tt.tamed);
+      if (!hostile) continue;
+      const dx = t.pos.x - ix, dz = t.pos.z - iz;
+      if (Math.sqrt(dx * dx + dz * dz) - t.rad > R || this.structureBetween(c, t)) continue;
+      this._abilityHit(c, t, dmg, knock, t.pos.x - p.x, t.pos.z - p.z);
+      if (stun > 0 && t.alive) t.stunT = Math.max(t.stunT, stun);
+    }
+  }
+
+  // Waldgeist-Elch (nature form, summoned or tamed): once per second the player and every companion within r heal.
+  _natureAura() {
+    const tl = this._tamed, sw = this._spiritWolves, P = G.player;
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      if (!c.alive || c._banishQ || c.state === 'unconscious' || !c.elem) continue;
+      const F = c.form(), N = F ? F.nature : null;
+      if (!N) continue;
+      const r = CRT_num(N.r, 8), h = CRT_num(N.heal, 2), r2 = r * r, x = c.pos.x, z = c.pos.z;
+      if (this._pOk && P && typeof P.heal === 'function') {
+        const dx = this._px - x, dz = this._pz - z;
+        if (dx * dx + dz * dz <= r2) P.heal(h);
+      }
+      for (let k = 0; k < tl.length + sw.length; k++) {
+        const o = k < tl.length ? tl[k] : sw[k - tl.length];
+        if (!o.alive || o._banishQ) continue;
+        const dx = o.pos.x - x, dz = o.pos.z - z;
+        if (dx * dx + dz * dz <= r2) this.heal(o, h, CRT_NOFLOAT);
+      }
+    }
   }
 
   _bearRoar(c) {
@@ -3971,7 +4635,7 @@ class MountAndTamingSystem {
         this.damage(t, dmg, o);
         if (frost && t.alive) this.applyStatus(t, 'slow', frost);
       }
-      if (t.alive && t.state !== 'unconscious' && t.species !== 'bear' && t.species !== 'mammoth' && !t.alpha) {
+      if (t.alive && t.state !== 'unconscious' && t.species !== 'bear' && t.species !== 'mammoth' && !t.def.biped && !t.alpha) {
         if (t.pack && t.pack.target) t.pack.target = null;
         this._startFlee(t, p.x, p.z, 6);
         t.calmT = 9;
@@ -4031,23 +4695,68 @@ class MountAndTamingSystem {
     c.saddled = true;
     c.model.setSaddle(true);
     CRT_sound('craft', c.pos, 0.7);
-    CRT_notify(itemName(id) + ' angelegt – ' + c.displayName() + ' ist bereit zum Ritt.', 'tame');
+    // v6 (§23.14.4): a saddle is bound to the animal for good
+    CRT_notify(itemName(id) + ' angelegt – fest an ' + c.displayName() + ' gebunden.', 'tame');
     G.events.emit('creaturesChanged');
     return true;
   }
 
+  // v6 (§23.14.4): saddles are bound — taking one off is never possible.
   unequipSaddle(c) {
-    if (!(c instanceof Creature) || !c.saddled) return false;
-    const id = c.def.saddle;
-    const give = !!(id && ITEMS[id]);
-    if (give && G.inv.spaceFor(id) < 1) { CRT_notify('Inventar voll', 'warn'); CRT_sound('error'); return false; }
-    if (c.rider && !c.elem) this.dismount();                   // (an elemental carries its rider without a saddle)
-    if (give) G.inv.add(id, 1);
-    c.saddled = false;
-    c.model.setSaddle(false);
+    if (c instanceof Creature && c.saddled) CRT_notify('Der Sattel ist fest an ' + c.displayName() + ' gebunden.', 'info');
+    return false;
+  }
+
+  // ── v6 (§23.14.6): mount armour ────────────────────────────────────────────────────────────
+  // Is id a barding item made for this species?
+  _armorOk(species, id) {
+    const it = typeof id === 'string' ? ITEMS[id] : null;
+    return !!it && it.type === 'barding' && it.species === species;
+  }
+
+  // Sets the armour field + model without any inventory work (spawn / restore).
+  _setArmorRaw(c, id) {
+    c.armor = this._armorOk(c.species, id) ? id : null;
+    if (typeof c.model.setArmor === 'function') { try { c.model.setArmor(c.armor); } catch (err) { /* cosmetic only */ } }
+  }
+
+  // Puts the barding in G.inv slot invIdx on c (consumes it; a worn one goes back into the bag). → { ok, reason }
+  equipArmor(c, invIdx) {
+    const fail = (reason) => { CRT_sound('error'); return { ok: false, reason }; };
+    if (!(c instanceof Creature) || !c.alive || !c.tamed || c.transient) return fail('Nur gezähmte Tiere tragen Panzerung.');
+    const inv = G.inv, i = Math.floor(CRT_num(Number(invIdx), -1));
+    const s = inv && inv.slots && i >= 0 && i < inv.slots.length ? inv.slots[i] : null;
+    if (!s) return fail('Kein Gegenstand.');
+    if (!this._armorOk(c.species, s.id)) return fail('Das passt nicht zu ' + c.displayName() + '.');
+    const old = c.armor;
+    if (old && ITEMS[old] && s.count > 1 && inv.spaceFor(old) < 1) { CRT_notify('Inventar voll', 'warn'); return fail('Inventar voll'); }
+    const taken = inv.removeAt(i, 1);
+    if (!taken) return fail('Kein Gegenstand.');
+    if (old && ITEMS[old]) {
+      const back = { id: old, count: 1 };
+      let ok = false;
+      if (!inv.slots[i] && typeof inv.putAt === 'function') ok = inv.putAt(i, back);
+      if (!ok && inv.add(old, 1) > 0) CRT_dropBag(this._px, this._py, this._pz, [back]);    // (cannot happen: checked above)
+    }
+    this._setArmorRaw(c, taken.id);
+    CRT_sound('craft', c.pos, 0.7);
+    CRT_notify(itemName(taken.id) + ' angelegt – ' + c.displayName() + ' ist gepanzert.', 'tame');
+    G.events.emit('creaturesChanged');
+    return { ok: true, reason: '' };
+  }
+
+  // Takes c's armour off into G.inv. → { ok, reason }
+  unequipArmor(c) {
+    const fail = (reason) => { CRT_sound('error'); return { ok: false, reason }; };
+    if (!(c instanceof Creature) || !c.alive || !c.tamed || c.transient) return fail('Nur gezähmte Tiere tragen Panzerung.');
+    const id = c.armor;
+    if (!id || !ITEMS[id]) { c.armor = null; return fail('Keine Panzerung angelegt.'); }
+    if (G.inv.spaceFor(id) < 1) return fail('Inventar voll');
+    G.inv.add(id, 1);
+    this._setArmorRaw(c, null);
     CRT_sound('pickup', c.pos, 0.6);
     G.events.emit('creaturesChanged');
-    return true;
+    return { ok: true, reason: '' };
   }
 
   _applyMode(c, mode) {
@@ -4058,8 +4767,16 @@ class MountAndTamingSystem {
     if (!c.rider && c.alive && c.state !== 'chase' && c.state !== 'attack') c.state = mode === 'stay' ? 'stay' : 'follow';
   }
 
+  // Movement mode follow | stay. v6: 'aggressive' stays accepted as a legacy alias (= follow + stance aggressive).
   setMode(c, mode) {
-    if (!(c instanceof Creature) || !c.tamed || !c.alive || c.transient || CRT_MODES.indexOf(mode) < 0) return false;
+    if (!(c instanceof Creature) || !c.tamed || !c.alive || c.transient) return false;
+    if (mode === 'aggressive') {
+      if (c.mode !== 'follow') this._applyMode(c, 'follow');
+      this._applyStance(c, 'aggressive');
+      G.events.emit('creaturesChanged');
+      return true;
+    }
+    if (CRT_MODES.indexOf(mode) < 0) return false;
     if (c.mode !== mode) {
       this._applyMode(c, mode);
       G.events.emit('creaturesChanged');
@@ -4067,7 +4784,88 @@ class MountAndTamingSystem {
     return true;
   }
 
-  // F: next mode (Folgen → Bleiben → Aggressiv) for every companion within 40 m. Returns the new mode or null.
+  // ── v6 (§23.14.3): stances ─────────────────────────────────────────────────────────────────
+  _applyStance(c, stance) {
+    c.stance = stance;
+    // passive: whatever it was fighting is dropped at once (back to follow / stay)
+    if (stance === 'passive' && !c.rider && c.alive && (c.target || c.state === 'chase' || c.state === 'attack')) this._dropTarget(c);
+  }
+
+  setStance(c, stance) {
+    if (!(c instanceof Creature) || !c.tamed || !c.alive || c.transient || c._banishQ || !CRT_stanceOk(stance)) return false;
+    if (c.stance !== stance) {
+      this._applyStance(c, stance);
+      G.events.emit('creaturesChanged');
+    }
+    return true;
+  }
+
+  // Every tamed, non-transient companion within 40 m + the summoned elemental + the mount take the stance. → count
+  commandStance(stance) {
+    if (!this._ready || !CRT_stanceOk(stance)) return 0;
+    this._cachePlayer();
+    const tl = this._tamed, px = this._px, pz = this._pz, el = this.summonedElemental(), m = this.mounted;
+    let n = 0;
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      if (!c.alive || c.transient || c._banishQ) continue;
+      if (c !== el && c !== m) {
+        const dx = c.pos.x - px, dz = c.pos.z - pz;
+        if (dx * dx + dz * dz > CRT_COMMAND_R * CRT_COMMAND_R) continue;
+      }
+      this._applyStance(c, stance);
+      n++;
+    }
+    if (!n) { CRT_notify('Keine Gefährten in der Nähe.', 'info'); return 0; }
+    const S = CRT_stanceDef(stance);
+    CRT_notify('Gefährten: ' + S.name + ' (' + S.sub + ')', 'info');
+    CRT_sound('command');
+    G.events.emit('stanceChanged', { stance, n });
+    G.events.emit('creaturesChanged');
+    return n;
+  }
+
+  // KeyJ: the next stance after the active companion's (none → 'neutral') for everybody in reach.
+  cycleStance() {
+    const a = this.activeCompanion();
+    let next = 'neutral';
+    if (a) {
+      const k = CRT_STANCE_ORDER.indexOf(a.stance);
+      next = CRT_STANCE_ORDER[(k + 1) % CRT_STANCE_ORDER.length];
+    }
+    this.commandStance(next);
+    return next;
+  }
+
+  // The companion the HUD shows (§23.14.3): ridden mount → summoned elemental → nearest tamed companion within 60 m in
+  // mode follow → nearest within 60 m → null. Cached, recomputed 4×/s (and at once when the cached one left the world).
+  activeCompanion() {
+    const m = this.mounted;
+    if (m && m.alive && m.rider) return m;
+    const a = this._activeC;
+    if (a && (!a.alive || a._banishQ || !a.tamed)) { this._activeC = this._findActive(); this._activeT = 0.25; }
+    return this._activeC;
+  }
+
+  _findActive() {
+    const m = this.mounted;
+    if (m && m.alive && m.rider) return m;
+    const el = this.summonedElemental();
+    if (el) return el;
+    const tl = this._tamed, px = this._px, pz = this._pz, lim = CRT_ACTIVE_R * CRT_ACTIVE_R;
+    let bf = null, bfd = lim, ba = null, bad = lim;
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      if (!c.alive || c.transient || c._banishQ) continue;
+      const dx = c.pos.x - px, dz = c.pos.z - pz, d2 = dx * dx + dz * dz;
+      if (d2 > lim) continue;
+      if (c.mode === 'follow' && d2 < bfd) { bfd = d2; bf = c; }
+      if (d2 < bad) { bad = d2; ba = c; }
+    }
+    return bf || ba;
+  }
+
+  // F (v6): toggles Folgen ⇄ Bleiben for every companion within 40 m. Returns the new mode or null.
   cycleMode() {
     const tl = this._tamed, px = this._px, pz = this._pz;
     let first = null, fd = Infinity;
@@ -4081,7 +4879,7 @@ class MountAndTamingSystem {
       if (tl.length > (this.mounted ? 1 : 0)) CRT_notify('Keine Gefährten in der Nähe', 'info');
       return null;
     }
-    const mode = CRT_MODES[(CRT_MODES.indexOf(first.mode) + 1) % CRT_MODES.length];
+    const mode = first.mode === 'stay' ? 'follow' : 'stay';
     for (let i = 0; i < tl.length; i++) {
       const c = tl[i];
       if (!c.alive || c.rider) continue;
@@ -4101,7 +4899,8 @@ class MountAndTamingSystem {
     return true;
   }
 
-  // Back into the wild: saddle and pack contents return to the player (as far as they fit).
+  // Back into the wild: pack contents (and the mount armour) return to the player — what does not fit is left in a loot
+  // bag at the animal. v6 (§23.14.4): the bound saddle is lost (the UI's confirm says so).
   release(c) {
     if (!(c instanceof Creature) || !c.tamed || !c.alive || c.transient) return false;
     if (c.elem) {                                              // v4: bound to the rune talisman for good
@@ -4120,10 +4919,26 @@ class MountAndTamingSystem {
     const drops = this._dropBuf;
     drops.length = 0;
     const slots = c.inv.slots;
-    for (let i = 0; i < slots.length; i++) if (slots[i]) drops.push({ id: slots[i].id, count: slots[i].count });
-    if (c.saddled && def.saddle) drops.push({ id: def.saddle, count: 1 });
+    for (let i = 0; i < slots.length; i++) if (slots[i]) { const sl = CRT_slot(slots[i]); if (sl) drops.push(sl); }
+    if (c.armor && ITEMS[c.armor]) drops.push({ id: c.armor, count: 1 });
     c.inv.clear();
-    if (drops.length) { this._giveLoot(drops, G.inv, null, true); drops.length = 0; }
+    if (c.armor) this._setArmorRaw(c, null);
+    if (drops.length) {
+      // (_giveLoot's overflow lands at the player; here it stays at the animal)
+      let text = '', lost = false;
+      const rest = [];
+      for (let i = 0; i < drops.length; i++) {
+        const d = drops[i];
+        if (!d || !(d.count > 0) || !ITEMS[d.id]) continue;
+        const left = CRT_invAdd(G.inv, d);
+        if (d.count - left > 0) text = CRT_lootText(text, d.id, d.count - left);
+        if (left > 0) { lost = true; const sl = CRT_slot(d, left); if (sl) rest.push(sl); }
+      }
+      drops.length = 0;
+      const bag = rest.length ? CRT_dropBag(c.pos.x, c.groundY, c.pos.z, rest) : null;
+      if (text) { CRT_notify(text, 'item'); CRT_sound('pickup', null, 0.6); }
+      if (lost) CRT_notify(bag ? 'Inventar voll – der Rest liegt im Beutebeutel bei ' + name + '.' : 'Inventar voll', 'warn');
+    }
     if (c.saddled) { c.saddled = false; c.model.setSaddle(false); }
     const i = this._tamed.indexOf(c);
     if (i >= 0) this._tamed.splice(i, 1);
@@ -4133,6 +4948,7 @@ class MountAndTamingSystem {
     c.tameProgress = 0;
     c.torpor = 0;
     c.mode = 'follow';
+    c.stance = 'neutral';
     c.target = null; c.sub = ''; c.forage = null;
     c.xp = 0;
     c.pack = this._newPack(c.species, c.pos.x, c.pos.z);
@@ -4229,14 +5045,7 @@ class MountAndTamingSystem {
       }
     }
     if (c.rider) this.dismount();
-    // an elemental carries its rider without a saddle and its tame view has no saddle slot: the saddle comes back
-    // (into the bag, else into the animal's own pack — never lost)
-    if (c.saddled) {
-      const sid = c.def.saddle;
-      c.saddled = false;
-      c.model.setSaddle(false);
-      if (sid && ITEMS[sid]) { const drops = this._dropBuf; drops.length = 0; drops.push({ id: sid, count: 1 }); this._giveLoot(drops, G.inv, c.inv, true); drops.length = 0; }
-    }
+    // v6 (§23.14.4): a saddle is bound to the animal for good — it keeps it through the ritual (no item comes back)
     const cur = this.summonedElemental();
     if (cur && cur !== c) this._dismiss(cur, false, false);          // at most one elemental walks the world
     c.setElem(F.id, false);
@@ -4292,7 +5101,9 @@ class MountAndTamingSystem {
   }
 
   // Calls a bound elemental out of the spirit realm to the player's side (the current one goes back first).
-  summonElemental(id) {
+  // v6 (§23.14.4): opts.mount → a rideable form is mounted at once (no scale-in; the summon fx still plays) unless the
+  // player is in a boat, swimming, dead or building.
+  summonElemental(id, opts) {
     const fail = (reason) => { CRT_sound('error'); return { ok: false, reason }; };
     if (!this._ready) return fail('Die Runen schweigen.');
     id = Math.floor(CRT_num(Number(id), 0));
@@ -4328,15 +5139,21 @@ class MountAndTamingSystem {
     }
     c.state = 'follow'; c.moving = false;
     c._loadHp = 0;
-    c._appearT = CRT_APPEAR;
-    c.model.group.scale.setScalar(0.01);
+    const bl = G.building;
+    const ride = !!(opts && opts.mount) && c.canRide() && !P.boat && !P.swimming && !P.dead && !(bl && bl.active);
+    if (ride) { c._appearT = 0; c.model.group.scale.setScalar(c.scl); }
+    else { c._appearT = CRT_APPEAR; c.model.group.scale.setScalar(0.01); }
     this._summonCd = CRT_SUMMON_CD;
     this._playFx(x, c.groundY, z, Math.max(1.2, c.rad * 1.6), F.color, 'summon');
     CRT_sound('summon', c.pos, 1);
     CRT_notify(c.displayName() + ' erscheint aus dem Geisterreich.', 'tame');
+    if (ride) {
+      c.yaw = this._pYaw; c.model.group.rotation.y = c.yaw;
+      this.mount(c);                                             // (a current mount is set down first)
+    }
     G.events.emit('elementalsChanged');
     G.events.emit('creaturesChanged');
-    return { ok: true, reason: '' };
+    return { ok: true, reason: '', mounted: ride && this.mounted === c };
   }
 
   // A free spot beside the player for a body of radius rad (→ _exX / _exZ): 16 directions × 3 rings, land above the
@@ -4482,7 +5299,7 @@ class MountAndTamingSystem {
       const c = tl[i];
       if (!c.alive || c.rider || c.state === 'unconscious') continue;
       if (c !== el) {
-        if (c.mode !== 'follow' && c.mode !== 'aggressive') continue;
+        if (c.mode !== 'follow') continue;                     // (v6: mode = movement; aggressive is a stance)
         if (Math.hypot(c.pos.x - fx, c.pos.z - fz) > 150) continue;
       }
       if (c.state === 'chase' || c.state === 'attack') this._dropTarget(c);
@@ -4660,33 +5477,49 @@ class MountAndTamingSystem {
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   // overhead bars
   // ═══════════════════════════════════════════════════════════════════════════════════════════
-  // extra: metres beyond the normal range (hysteresis). An alpha beast always wears its tag, and from further away.
-  _needsBar(c, extra) {
-    if (!c.alive || c.rider) return false;
-    if (c.alpha && !c.tamed) return c.pd <= CRT_ALPHA_TAG + extra;
-    if (c.pd > CRT_BAR_RANGE + extra) return false;
-    return c.tamed || c.state === 'unconscious' || c.torpor > 0 || c.hp < c.maxHp - 0.5 || c.target === 'player' ||
-      (c.target !== null && c.target.tamed === true);
+  // v6 (§23.14.8): nameplate priority of c (0 = none; sets c._barPlain). extra: metres beyond the normal range for a plate
+  // it already wears (hysteresis). Classes: taming / KO / drugged 6 > hunting the player or his animals 5 > hurt 4 >
+  // alpha 3 > tamed 2 > a plain wild, awake animal 4–30 m away 1; within a class the nearer one wins.
+  _barScore(c, extra) {
+    c._barPlain = false;
+    if (!c.alive || c.rider || c._banishQ) return 0;
+    const pd = c.pd, tamed = c.tamed, alpha = c.alpha && !tamed, t = c.target;
+    let cls = 0;
+    if (!tamed && (c.state === 'unconscious' || c.torpor > 0)) cls = 6;
+    else if (t === 'player' || (t !== null && t.tamed === true)) cls = 5;
+    else if (c.hp < c.maxHp - 0.5) cls = 4;
+    else if (alpha) cls = 3;
+    else if (tamed) cls = 2;
+    if (cls > 0 && pd <= (alpha ? CRT_ALPHA_TAG : CRT_BAR_RANGE) + extra) return cls * 1000 - pd + (c.bar ? 3 : 0);
+    if (tamed || c.state === 'unconscious' || pd > CRT_PLATE_R + extra || pd < CRT_PLATE_MIN - (extra > 0 ? 0.5 : 0)) return 0;
+    c._barPlain = true;
+    return 1000 - pd + (c.bar ? 3 : 0);
   }
 
+  // Every 0.2 s: the CRT_BAR_POOL best candidates (by _barScore) wear the plates; reused arrays, no allocation.
   _assignBars() {
-    const bars = this._bars, near = this._near;
+    const bars = this._bars, near = this._near, cand = this._barCand;
+    cand.length = 0;
+    for (let i = 0; i < near.length; i++) {
+      const c = near[i], sc = this._barScore(c, c.bar ? 2 : 0);
+      c._barScore = sc;
+      if (sc > 0) cand.push(c);
+    }
+    if (cand.length > 1) cand.sort(CRT_barSort);
+    const n = Math.min(cand.length, bars.length), stamp = ++this._barStamp;
+    for (let i = 0; i < n; i++) cand[i]._barStamp = stamp;
     for (let i = 0; i < bars.length; i++) {
       const b = bars[i];
-      if (b.owner && !this._needsBar(b.owner, 2)) b.detach();
+      if (b.owner && b.owner._barStamp !== stamp) b.detach();
     }
-    for (let i = 0; i < near.length; i++) {
-      const c = near[i];
-      if (c.bar || !this._needsBar(c, 0)) continue;
-      let free = null, far = null;
-      for (let k = 0; k < bars.length; k++) {
-        const b = bars[k];
-        if (!b.owner) { free = b; break; }
-        if (!far || b.owner.pd > far.owner.pd) far = b;
+    for (let i = 0; i < n; i++) {
+      const c = cand[i];
+      if (!c.bar) {
+        for (let k = 0; k < bars.length; k++) if (!bars[k].owner) { bars[k].attach(c); break; }
       }
-      if (!free && far && far.owner.pd > c.pd + 2) { far.detach(); free = far; }
-      if (free) free.attach(c);
+      if (c.bar) c.bar.plain = c._barPlain;
     }
+    cand.length = 0;
   }
 
   _updateBars(dt) {
@@ -4698,17 +5531,20 @@ class MountAndTamingSystem {
       if (!c) continue;
       if (!c.alive) { b.detach(); continue; }
       const lying = c.state === 'unconscious';
-      const want = lying ? c.rad * 1.9 + 0.5 : c.hgt + 0.35 + (c.saddled && c.species === 'mammoth' ? 1.5 : 0) + (c.alpha ? c.hgt * 0.12 : 0);
+      // (final fix: a biped's raised arms — the troll's overhead smash — reach far above its height: its plate sits higher)
+      const want = lying ? c.rad * 1.9 + 0.5 : c.hgt * (c.def.biped ? 1.3 : 1) + 0.35 + (c.saddled && c.species === 'mammoth' ? 1.5 : 0) + (c.alpha ? c.hgt * 0.12 : 0);
       c.barH = damp(c.barH, want, 5, dt);
       b.sprite.position.set(c.pos.x, c.pos.y + c.barH, c.pos.z);
-      // world-sized plate, but never screen-filling: within ~11 m of the camera it keeps its apparent size
+      // constant apparent size between ~4.4 m and CRT_BAR_KMAX·11 m from the camera (final fix: was 11 m — the 30 m plain
+      // plates of v6 were 6 px text beyond 15 m), world-sized (shrinking) only beyond that
       let k = 1;
       if (cam) {
         const cx = cam.position.x - c.pos.x, cy = cam.position.y - (c.pos.y + c.barH), cz = cam.position.z - c.pos.z;
-        k = clamp(Math.sqrt(cx * cx + cy * cy + cz * cz) / 11, 0.4, 1);
+        k = clamp(Math.sqrt(cx * cx + cy * cy + cz * cz) / 11, 0.4, CRT_BAR_KMAX);
       }
-      if (k - b.k > 0.01 || b.k - k > 0.01) { b.k = k; b.sprite.scale.set(b.base * k, b.base * 0.5 * k, 1); }
-      const op = clamp((b.range + 1.5 - c.pd) / 5, 0, 1);
+      if (k - b.k > 0.01 || b.k - k > 0.01) { b.k = k; b.sprite.scale.set(b.base * CRT_BAR_ASPECT * k, b.base * 0.5 * k, 1); }
+      // (v6: a plain plate fades out between 26 and 30 m)
+      const op = b.plain ? clamp((CRT_PLATE_R - c.pd) / (CRT_PLATE_R - CRT_PLATE_FADE), 0, 1) : clamp((b.range + 1.5 - c.pd) / 5, 0, 1);
       if (b.mat.opacity !== op) b.mat.opacity = op;
       b.refresh();
     }
@@ -4725,6 +5561,7 @@ class MountAndTamingSystem {
       name: c.name, mode: c.mode, saddled: c.saddled, ax: r2(c.ax), az: r2(c.az),
       torpor: r2(c.torpor), tameProgress: r2(c.tameProgress), tameEff: r2(c.tameEff),
       elem: c.elem || null,                                   // v4: elemental form (null = none)
+      stance: c.stance, armor: c.armor || null,               // v6: companion behaviour, mount armour (barding id)
       inv: c.inv.serialize()
     };
   }
@@ -4752,7 +5589,7 @@ class MountAndTamingSystem {
       e.hp = Math.round(CRT_num(r._loadHp > 0 ? r._loadHp : r.hp, 1) * 100) / 100;   // (raw saved hp until the talents arrive)
       delete e._loadHp;
       e.rest = Math.round(CRT_num(r.rest, 0) * 10) / 10;
-      e.inv = Array.isArray(r.inv) ? r.inv.map((s) => (s ? { id: s.id, count: s.count } : null)) : [];
+      e.inv = Array.isArray(r.inv) ? r.inv.map((s) => (s && typeof s === 'object' ? (Array.isArray(s) ? [s[0], s[1]] : CRT_slot(s)) : null)) : [];
       spirits.push(e);
     }
     const out = { v: 1, nextId: this._nextId, tamed, ko, alphas, spirits };
@@ -4803,7 +5640,8 @@ class MountAndTamingSystem {
     let id = CRT_num(e.id, 0);
     if (!(id > 0) || this.find(id)) id = 0;
     const c = this.spawn(e.species, CRT_num(e.x, this._px), CRT_num(e.z, this._pz), {
-      id, tamed, alpha, level: CRT_num(e.level, 1), yaw: CRT_num(e.yaw, 0), name: e.name, mode: e.mode, saddled: !!e.saddled
+      id, tamed, alpha, level: CRT_num(e.level, 1), yaw: CRT_num(e.yaw, 0), name: e.name, mode: e.mode, saddled: !!e.saddled,
+      stance: e.stance, armor: typeof e.armor === 'string' ? e.armor : null      // v6 (spawn validates both; legacy mode 'aggressive')
     });
     if (!c) return null;
     // v4: a tamed record may carry an elemental form (before hp: the form changes the maximum)
@@ -4878,8 +5716,10 @@ class MountAndTamingSystem {
       const def = typeof iid === 'string' ? ITEMS[iid] : null;
       if (!def || !(n > 0)) continue;
       if (def.type === 'currency') { if (cr && typeof cr.addCurrency === 'function') cr.addCurrency(iid, n); continue; }
-      if (live && live.inv && typeof live.inv.add === 'function') live.inv.add(iid, n);
-      else if (rec) { if (!Array.isArray(rec.inv)) rec.inv = []; rec.inv.push([iid, n]); }
+      // final fix (§23.3): an object entry keeps its instance data (+N, gem) — CRT_slot / CRT_invAdd, never a plain copy
+      const sl = Array.isArray(e) ? null : CRT_slot(e, n);
+      if (live && live.inv && typeof live.inv.add === 'function') { if (sl) CRT_invAdd(live.inv, sl); else live.inv.add(iid, n); }
+      else if (rec) { if (!Array.isArray(rec.inv)) rec.inv = []; rec.inv.push(sl || [iid, n]); }
     }
   }
 
@@ -4899,10 +5739,14 @@ class MountAndTamingSystem {
     if (id >= this._nextId) this._nextId = id + 1;
     const level = clamp(Math.floor(CRT_num(r.level, 1)), 1, CRT_MAX_LEVEL);
     const maxHp = Math.max(1, Math.round(def.hp * (1 + 0.06 * (level - 1)) * CRT_num(F.hpMult, 1) * CRT_magicMult('elemHpMult')));   // (= setLevel, v5 Seelenstärke)
+    // v6 (§23.14.9): stance + armour travel with the record; legacy mode 'aggressive' → follow + stance aggressive
+    let stance = CRT_stanceOk(r.stance) ? r.stance : null;
+    if (r.mode === 'aggressive' && !stance) stance = 'aggressive';
     const rec = {
       id, species: def.id, x: CRT_num(r.x, 0), z: CRT_num(r.z, 0), yaw: CRT_num(r.yaw, 0),
       hp: clamp(CRT_num(r.hp, maxHp), 1, maxHp), stamina: Math.max(0, CRT_num(r.stamina, def.stamina)), level, xp: Math.max(0, CRT_num(r.xp, 0)),
       name: this._cleanName(r.name), mode: CRT_MODES.indexOf(r.mode) >= 0 ? r.mode : 'follow', saddled: !!r.saddled,
+      stance: stance || 'neutral', armor: this._armorOk(def.id, r.armor) ? r.armor : null,
       ax: CRT_num(r.ax, 0), az: CRT_num(r.az, 0), torpor: 0, tameProgress: 1, tameEff: 1,
       elem: F.id, inv: Array.isArray(r.inv) ? r.inv : [], maxHp, rest: clamp(CRT_num(r.rest, 0), 0, CRT_BANISH_REST * 10),
       _loadHp: Math.max(0, CRT_num(r.hp, 0))       // final fix: re-clamped by _refreshSoul once 65-magic restored the talents

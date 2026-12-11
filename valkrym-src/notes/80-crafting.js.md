@@ -109,3 +109,64 @@ No offer can be resold or handed in to a gather quest for more than it costs (a 
 - Level-up notify: „+1 Attributspunkt · +5 Engrammpunkte · +1 Talentpunkt“ / „+3 Attributspunkte · +13 Engrammpunkte · +3 Talentpunkte“
   (talent points gained = levels gained; 65-magic derives the real count as `level − 1`). Engram points stay plural (always ≥ 3).
 - Respec uses the existing `canAfford(n)` / `spendSilver(n)`; no other crafting change.
+
+## v6 – Ausrüstung, Bergbau, Reittiere (contract §23.15)
+**Smith service** (Brokk = village npc id `'smith'`; still no scene / DOM / lights here):
+- `nearSmith()` — horizontal distance ≤ 6 m (`CRF_SMITH_RANGE`) to the `G.world.village.npcs` entry with id `'smith'`.
+- `ref` = `{ where: 'inv', idx }` | `{ where: 'equip', slot }`; **also accepted**: the UI's data-ref strings `'inv:12'` / `'equip:body'`.
+  An index outside `G.inv`, an unknown slot or an empty slot → code `'none'`.
+- `upgradeInfo(ref, opts?)` → `{ ok, reason, code, id, up, next, mat, n, have, silver, before, after }`; `before` / `after` =
+  `GEAR.itemStats(id, up, gem, {})` (fresh objects — UI only, never per frame); at +5 (or not upgradable) `next` = null and
+  `after === before`; `mat` / `have` are still filled at +5 (UI shows the stock). Refusal order exactly as the contract:
+  `far` · `none` · `notUpgradable` · `max` · `mats` „Benötigt 5× Stahlbarren (du hast 2).“ · `gold` „Nicht genug Gold – du brauchst
+  1 Goldmünze 50 Hacksilber.“ (`formatMoney` of the silver).
+- `upgrade(ref, opts?)` → `{ ok, reason, code }` (+ `id`, `up` on success): `G.inv.consume({ mat: n })` (core removes plain stacks first),
+  `spendSilver`, then `slot.up = next` + `G.inv.touch()` (inventory) or `G.player.setEquipMeta(slot, up, gem)` (worn). Sounds `anvil` +
+  `upgrade`; notify `item` „Stahlhelm auf +3 aufgewertet!“; event `'itemUpgraded' { id, up, ref }` (`ref` = the normalised object).
+- `socketInfo(ref, gemId?, opts?)` → `{ ok, reason, code, id, gem, gems: [{ id, count, name }], silver: 100 }` (`gems` = the gems in
+  `G.inv`). Order: `far` · `none` · `notSocketable` · `full` · `unknownGem` (only when a gemId is given) · `noGem` „Du besitzt keinen Rohen
+  Rubin.“ (accusative built from the item name: „Roher X“ → „Rohen X“) · `gold` „Nicht genug Silber – Sockeln kostet 1 Goldmünze.“.
+  Called **without** a gemId and no gem in the bag → `noGem` „Du besitzt keinen Edelstein.“ (extension, so the tab can show a state).
+  `socketInfo(ref, opts)` (object as 2nd argument) is understood as well.
+- `socketGem(ref, gemId, opts?)`: removes 1 gem (`G.inv.remove`), fee `GEAR.SOCKET_FEE`, sets the gem; sounds `anvil` + `upgrade`;
+  notify „Roher Rubin in Wikinger-Schwert gesockelt.“; `'gemSocketed' { id, gem, ref }`.
+- `unsocketGem(ref, opts?)` (free): codes `far` · `none` · `empty` „Der Sockel ist leer.“ · `space` „Kein Platz im Gepäck.“; gem back via
+  `G.inv.add(gem, 1)`; sound `anvil`; notify „Roher Rubin aus Wikinger-Schwert entfernt.“; **also emits `'gemSocketed' { id, gem: null,
+  removed, ref }`** so the smith tab refreshes through one event (extension).
+- All refusals are silent results (set `lastReason`, no sound, no notify). Deterministic, no failure chance. Instance data written per §23.3
+  (`up` / `gem` deleted instead of 0 / null). Fallback without `setEquipMeta`: the meta object is mutated + `'equipChanged'`.
+- Everything is guarded by `CRF_gearOk()` (core `GEAR` with `upCost / itemStats / upgradable / socketable`); without it every call answers
+  `notUpgradable` / `notSocketable`.
+
+**Stats sync** `syncPlayerStats()` (public alias of `_syncPlayerStats`): `maxStamina = round((100 + 15·spent) × (1 + gear.maxStamina))`,
+`carry = 120 + 25·spent + gear.carry` (`gear = G.player.gear`, missing → 0); maxHp / melee as before (combat adds `gear.melee`); hp / stamina
+clamped. Runs on `'loaded'` (now always), in `spendStat` (the bronze 4-set's +15 % also scales a new point) and whenever 40-player's gear
+signature changes. Details worth knowing:
+- **External writes are kept as an offset** (`_attrOff`, in "base" space): tests and debug set `P.attr.carry = 50000`; a later gear change
+  must not throw that away. Each sync compares the attribute with what it wrote last time (`_attrW`) and folds a difference into the offset.
+  Between `deserialize()` and `'loaded'` (or the next `update`) writes of the restoring player are **not** offsets (`_loadSync`), and
+  `deserialize` clears the offsets — a load gives the clean values.
+- Old saves without `stats`: the invested points are derived once from the player's restored (gear-free) attributes (`_deriveStats`), so
+  a gear sync cannot reset them to the base values.
+
+**Traders** (offers are dropped silently while core lacks an id): smith buys copper_ore 3, tin_ore 3, silver_ore 6, rune_ore 12,
+bronze_ingot 9, steel_ingot 18, silver_ingot 15, rune_ingot 30, gem_ruby / gem_sapphire / gem_emerald 60, sabre_fang 35, griffin_feather 25;
+smith offers + bronze_pick 120, iron_shield 160 (listed after the iron pick); stable offers + elk_saddle 520, iceboar_saddle 560,
+sabretooth_saddle 700, panther_saddle 700, griffin_saddle 1400, horse_armor 900 (before the bundles).
+Smith `buys` only lists plain goods: `sell` removes by id (core removes plain stacks first, then the lowest `up`), so an upgraded piece is
+never sold before a plain one.
+
+**Quest pool**: gather + copper_ore (L4, 10–20), tin_ore (L4, 10–20), silver_ore (L10, 8–16); hunt + elk (L6, 1–2), iceboar (L8, 1–2),
+sabretooth (L12, 1–2) — rewards in the medium band (§19.8 guide). Entries whose species / item core does not know are skipped by the draw.
+`CRF_RUMOR_FLAVOR` has lines for all six new species (in case 50-creatures hands one out as a rumour alpha).
+
+Verified (private build, own scenario): far / none / notUpgradable / max / mats / gold texts; steel_helm +1…+5 consumes exactly
+2/3/5/8/12 steel_ingot and 150/300/600/1050/1800 Hacksilber, armour × 1.40 at +5; worn iron_armor +1 → `P.gear.armor` 0.2592; ruby socket
+(fee 100, gem −1), full / unsocket / empty; sapphire into the worn talisman → `P.gear.mana` +30; bronze 4-set → maxStamina 115, carry 135;
+`P.attr.carry = 50000` survives an unequip; save → load keeps carry; no console errors.
+
+## v6 final fix
+- Trader offers may carry `engram`; `_buyBlock` code 5 / `canBuy` code `'engram'` „Erst mit dem Engramm „<Name>“ (ab Stufe N)“
+  until it is learnt. Brokk's `iron_pick` needs `e_iron_tools`, `bronze_pick` `e_bronze_tools` (no skipping the tier gates by silver).
+- Smith buys: `silver_ore` 3, `rune_ore` 5 (was 6 / 12: one rune vein paid twice an iron pick), `bronze_ingot` 10, `steel_ingot` 24 —
+  every ingot is worth at least its ore. `CRF_MAX_LEVEL` comment: everything affordable at ≈ 23.

@@ -201,3 +201,90 @@ Written by the integrator: the world owner was interrupted before writing its no
   „Die Runenwächter lassen dich nicht an die Truhe!“ (warn + 'error'). Slay them or lure them away.
 - Prompt: within 1.6 m of Eyvind his prompt scores `dist` 0, so the portal's front box (which reaches past him) no longer wins there.
 - The world has 7 runestone chests (ids 0–6), not 8 (contract intro corrected).
+
+## v6 – Erzadern, regionInfo, Beutebeutel, Truhen-Beute (CONTRACT §23.12)
+- **Ore veins** (`_placeOres`, called at the very end of `_placeNodes`, after `fiber_plant`): own `SeededRNG(9173)`, order copper → tin →
+  silver → rune, target `ORES[t].count`, 6000 tries, `_isFree(…, 6)`, accept rules exactly as §23.12 (p 0.6 / 0.5 / 0.7 / 0.9|0.6).
+  Two extra rejections (no rng consumed, so the rules stay as written): (1) never inside Kattegat (`inSafeZone` or `WLD_vilKeep(…, 2)`)
+  — otherwise `_vilClearNodes` deletes them right away (2 tin veins were lost before); (2) ≥ 7 m from every runestone, so `_planTreasures`
+  (which runs after `_placeNodes` and uses `_isFree`) finds exactly its pre-v6 chest spots. Measured (in game): **45 / 35 / 30 / 18 = full
+  count**, none `_gone`; biomes: copper forest 21 / meadow 24, tin meadow 26 / forest 9, silver mountain 16 / tundra 11 / meadow 2 /
+  forest 1, rune tundra 12 / mountain 6. `this.oreCounts` = placed per type. Every node satisfies its rule under `regionInfo`.
+- **Node ids**: v1–v5 nodes 0..3430 unchanged (same checksum of id/type/position as the HEAD build, 21 `_gone` as before), ore veins are
+  ids 3431..3558; chest positions unchanged (checksum). Old saves' `dead` ids keep pointing at the same nodes.
+- **`_addNode`** `ore_*`: `s ∈ ORES.s`, `sy = s·[0.9, 1.1]`, radius `0.82·s`, `hp = ORES.hp`, tilt like iron, solid, kind = type.
+  Respawn 240 s like every solid node; save via `dead` as every node.
+- **Meshes**: `WLD_oreGeo(type)` → `{ body, crystal }`: jittered boulder (subdivided once, so the patina forms patches; shapes: copper
+  squat dodecahedron, tin blocky box, silver icosahedron, rune tall dodecahedron), vertex-colour patina patches (`ORES.patina`), ore bands
+  (`ORES.band`, glints by hash), nuggets (silver: octahedral). One InstancedMesh per ore type (+4 draws, +4 shadow casters).
+  **Deviation**: copper uses `_ironMat` (its rusty `ore` texture suits copper); tin / silver / rune share one more `MeshStandardMaterial`
+  `_oreMat` on the plain `rock` texture (same shader program, no rust stains on grey/blue ores). `ore_rune` has the `extra` layer of 7
+  mithril shards, `MeshBasicMaterial` `ORES.ore_rune.glow` (0x6fa8ff) with vertex colours (dim base → bright tip), `toneMapped: false`, no
+  shadow (+1 draw) — glows at night. Screenshots checked by day (all four) and night (rune).
+- **`damageNode(node, dmg, toolType, yieldMult = 1, tier = 1)`**: `res` gains `tierLow` (0 or the needed tier) and `gems` (a **reused**
+  array — read it before the next call; gems are also in `drops`). rock/iron/ore_* with a pick and `ORES[type].tier > tier` → nothing
+  changes, `effective false`, `tierLow` set (non-finite / ≤ 0 tier counts as 1, so old 4-argument callers mine copper/tin/iron/rock as
+  before). Ore yield per §23.6 (`_mineOre`): `_acc`/`_acc2`, destroy `+max(1, kill·ym)` ore + 1 stone; gem rolls `Math.random() < gem.hit`
+  per effective hit and `< gem.kill` on the destroying hit, id `GEM_IDS[floor(Math.random()·3)]`. Measured: silver vein mined out with
+  15-dmg hits → 12 silver ore, 5 stone. Sound `'mine'`. Non-pick tools on ore: nothing.
+- **`harvestArea`** skips `ore_*` whatever `types` says (elk charge, mammoth stomp, foraging never mine ore).
+- **`regionInfo(x, z, out) → out`** `{ biome, h, nf, pm, slope, forest, coast }` (h = terrain without decks, village-shaped; nf/pm/coast
+  from the `WLD_terrain` side channel; forest = `WLD_forest`; slope = `WLD_slope`). Allocation-free with `out`; non-finite input → ocean
+  defaults.
+- **Fallbacks while core is in flux**: `WLD_ORE_DEF` (verbatim copy of §23.6 `ORES`) is used only when `ORES` is undefined; `GEAR.GEM_IDS /
+  LEGENDARY / hasInst / rarity / RARITY_COLOR / slotCopy` and `Inventory.addSlot` are all optional (plain `add` otherwise).
+
+### Loot bags (`this.bags`, oldest first)
+- Record `{ id, x, y, z, day, inv: Inventory(16), model, float }` (+ private `_dirty, _glow, _ph`). `id` = running number (minimap POI
+  `'bag:<id>'`). Do not JSON.stringify a record (the model is a THREE object) — use `serialize()`.
+- **`dropBag(x, y, z, items, opts) → bag | null`**: items = slot objects (a single slot object is accepted too); invalid / unknown ids,
+  currency and counts < 1 are skipped; null for a bad position or nothing valid. Ground = `getHeight` (pier/deck aware), raised to
+  `G.building.getFloorHeight(x, z, y + 0.3)` when that is higher (a bag dropped on a foundation rests on it). Over water: `float = true`,
+  y = `WATER_LEVEL`, drawn on `waveHeight` with a slight roll. Merge: the nearest bag within 2.5 m (|Δy| ≤ 2.5) that can take **everything**
+  (`_bagFits`: plain stacks top up plain stacks, instance pieces need free slots) gets it, and its 3-day clock restarts (`day = today` —
+  fresh loot never vanishes early). Otherwise new bags on a golden-angle spiral (neighbours 0.7 m apart; 20 stacks → 16 + 4, measured
+  0.70 m). Cap 48: the oldest bag is removed first + warn „Ein alter Beutebeutel ist zerfallen.“. Emits `'bagsChanged'` (payload the bag,
+  or null on removals).
+- **Slow tick** (`_tickBags`, 0.5 s): `day ≥ bag.day + 3` → removed silently; an empty bag is removed unless `G.ui.bag === bag`.
+- **Kind 11** in `getInteractable` (after the chests, before water): nearest bag within 1.8 m, |Δy| ≤ 2, `dist = max(0, d − 0.3)`, label
+  „[E] Beutebeutel aufheben · [Shift+E] öffnen“, pre-bound `_actBag`: Shift (`G.input.down('ShiftLeft'|'ShiftRight')`) and
+  `G.ui.openBag` → `openBag(bag)`; otherwise (or without `openBag`) **`pickUpBag(bag)`** (public, also usable by the UI): every slot
+  `transferTo(G.inv)`, one notify `item` „Aufgehoben: 7× Stein, 5× Holz“ (aggregated per id + up; count 1 without „1×“, gear „Stahlhelm +2“),
+  sound `pickup`; leftovers → warn „Nicht alles passt ins Gepäck – der Rest bleibt im Beutel.“ (+ `error` if nothing moved); an emptied bag
+  disappears at once unless the modal shows it.
+- **Models**: `Models.createLootBag()` per live bag within 150 m (pool; released models are reused), added once to `world.group`. The
+  **world** sets `group.position` (bob 0.04 m / 2.4 s — on land 0..0.04 m up, on water around the swell) and `rotation`; `group.visible`
+  = within 90 m. `setGlow(color)` is called only on change with the `GEAR.RARITY_COLOR` **string** ('#rrggbb') of the best rarity inside
+  (common included); `update(dt, clock, { near })` (reused object, near = within 4 m) only within 150 m. A model that throws in `update` gets
+  a no-op. Without `Models.createLootBag` a plain leather sack of this module stands in (1 draw, no glow). Shader warm-up: one pooled bag
+  model is drawn at scale 0.001 under the spawn (frustum culling off) for the first 4 frames, then parked in the pool.
+- **Save** `world.bags = [{ x, y, z, day, inv }]` (≤ 48, empty bags skipped, coordinates rounded to cm). `deserialize` removes every bag
+  (models → pool) and restores the list; currency entries are dropped (would be paid into the wallet before `craft` loads), a missing /
+  bad `day` → today, a day in the future → today; bags that end up empty are skipped; a save without `bags` → none. Emits `'bagsChanged'`.
+
+### Treasure chests
+- After the v5 rolls: `r() < 0.30` → one gem `GEM_IDS[floor(r()·3)]`, `r() < 0.04` → one `LEGENDARY[floor(r()·4)]` (rolls always taken,
+  the item only if `ITEMS` knows it). The full-bag refusal is gone: the chest always opens; what does not fit `G.inv` goes to `dropBag`
+  0.95 m in front of the chest (towards its runestone) + warn „Dein Gepäck ist voll – der Rest liegt im Beutebeutel neben der Truhe.“
+  `_lootFits` stays as an unused helper.
+
+### Verified (scratch scenario on a private build = HEAD sources + this fragment; the full tree did not boot yet — 50-creatures init)
+- 44/44 checks: node/chest checksums vs. the HEAD build, counts, region rules, tiers (stone pick refused on silver with `tierLow 2`, bronze
+  works, bronze refused on rune ore, iron works), gems with `Math.random` pinned 0.01 / 0.99, mined-out yield, `harvestArea` skip, dead ore id
+  through save/load, every bag rule above incl. real `E` / `Shift+E` key paths, 48 cap with 2 warns, 3-day despawn, float, culling > 90 m,
+  world-section and full `G.save` round trips, chest overflow bag. No console errors / warnings.
+
+### Needs from others
+- **tests/village/v3.js** (first block) still expects the old refusal („schaffe erst Platz“); v6 opens the chest and drops the rest into a bag
+  (owner 99-loop / tests).
+- 60-combat passes `GEAR.pickTier(item.id)` as the 5th argument and reads `res.tierLow` / `res.gems` immediately.
+
+## v6 fix pass
+- `WLD_ORE_LOOK.ore_rune`: cover 0.42, patina peak 1.05, stone base 0.82 — more grey rock between the navy patina (was an all-blue blob by day).
+
+## v6 final fix
+- `_mineOre`: gem roll per hit = `gem.hit × applied / CORE_GEM_REF_DMG (15)` — the expected gems per vein no longer drop with a
+  stronger pick (fewer hits). `_kill` uses `ORES[type].respawn` when present (silver 660 s, rune 1320 s; everything else 240 s);
+  the save keeps the remaining seconds as before.
+- Bag cap (48): the evicted bag is the oldest **by day** (a merge refreshes the day), ties → lowest id; never the bag open in the
+  bag modal (`G.ui.modal === 'bag' && G.ui.bag`), never a bag created by the drop that asks for room (`_bagEvictFloor`).

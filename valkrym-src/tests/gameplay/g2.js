@@ -249,7 +249,8 @@ for (const [name, species, opts, dz] of [['alpha', 'wolf', { alpha: true }, -8],
   G.debug.tp(cx + 1, cz + 9); step(5);
   const st2 = run(tw, 20, HUT, false, (c) => Math.hypot(c.pos.x - P.pos.x, c.pos.z - P.pos.z) < 4.5 && !insideHut(c.pos.x, c.pos.z));
   R.followOut = { secs: st2.secs, worst: st2.worst, d: +Math.hypot(tw.pos.x - P.pos.x, tw.pos.z - P.pos.z).toFixed(2), pos: [+(tw.pos.x - cx).toFixed(2), +(tw.pos.z - cz).toFixed(2)], way: tw.fWay, moving: tw.moving, speed: +tw.speed.toFixed(2), blocked: tw.blocked, gap: [+(tw.gapX - cx).toFixed(2), +(tw.gapZ - cz).toFixed(2)], slotK: tw.slotK, state: tw.state, sub: tw.sub, yaw: +tw.yaw.toFixed(2), avoid: tw.avoid, sb: CR.structureBetween(tw, 'player') };
-  ok('companion follows back out through the door', !insideHut(tw.pos.x, tw.pos.z) && R.followOut.d < 4.5, R.followOut);
+  // (fix: the raw distance — the run stops at hypot < 4.5, and the 2-decimal INFO value rounds 4.4996 up to 4.5)
+  ok('companion follows back out through the door', !insideHut(tw.pos.x, tw.pos.z) && Math.hypot(tw.pos.x - P.pos.x, tw.pos.z - P.pos.z) < 4.5, R.followOut);
   ok('companion: no body part in the walls on the way out', st2.worst <= 0.05, st2.worstAt);
   // in and out again, the master standing at other spots outside (no deadlock across the doorway)
   R.followTrips = [];

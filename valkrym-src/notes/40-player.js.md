@@ -26,7 +26,7 @@ Top-level names: `PlayerController` + `PLY_*` only. One light (`torchLight`, cre
 - **Death:** `die()` emits `'playerDied'`, calls `G.ui.showDeath()`; if the UI paused the game the body is laid down immediately
   (the loop no longer animates it). `respawn()` does not touch `G.state.paused` (UI's job), gives 3 s spawn protection
   (`invulnerable`), falls back to the world spawn when `G.building.beds()` has no bed within 3 m of `spawn`.
-- **Save:** `{ v, pos, yaw, camYaw, camPitch, zoom, hp, stamina, hunger, thirst, attr, equip, hotbarIndex, ammoType, spawn, dead, mountId, boatId }`.
+- **Save:** `{ v, pos, yaw, camYaw, camPitch, zoom, hp, stamina, hunger, thirst, attr, equip, hotbarIndex, ammoType, spawn, dead, mountId, boatId }` (+ `mana` since v5, + 7 `equip` keys and optional `equipMeta` since v6 — see below).
   While riding the saved `pos` is the animal's ground position. On `'loaded'` the player tries to get back on
   `G.creatures.list` entry with `id === mountId` (tamed + saddled, via `G.creatures.mount(c)`) or into `G.boats.list` entry
   with `id === boatId` — only works if those systems keep ids stable across save/load; otherwise the player simply stands/swims there.
@@ -36,7 +36,7 @@ Top-level names: `PlayerController` + `PLY_*` only. One light (`torchLight`, cre
 ## Extensions (all optional)
 - `shake(amount)` (0.1 light … 1 heavy), `teleport(x, z)` (lands on the ground, snaps the camera — handy for `G.debug.tp`).
 - Read-only state for HUD/AI: `sprinting, rolling, sliding, aiming, exhausted, overweight, freezing, drowning, speed, weight, zoom`.
-- **Mouse wheel outside build mode zooms the camera** (`zoom` 0.6 … 1.8; ignored while `G.building.active`, where the wheel belongs to building).
+- ~~Mouse wheel outside build mode zooms the camera~~ — **superseded in v6**: the plain wheel steps the hotbar, zoom is Ctrl/Meta + wheel or pinch (`zoom` 0.6 … 1.8; build mode keeps its wheel). See „v6“ below.
 - Uses `G.world.waveHeight(x, z)` when present (swimmer bobs with the swell); falls back to `WATER_LEVEL`.
 - Start values of a new game: hunger 85, thirst 80. Well-fed regen: 0.5 hp/s (1.2 when hunger and thirst > 70), 5 s after the last hit.
 - Fall damage above ~14 m/s impact speed (≈ 4.5 m drop); none when landing in deep water.
@@ -180,3 +180,71 @@ v4 final fix round:
   serialize 1 decimal, deserialize finite / missing / garbage / > 2000 / negative, autosave carries `player.mana`, an autosave without it loads
   full, respawn full, castAnim + faceCamera turn the body, refused while rolling, no bow aiming from a cast, staffChanged → `setStaff` once,
   null on removal, throwing `maxMana` → 100. g4, g5, s1 pass (the only loop error was 20-world's unfinished `_tickTreasures`).
+
+## v6 – Ausrüstung (7 Slots), Gear-Cache, Mausrad-Schnellleiste, Abwerfen, Bogen + Fähigkeiten im Sattel (§23.9)
+Every use of `GEAR` / other systems is guarded (`typeof`), so a harness without the v6 core keeps the v5 rules (3 slots via
+`PLY_slotOf` fallback, warm body armour = cold protection). `PLY_SLOTS` mirrors `GEAR.SLOTS` (constructor never depends on core).
+
+- **Equip:** `equip = { head, body, legs, feet, cloak, shield, talisman }` (ids | null), `equipMeta[slot] = { up, gem }` (7 objects
+  from the constructor, mutated in place via `GEAR.cleanInst`). `equipFromInventory(i)`: slot = `GEAR.slotOf(id)`; `removeAt(i, 1)`;
+  the worn piece goes back into slot i with `putAt(i, { id, count: 1, up?, gem? })`; if slot i is still occupied (a test-made stack
+  of several pieces) → `addSlot`, and if that does not fit either → undo + „Inventar voll“. `unequip(slot)`: `freeSlots() < 1` →
+  warn „Inventar voll“ + false, else `addSlot` with the instance data, meta reset. `equipItem(slot)` (fresh object, UI),
+  `setEquipMeta(slot, up, gem)` (false for an empty / unknown slot; validated), `heldSlot()` (live slot object), `carryWeight()`.
+- **Gear cache `gear`:** one object, `GEAR.compute(equip, equipMeta, heldSlot(), gear)`. Recomputed in `update` (first thing, also on
+  the title screen) when `_gearDirty` (`'equipChanged'`, `'hotbarChanged'`, `'invChanged'` of `G.inv`).
+  **Addition:** `equipFromInventory` / `unequip` / `setEquipMeta` / `selectHotbar` recompute **synchronously**, so `P.gear` is current
+  right after the call (debug helpers, combat in the same tick); their `'gearChanged'` therefore fires *before* `'equipChanged'`.
+  After a recompute with a changed signature: `G.craft.syncPlayerStats()` (fallback `_syncPlayerStats`, both in try/catch),
+  `_weightDirty`, `_coldTimer = 0`, emit `'gearChanged'` (payload `gear`).
+  **Deviation (internal):** the signature is 7 × `id:up:gem` + the held item's `id:up:gem` **without its count** — a stack count
+  cannot change any stat, and with the count every mined stone / eaten berry of a held stack would re-emit `'gearChanged'` (→ magic
+  `_recompute`, crafting sync).
+- **Effects:** on-foot speed `× (1 + gear.speed)` (after load / wading / exhaustion factors, not swimming); stamina regen
+  `× (1 + gear.staminaRegen)`; `+ gear.hpRegen` hp/s while alive, hunger > 0, thirst > 0 (also right after a hit). Cold (every 0.5 s):
+  `coldRes = gear.cold`, `fire = G.building.isWarmAt(pos)`, `cold = temperatureCold && !fire && coldRes < 1`, `_coldK = cold ? 1 −
+  coldRes : 0`; stamina regen `× (1 − 0.4 k)`, hunger `× (1 + 0.25 k)`, freezing dps `0.6 k`. Note text unchanged.
+  `attr.maxStamina` / `attr.carry` come from crafting's sync; `'gearChanged'` → `_weightDirty`.
+- **Wheel hotbar** (`_hotkeys`, gameplay gate as the digits → not while dead / menus; on foot, mounted, in the boat): plain wheel ≠ 0,
+  not in build mode, `_wheelCd ≤ 0` → one step `(i + sign + 8) % 8` (wraps, empty slots not skipped); `_wheelCd = PLY_WHEEL_CD_STREAM
+  (0.2)` when the previous wheel frame was < 0.06 s ago, else `PLY_WHEEL_CD (0.1)`. Verified: 0→1, 7→0, 0→7, 30 events over 30
+  frames = 3 steps, build mode keeps the wheel.
+- **Zoom:** `G.input.wheelZoom` (Ctrl/Meta + wheel, pinch) × 0.1, clamp 0.6 … 1.8, not in build mode; the plain wheel no longer zooms.
+- **`dropItem(invIdx, n = Infinity) -> { ok, reason, bag? }`:** refusal order „Kein Gegenstand.“ · dead → `{ ok: false, reason: '' }`
+  · „Vom Boot aus kannst du nichts abwerfen.“ · „Im Wasser kannst du nichts abwerfen.“; n < 1 / NaN → „Kein Gegenstand.“; no
+  `G.world.dropBag` or `null` from it (or a throw) → item re-inserted (`putAt(idx)` else `addSlot`) + „Hier kannst du nichts
+  abwerfen.“. Position: 0.9 m along the body yaw; mounted: `mount radius (model → def, 0.3 … 2.5) + 0.6` m to the right of the
+  animal; y = `_groundAt` (max terrain / building floor; `_floorHit` restored). Success: sound `drop`, notify `item`
+  „Abgeworfen: 4× Stein“ / „Abgeworfen: Stahlhelm +2“ (count 1 → name only). **Addition:** the result carries the `bag`.
+- **Mounted:** Space edge → `G.creatures.mountAbility(m)`; every mounted frame `G.creatures.mountAbilityHeld(m, gp && down('Space'))`
+  (if it exists; false while a menu is open). LMB: food → `_useHeldFood` (unchanged); held `tool === 'bow'` → `G.combat.playerAttack()`
+  with the on-foot repeat rules (needs 60-combat to accept `p.mount` for bows); else `mountAttack`. `aiming` stays false.
+- **Camera (addition):** `PLY_CAM_MOUNT` / `PLY_CAM_MOUNT_H` for the new rideables: elk 8 / 1.1, sabretooth 6.6 / 1.0, panther 6.2 / 1.0,
+  griffin 8 / 1.1, iceboar 6.8 / 1.0 (this is the "camera distance per table" of g14; × `zoom`). Camera boulder spheres use
+  `GEAR.mineNode(type)` (all ore veins block the lens).
+- **Model:** `_eqState = { hand, head, body, legs, feet, cloak, shield, talisman, up: { <slot>: 0..5 } }`; **deviation (internal):**
+  compared field by field (no string, no allocation at all) instead of a string signature; `model.setEquipment(st)` only on change.
+- **Save:** `equip` with all 7 keys; `equipMeta: { <slot>: { up?, gem? } }` only for non-default slots, omitted when empty.
+  `deserialize`: id accepted only if `GEAR.slotOf(id) === slot`; meta through `cleanInst`; missing keys → null / +0 (v1–v5 saves: body /
+  head / shield unchanged). Then the gear is computed at once (no emit) and `syncPlayerStats()` runs (crafting restored itself before
+  the inventory and the player). **Addition:** `_afterLoad` ('loaded') recomputes and emits `'gearChanged'` once, so magic / UI see the
+  loaded loadout. `deserialize` also resets `_coldK` and the wheel timers.
+- Verified (private build with a scratch shim hiding the six new species, whose models were not ready): scratch scenario 46 checks
+  (7 slots, steel set + shield = 0.702, ring mana, swap into the same slot, up/gem through equip/unequip/serialize/deserialize, v5 save,
+  garbage save, null save, fur = cold 1, wheel / wrap / stream / Ctrl zoom / build mode, drop + notifies + refusals, model state) and a
+  mounted one (held Space every frame, bow → playerAttack, other → mountAttack, drop beside the flank, wheel, camera). smoke, s1, s3,
+  s5, s8, r15, g3, g4, g5, g6, g7, g10, 4a pass (s1 failed once with a death while mining — passes on rerun, flaky).
+
+### v6 integration pass
+- Equip sound per armour class: `equipFromInventory` plays `PLY_EQUIP_SND[ITEMS[id].gearTier]` (10-audio `equip_*`, fallback `equip_leather`); each wheel hotbar step plays `tick` (both optional sounds of 10-audio, silent without audio).
+
+### v6 final fix
+- **Roll on Ctrl = tap**: Ctrl rolls on its *release* when it was held ≤ `PLY_CTRL_TAP` (0.45 s) and no Ctrl wheel happened in
+  between (core `ctrlWheelUsed`) — Ctrl + wheel is the camera zoom and no longer throws the player forward / costs stamina. C still
+  rolls on the press. (s3 steps once after the Ctrl keyup.)
+- **Wheel hotbar**: core delivers notch steps; notches during the cooldown wait (backlog ≤ 2). The first `PLY_WHEEL_BURST` (3)
+  steps of a gesture are `PLY_WHEEL_CD` = 0.06 s apart (3 fast notches = 3 steps), then `PLY_WHEEL_CD_STREAM` = 0.25 s without a
+  backlog (free-spinning wheel). A gesture ends after 0.15 s without wheel input. The hotbar reads core `wheelStep` (normalised); the
+  gesture gap still uses the raw `wheel`.
+- **dropItem**: the drop point is pulled back to 0.35 m in front of the first structure surface on the line body → drop point
+  (`G.building.raycast`, knee height, free pieces from 0.5 m) — a bag never lands on the other side of a wall.

@@ -45,9 +45,10 @@ const PLY_CAM_LENS_W = 0.32;            // half width / half height of the lens 
 const PLY_CAM_LENS_H = 0.2;             // blockers (a little more than the near plane at the widest FOV)
 const PLY_CAM_HOLD = 0.3;               // s the arm stays in after a village wall let go of it (no pumping at wall edges)
 const PLY_CAM_BOAT = 10;
-const PLY_CAM_MOUNT = { horse: 7, bear: 8, mammoth: 13, wolf: 6.2 };          // spring-arm length
-const PLY_CAM_MOUNT_H = { horse: 1.05, bear: 1.15, mammoth: 0.4, wolf: 1.0 }; // pivot height above the rider's hips (mammoth: low, so the
-                                                                   // animal itself is framed above the hotbar and not hidden behind it)
+// spring-arm length (v6: + the five rideable beasts of §23.7; the troll is not rideable)
+const PLY_CAM_MOUNT = { horse: 7, bear: 8, mammoth: 13, wolf: 6.2, elk: 8, sabretooth: 6.6, panther: 6.2, griffin: 8, iceboar: 6.8 };
+// pivot height above the rider's hips (mammoth: low, so the animal itself is framed above the hotbar and not hidden behind it)
+const PLY_CAM_MOUNT_H = { horse: 1.05, bear: 1.15, mammoth: 0.4, wolf: 1.0, elk: 1.1, sabretooth: 1.0, panther: 1.0, griffin: 1.1, iceboar: 1.0 };
 const PLY_SENS_MIN = 0.3;               // v4: range of G.input.sensitivity (mouse look multiplier)
 const PLY_SENS_MAX = 2.5;
 const PLY_TRAVEL_RINGS = [0, 0.75, 1.5, 2.25, 3, 4, 5, 6, 7, 8];   // v4: ring radii of the fast-travel free-spot search (≤ 8 m)
@@ -59,6 +60,17 @@ const PLY_INTRO_BLEND = 2.0;            // s: cinematic camera → gameplay came
 const PLY_TORCH_INTENSITY = 46;
 const PLY_TORCH_BACK = 0.65;            // the torch light is offset this far from the flame towards the camera (m)
 
+// v6 (§23.9): equipment slots (= GEAR.SLOTS; kept here so the constructor never depends on core's load state),
+// hotbar wheel rate limit (like 70-building's piece cycling)
+const PLY_SLOTS = ['head', 'body', 'legs', 'feet', 'cloak', 'shield', 'talisman'];
+const PLY_WHEEL_CD = 0.06;              // s between two hotbar steps of a brisk flick (the first PLY_WHEEL_BURST steps of a gesture)
+const PLY_WHEEL_CD_STREAM = 0.25;       // … after that (free-spinning wheel): slow steps, no backlog
+const PLY_WHEEL_BURST = 3;              // fast steps per gesture (a gesture ends after PLY_WHEEL_GESTURE s without wheel input)
+const PLY_WHEEL_GESTURE = 0.15;
+const PLY_CTRL_TAP = 0.45;              // s: Ctrl released within this rolls (a longer hold is no tap)
+const PLY_DROP_FRONT = 0.9;             // dropItem: bag this far in front of the player (m) …
+const PLY_DROP_FLANK = 0.6;             // … or this far beside the ridden animal's flank
+
 const PLY_DIGITS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8'];
 // dismount candidates, relative to the mount's facing: left, right, back-left, back-right, behind, front-left, front-right, front
 const PLY_SIDE_ANGLES = [1.5708, -1.5708, 2.3562, -2.3562, 3.1416, 0.7854, -0.7854, 0];
@@ -68,6 +80,9 @@ const PLY_v1 = new THREE.Vector3();
 const PLY_v2 = new THREE.Vector3();
 const PLY_q1 = new THREE.Quaternion();
 const PLY_sfxOpt = { volume: 1, pitch: 1, pos: null };
+
+// v6: equip sound per ITEMS[id].gearTier (10-audio names; built once, no string concat per equip)
+const PLY_EQUIP_SND = { leather: 'equip_leather', fur: 'equip_fur', wood: 'equip_wood', bronze: 'equip_bronze', iron: 'equip_iron', steel: 'equip_steel', rune: 'equip_rune', legend: 'equip_legend' };
 
 function PLY_sfx(name, volume = 1, pitch = 1) {
   const a = G.audio;
@@ -98,6 +113,35 @@ function PLY_wrapAngle(a) {
   return a;
 }
 
+// v6: GEAR is core's (same module scope); every use is guarded so a partial build / harness without it keeps v5 behaviour
+function PLY_hasGear() { return typeof GEAR !== 'undefined' && !!GEAR && typeof GEAR.slotOf === 'function'; }
+
+// equipment slot of an item id (GEAR.slotOf; v5 rule body / head / shield as fallback)
+function PLY_slotOf(id) {
+  if (typeof id !== 'string' || !ITEMS[id]) return null;
+  if (PLY_hasGear()) return GEAR.slotOf(id);
+  const it = ITEMS[id];
+  if (it.type === 'shield') return 'shield';
+  return it.type === 'armor' && (it.slot === 'body' || it.slot === 'head') ? it.slot : null;
+}
+
+// validated instance data (GEAR.cleanInst) written into `out` ({ up, gem }), in place
+function PLY_cleanInto(out, id, up, gem) {
+  let u = 0, g = null;
+  if (id && PLY_hasGear() && typeof GEAR.cleanInst === 'function') {
+    const c = GEAR.cleanInst(id, up, gem);
+    if (c) { u = c.up | 0; g = typeof c.gem === 'string' ? c.gem : null; }
+  }
+  out.up = u; out.gem = g;
+  return out;
+}
+
+// a stone / ore node (boulder proxy for the camera): GEAR.mineNode, v5 rule as fallback
+function PLY_isRockNode(type) {
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.mineNode === 'function') return !!GEAR.mineNode(type);
+  return type === 'rock' || type === 'iron';
+}
+
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // PlayerController
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -115,7 +159,17 @@ class PlayerController {
     this.stamina = 100;
     this.hunger = 85;
     this.thirst = 80;
-    this.equip = { body: null, head: null, shield: null };
+    // v6 (§23.9): 7 slots (item ids | null; the chest keeps its key `body`) + per-slot instance data, mutated in place
+    this.equip = { head: null, body: null, legs: null, feet: null, cloak: null, shield: null, talisman: null };
+    this.equipMeta = {};
+    for (let i = 0; i < PLY_SLOTS.length; i++) this.equipMeta[PLY_SLOTS[i]] = { up: 0, gem: null };
+    // v6: cached GEAR.compute() result of the worn loadout + held weapon gem (one object, recomputed on change only)
+    this.gear = { sets: {}, bonuses: [] };
+    if (PLY_hasGear() && Array.isArray(GEAR.STAT_KEYS)) for (let i = 0; i < GEAR.STAT_KEYS.length; i++) this.gear[GEAR.STAT_KEYS[i]] = 0;
+    else { this.gear.armor = 0; this.gear.block = 0; this.gear.speed = 0; this.gear.staminaRegen = 0; this.gear.cold = 0; this.gear.hpRegen = 0; }
+    if (PLY_hasGear() && typeof GEAR.compute === 'function') {
+      try { GEAR.compute(this.equip, this.equipMeta, null, this.gear); } catch (e) { /* keep the zeros */ }
+    }
     this.hotbarIndex = 0;
     this.ammoType = 'arrow';
     this.mount = null;
@@ -180,10 +234,20 @@ class PlayerController {
     this._rideSpeed = 0;
     this._pendingMount = null; this._pendingBoat = null;
     this._tSpot = { x: 0, y: 0, z: 0 };                // v4: result of the fast-travel spot search (reused)
+    // v6: gear cache bookkeeping, cold factor, hotbar wheel
+    this._gearDirty = true;
+    this._gearSig = null;                              // signature of the last computed loadout (7 × id/up/gem + held id/up/gem)
+    this._coldK = 0;                                   // 0..1: how cold the player is (1 − cold protection; 0 = warm)
+    this._wheelCd = 0;                                 // s until the next hotbar step by wheel is accepted
+    this._wheelGap = 1;                                // s since the last frame with plain wheel input
+    this._wheelPend = 0;                               // v6 final fix: notches waiting for the cooldown (−2..2)
+    this._wheelBurst = 0;                              // steps taken in the current wheel gesture
+    this._ctrlHold = -1;                               // s Ctrl has been held (−1 = not held); the roll fires on a tap's release
 
     // equipment currently shown on the model
     this._eqDirty = true;
-    this._eqState = { hand: null, body: null, head: null, shield: null };
+    this._eqState = { hand: null, head: null, body: null, legs: null, feet: null, cloak: null, shield: null, talisman: null,
+      up: { head: 0, body: 0, legs: 0, feet: 0, cloak: 0, shield: 0, talisman: 0 } };
     this._eqInit = false;
     this._eqStaff = null;                              // v5: rune staff id shown on the back (model.setStaff)
     this._eqStaffInit = false;
@@ -251,9 +315,11 @@ class PlayerController {
     // starter kit: a handful of berries — every tool has to be crafted from what the beach offers
     if (G.inv.isEmpty()) G.inv.add('berries', 6);
 
-    G.events.on('invChanged', (inv) => { if (!inv || inv === G.inv) { this._eqDirty = true; this._weightDirty = true; } });
-    G.events.on('equipChanged', () => { this._eqDirty = true; });
-    G.events.on('hotbarChanged', () => { this._eqDirty = true; });
+    G.events.on('invChanged', (inv) => { if (!inv || inv === G.inv) { this._eqDirty = true; this._weightDirty = true; this._gearDirty = true; } });
+    G.events.on('equipChanged', () => { this._eqDirty = true; this._gearDirty = true; });
+    G.events.on('hotbarChanged', () => { this._eqDirty = true; this._gearDirty = true; });
+    // v6: the carry limit may change with the gear (bronze set) → re-evaluate the load
+    G.events.on('gearChanged', () => { this._weightDirty = true; });
     G.events.on('loaded', () => this._afterLoad());
     // v5: the rune staff on the back follows G.magic.staff; a respawn refills the mana
     G.events.on('staffChanged', () => { this._eqDirty = true; });
@@ -281,6 +347,7 @@ class PlayerController {
     this._time += dt;
     if (this._time > 36000) this._time -= 36000;
     this._clampMana();
+    if (this._gearDirty) this._updateGear(true);
 
     if (!G.state.started) {
       this._updateTitle(dt);
@@ -302,6 +369,8 @@ class PlayerController {
     this._tickTimers(dt);
     if (this._weightDirty) this._refreshWeight();
     if (gp) this._hotkeys();
+    // v6: time since the last frame with plain wheel input (stream detection of the hotbar wheel)
+    this._wheelGap = G.input.wheel !== 0 ? 0 : (this._wheelGap < 1 ? this._wheelGap + dt : 1);
 
     if (this.dead) this._updateDead(dt);
     else if (this.mount) this._updateMounted(dt, gp);
@@ -337,6 +406,7 @@ class PlayerController {
     if (this._faceCam > 0) this._faceCam -= dt;
     if (this._faceAim > 0) this._faceAim -= dt;
     if (this._coldNoteCd > 0) this._coldNoteCd -= dt;
+    if (this._wheelCd > 0) this._wheelCd -= dt;
     if (this._sinceHurt < 999) this._sinceHurt += dt;
     if (this._sinceHit < 999) this._sinceHit += dt;
   }
@@ -385,6 +455,28 @@ class PlayerController {
     const inp = G.input;
     for (let i = 0; i < 8; i++) if (inp.pressed(PLY_DIGITS[i])) this.selectHotbar(i);
     if (inp.pressed('KeyQ')) this.toggleAmmo();
+    // v6 (§23.9): plain wheel = one hotbar step (+1 = scroll down = next slot, wraps; empty slots are not skipped).
+    // Build mode keeps the wheel for its pieces. Rate-limited: a single notch steps at once, a stream steps slowly.
+    // final fix: core turns events into notch steps (pixel streams every 100 px); notches arriving during the cooldown
+    // wait (up to 2), so a brisk flick of 3 notches on 3 frames gives 3 steps; after PLY_WHEEL_BURST steps of one
+    // gesture (free-spinning wheel) the cadence drops to PLY_WHEEL_CD_STREAM without a backlog.
+    const wh = inp.wheelStep;                    // normalised steps (the raw `wheel` only marks the gesture)
+    if (G.building && G.building.active) { this._wheelPend = 0; return; }
+    if (wh !== 0) {
+      if (this._wheelGap > PLY_WHEEL_GESTURE) this._wheelBurst = 0;
+      if (this._wheelPend !== 0 && (this._wheelPend > 0) !== (wh > 0)) this._wheelPend = 0;   // reversed: drop the backlog
+      const p = this._wheelPend + wh;
+      this._wheelPend = p > 2 ? 2 : (p < -2 ? -2 : p);
+    } else if (this._wheelGap > PLY_WHEEL_GESTURE) this._wheelPend = 0;
+    if (this._wheelPend !== 0 && this._wheelCd <= 0) {
+      const dir = this._wheelPend > 0 ? 1 : -1;
+      this._wheelPend -= dir;
+      this._wheelBurst++;
+      if (this._wheelBurst < PLY_WHEEL_BURST) this._wheelCd = PLY_WHEEL_CD;
+      else { this._wheelCd = PLY_WHEEL_CD_STREAM; this._wheelPend = 0; }
+      this.selectHotbar((this.hotbarIndex + dir + 8) % 8);
+      PLY_sfx('tick', 0.7);                          // v6: quiet click per wheel step (10-audio)
+    }
   }
 
   _refreshWeight() {
@@ -451,8 +543,16 @@ class PlayerController {
     // ── buffered intents ─────────────────────────────────────────────────────────────────────
     if (gp) {
       if (inp.pressed('Space')) this._jumpBuf = 0.14;
-      if (inp.pressed('KeyC') || inp.pressed('ControlLeft') || inp.pressed('ControlRight')) this._rollBuf = 0.18;
-    } else { this._jumpBuf = 0; this._rollBuf = 0; }
+      if (inp.pressed('KeyC')) this._rollBuf = 0.18;
+      // v6 final fix: Ctrl rolls on the release of a tap, not on the press — Ctrl + wheel is the camera zoom (§23.8),
+      // so a Ctrl hold that turned the wheel (core's ctrlWheelUsed) or lasted longer than a tap never rolls
+      const ctrl = inp.down('ControlLeft') || inp.down('ControlRight');
+      if (ctrl) this._ctrlHold = this._ctrlHold < 0 ? 0 : this._ctrlHold + dt;
+      else if (this._ctrlHold >= 0) {
+        if (this._ctrlHold <= PLY_CTRL_TAP && !inp.ctrlWheelUsed && (inp.released('ControlLeft') || inp.released('ControlRight'))) this._rollBuf = 0.18;
+        this._ctrlHold = -1;
+      }
+    } else { this._jumpBuf = 0; this._rollBuf = 0; this._ctrlHold = -1; }
 
     // ── shield / use / attack ────────────────────────────────────────────────────────────────
     this.blocking = gp && !buildMode && !this.rolling && !this.swimming && !!this.equip.shield && inp.down('Mouse2');
@@ -511,6 +611,9 @@ class PlayerController {
     if (!this.swimming) {
       const depth = WATER_LEVEL - this._ground;                 // wading through the shallows
       if (depth > 0.25) maxSp *= lerp(1, 0.55, clamp((depth - 0.25) / 0.9, 0, 1));
+      // v6: gear speed (boots, cloaks, heavy plate; clamped to −15 … +25 % by GEAR.compute) — on foot, not swimming
+      const gs = PLY_num(this.gear.speed, 0);
+      if (gs !== 0) maxSp *= 1 + clamp(gs, -0.15, 0.25);
     }
     this.sprinting = sprint;
 
@@ -785,14 +888,27 @@ class PlayerController {
     this._readMove(gp);
     const sprint = gp && this._wl > 0 && (inp.down('ShiftLeft') || inp.down('ShiftRight'));
     m.drive(dt, this._wx, this._wz, sprint);
+    const cs = G.creatures;
     if (gp) {
       if (inp.pressed('KeyE')) { inp.consume('KeyE'); this._dismount(); return; }
-      if (inp.pressed('Space')) G.creatures.mountAbility(m);
+      if (inp.pressed('Space') && cs && typeof cs.mountAbility === 'function') cs.mountAbility(m);
+    }
+    // v6 (§23.9): held Space every mounted frame (griffin glide); released while menus are open
+    if (this.mount === m && cs && typeof cs.mountAbilityHeld === 'function') cs.mountAbilityHeld(m, gp && inp.down('Space'));
+    if (gp && this.mount === m) {
       const lmbPressed = inp.pressed('Mouse0');
       if (lmbPressed) { this._useFails = 0; this._tiredTold = false; }
-      // food / drink in the hand is used from the saddle as well; anything else lets the mount strike
+      // food / drink in the hand is used from the saddle as well; v6: a held bow draws and shoots from the saddle
+      // (combat's playerAttack, Q toggles the ammo); anything else lets the mount strike
       if (!this._useHeldFood(inp) && !G.building.active && (lmbPressed || (inp.down('Mouse0') && this._useCd <= 0 && this._useFails < 3))) {
-        if (G.combat.mountAttack(m, this._tiredTold)) { this._useFails = 0; this._useCd = 0.3; }
+        const held = this.heldItem();
+        const cb = G.combat;
+        if (held && held.tool === 'bow') {
+          if (cb && cb.playerAttack(this._tiredTold)) {
+            this._useFails = 0;
+            this._useCd = Math.max(0.1, (held.cooldown > 0 ? held.cooldown : 0.5) - 0.03);
+          } else this._attackRefused();
+        } else if (cb && cb.mountAttack(m, this._tiredTold)) { this._useFails = 0; this._useCd = 0.3; }
         else this._attackRefused();
       }
     }
@@ -940,7 +1056,7 @@ class PlayerController {
     // drains
     let hr = PLY_HUNGER_RATE, tr = PLY_THIRST_RATE;
     if (this.sprinting || (this.swimming && this.speed > 0.6)) { hr *= 1.3; tr *= 1.5; }
-    if (this.cold) hr *= 1.25;
+    if (this.cold) hr *= 1 + 0.25 * this._coldK;                   // v6: scaled by the missing cold protection (old: × 1.25)
     // tavern fare (skald's stew): G.craft.survivalDrainMult() < 1 while the buff lasts
     const cr = G.craft;
     if (cr && typeof cr.survivalDrainMult === 'function') {
@@ -956,9 +1072,11 @@ class PlayerController {
     this._coldTimer -= dt;
     if (this._coldTimer <= 0) {
       this._coldTimer = 0.5;
-      const body = this.equip.body ? ITEMS[this.equip.body] : null;
-      const warm = !!(body && body.warm) || G.building.isWarmAt(pos);
-      const cold = !!w.temperatureCold(pos.x, pos.z) && !warm;
+      // v6 (§23.9): cold protection of the gear (fur armour alone = 1.0 = the old "warm"); a fire within reach warms fully
+      const coldRes = this._coldRes();
+      const fire = !!G.building.isWarmAt(pos);
+      const cold = !!w.temperatureCold(pos.x, pos.z) && !fire && coldRes < 1;
+      this._coldK = cold ? clamp(1 - coldRes, 0, 1) : 0;
       if (cold && !this.cold && this._coldNoteCd <= 0) {
         this._coldNoteCd = 90;
         PLY_notify('Dir ist kalt. Wärme dich an einem Feuer oder trage Fell.', 'warn');
@@ -993,7 +1111,7 @@ class PlayerController {
       if (this._warnThirst <= 0) { this._warnThirst = 12; PLY_notify('Du verdurstest!', 'warn'); }
     } else this._warnThirst = 0;
     if (this.freezing) {
-      dmg += 0.6 * dt;
+      dmg += 0.6 * this._coldK * dt;                              // v6: × missing cold protection
       this._warnCold -= dt;
       if (this._warnCold <= 0) { this._warnCold = 14; PLY_notify('Du erfrierst! Die Tundranacht ist gnadenlos.', 'warn'); }
     } else this._warnCold = 0;
@@ -1011,7 +1129,20 @@ class PlayerController {
       this.hp = Math.min(this.attr.maxHp, this.hp + rate * dt);
       this.hunger = Math.max(0, this.hunger - rate * dt * 0.06);
     }
+    // v6: gear life regeneration (emerald gem) — per second while alive and neither starving nor parched, also right after a hit
+    const ghr = PLY_num(this.gear.hpRegen, 0);
+    if (ghr > 0 && !this.dead && this.hp > 0 && this.hunger > 0 && this.thirst > 0 && this.hp < this.attr.maxHp) {
+      this.hp = Math.min(this.attr.maxHp, this.hp + ghr * dt);
+    }
     if (this.hp > this.attr.maxHp) this.hp = this.attr.maxHp;
+  }
+
+  // v6: cold protection 0..∞ (1 = fully warm) from the gear cache; without a cache the v5 rule (warm body armour)
+  _coldRes() {
+    const g = this.gear;
+    if (PLY_hasGear() && g && typeof g.cold === 'number' && g.cold === g.cold) return g.cold > 0 ? g.cold : 0;
+    const body = this.equip.body ? ITEMS[this.equip.body] : null;
+    return body && body.warm ? 1 : 0;
   }
 
   _updateStamina(dt) {
@@ -1019,7 +1150,10 @@ class PlayerController {
     if (this.stamina > max) this.stamina = max;
     if (this._stamDelay <= 0 && this.stamina < max && !this.swimming && !this.rolling && !(this.sprinting && !this.mount)) {
       let r = 12 + max * 0.05;
-      if (this.cold) r *= 0.6;
+      // v6: gear regeneration bonus (clamped ≥ −50 % by GEAR.compute); cold costs up to 40 % (old: × 0.6)
+      const gsr = PLY_num(this.gear.staminaRegen, 0);
+      if (gsr !== 0) r *= 1 + Math.max(-0.5, gsr);
+      if (this.cold) r *= 1 - 0.4 * this._coldK;
       if (this.hunger <= 0 || this.thirst <= 0) r *= 0.4;
       if (this.blocking) r *= 0.4;
       if (!this.onGround) r *= 0.5;
@@ -1215,7 +1349,7 @@ class PlayerController {
     const list = w.nodesNear(ox + dx * half, oz + dz * half, half + 3.2, this._camNodes);
     for (let i = 0; i < list.length; i++) {
       const n = list[i];
-      if (n.type !== 'rock' && n.type !== 'iron') continue;
+      if (!PLY_isRockNode(n.type)) continue;                       // v6: every stone / ore vein (GEAR.mineNode)
       // boulder ≈ sphere sunk into the ground (same proxy the arrows use)
       const r = n.radius * 0.95;
       const mx = ox - n.pos.x, my = oy - (n.pos.y + n.radius * 0.35), mz = oz - n.pos.z;
@@ -1265,7 +1399,9 @@ class PlayerController {
       const s = clamp(PLY_num(inp.sensitivity, 1) || 1, PLY_SENS_MIN, PLY_SENS_MAX);
       this.camYaw = PLY_wrapAngle(this.camYaw - inp.mouseDX * PLY_SENS * s);
       this.camPitch = clamp(this.camPitch + inp.mouseDY * PLY_SENS * s, PLY_PITCH_MIN, PLY_PITCH_MAX);
-      if (inp.wheel !== 0 && !G.building.active) this.zoom = clamp(this.zoom + inp.wheel * 0.1, 0.6, 1.8);
+      // v6 (§23.9): zoom = Ctrl / Meta + wheel and trackpad pinch (core's wheelZoom); the plain wheel steps the hotbar
+      const wz = PLY_num(inp.wheelZoom, 0);
+      if (wz !== 0 && !G.building.active) this.zoom = clamp(this.zoom + wz * 0.1, 0.6, 1.8);
     }
 
     // ── rig for the current stance ───────────────────────────────────────────────────────────
@@ -1420,6 +1556,13 @@ class PlayerController {
     return s ? (ITEMS[s.id] || null) : null;
   }
 
+  // v6: the live slot object of the selected hotbar slot (with up / gem) or null — read only
+  heldSlot() {
+    const inv = G.inv;
+    const s = inv && inv.slots ? inv.slots[this.hotbarIndex] : null;
+    return s || null;
+  }
+
   selectHotbar(i) {
     i = Math.floor(PLY_num(i, 0));
     if (i < 0) i = 0; else if (i > 7) i = 7;
@@ -1427,6 +1570,7 @@ class PlayerController {
     this.hotbarIndex = i;
     this._eqDirty = true;
     this._useCd = 0.15;
+    if (this.model) this._updateGear(true);            // v6: a held weapon's gem counts at once
     G.events.emit('hotbarChanged', i);
   }
 
@@ -1521,50 +1665,210 @@ class PlayerController {
     return true;
   }
 
+  // v6 (§23.9): any of the 7 slots (GEAR.slotOf). The worn piece goes back into the freed slot i with its up / gem;
+  // the new piece's instance data moves into equipMeta[slot].
   equipFromInventory(slotIndex) {
-    const inv = G.inv, s = inv.slots[slotIndex];
+    const inv = G.inv;
+    const i = Math.floor(PLY_num(slotIndex, -1));
+    const s = i >= 0 && inv.slots && i < inv.slots.length ? inv.slots[i] : null;
     if (!s) return false;
-    const it = ITEMS[s.id];
-    if (!it) return false;
-    let slot = null;
-    if (it.type === 'shield') slot = 'shield';
-    else if (it.type === 'armor' && (it.slot === 'body' || it.slot === 'head')) slot = it.slot;
-    if (!slot) return false;
-    const old = this.equip[slot];
-    const taken = inv.removeAt(slotIndex, 1);
+    const slot = PLY_slotOf(s.id);
+    if (!slot || !Object.prototype.hasOwnProperty.call(this.equip, slot)) return false;
+    const old = this.equip[slot] || null;
+    const om = this.equipMeta[slot];
+    const oldUp = om ? om.up | 0 : 0, oldGem = om && om.gem ? om.gem : null;
+    const taken = inv.removeAt(i, 1);
     if (!taken) return false;
-    if (old) {
-      if (!inv.slots[slotIndex]) {
-        inv.slots[slotIndex] = { id: old, count: 1 };             // straight swap
-        G.events.emit('invChanged', inv);
-      } else if (inv.add(old, 1) > 0) {
-        inv.slots[slotIndex].count += 1;                          // no room for the old piece → undo
-        G.events.emit('invChanged', inv);
-        PLY_notify('Inventar voll', 'warn');
-        return false;
+    if (old && ITEMS[old]) {
+      const back = { id: old, count: 1 };
+      if (oldUp > 0) back.up = oldUp;
+      if (oldGem) back.gem = oldGem;
+      // slot i was just freed (gear is stack 1) → always fits; a test-made stack of several pieces keeps i occupied
+      const okPut = typeof inv.putAt === 'function' ? inv.putAt(i, back) : false;
+      if (!okPut) {
+        const left = typeof inv.addSlot === 'function' ? inv.addSlot(back) : inv.add(old, 1);
+        if (left > 0) {
+          // no room for the old piece → undo (the rest of the stack still sits in slot i)
+          if (inv.slots[i] && inv.slots[i].id === taken.id) inv.slots[i].count += 1;
+          else if (typeof inv.putAt === 'function') inv.putAt(i, taken);
+          else inv.slots[i] = taken;
+          if (typeof inv.touch === 'function') inv.touch(); else G.events.emit('invChanged', inv);
+          PLY_notify('Inventar voll', 'warn');
+          return false;
+        }
       }
     }
     this.equip[slot] = taken.id;
+    PLY_cleanInto(this.equipMeta[slot], taken.id, taken.up, taken.gem);
+    { const gt = ITEMS[taken.id] && ITEMS[taken.id].gearTier; PLY_sfx(PLY_EQUIP_SND[gt] || 'equip_leather', 0.8); }   // v6: per armour class
     this._eqDirty = true;
+    this._updateGear(true);                         // P.gear is current right after the call
     this._coldTimer = 0;
     G.events.emit('equipChanged', slot);
     return true;
   }
 
   unequip(slot) {
-    if (slot !== 'body' && slot !== 'head' && slot !== 'shield') return false;
+    if (PLY_SLOTS.indexOf(slot) < 0) return false;
     const id = this.equip[slot];
     if (!id) return false;
-    if (ITEMS[id] && G.inv.add(id, 1) > 0) {
-      PLY_notify('Inventar voll', 'warn');
-      return false;
+    const meta = this.equipMeta[slot];
+    if (ITEMS[id]) {
+      const inv = G.inv;
+      if (inv.freeSlots() < 1) {
+        PLY_notify('Inventar voll', 'warn');
+        return false;
+      }
+      const s = { id, count: 1 };
+      if (meta && (meta.up | 0) > 0) s.up = meta.up | 0;
+      if (meta && meta.gem) s.gem = meta.gem;
+      const left = typeof inv.addSlot === 'function' ? inv.addSlot(s) : inv.add(id, 1);
+      if (left > 0) {
+        PLY_notify('Inventar voll', 'warn');
+        return false;
+      }
     }
     this.equip[slot] = null;
+    if (meta) { meta.up = 0; meta.gem = null; }
     if (slot === 'shield') this.blocking = false;
     this._eqDirty = true;
+    this._updateGear(true);                         // P.gear is current right after the call
     this._coldTimer = 0;
     G.events.emit('equipChanged', slot);
     return true;
+  }
+
+  // v6: the worn piece of a slot as a fresh slot-like object (UI only) or null
+  equipItem(slot) {
+    const id = Object.prototype.hasOwnProperty.call(this.equip, slot) ? this.equip[slot] : null;
+    if (!id) return null;
+    const out = { id, count: 1 };
+    const m = this.equipMeta[slot];
+    if (m && (m.up | 0) > 0) out.up = m.up | 0;
+    if (m && m.gem) out.gem = m.gem;
+    return out;
+  }
+
+  // v6: instance data of a worn piece (smith service); validated through GEAR.cleanInst. false: empty / unknown slot.
+  setEquipMeta(slot, up, gem) {
+    if (PLY_SLOTS.indexOf(slot) < 0) return false;
+    const id = this.equip[slot];
+    if (!id || !ITEMS[id]) return false;
+    PLY_cleanInto(this.equipMeta[slot], id, up, gem);
+    this._eqDirty = true;
+    this._updateGear(true);                         // P.gear is current right after the call
+    G.events.emit('equipChanged', slot);
+    return true;
+  }
+
+  // v6: carried weight = the inventory (worn gear does not count, v1 rule)
+  carryWeight() {
+    const inv = G.inv;
+    const w = inv && typeof inv.weight === 'function' ? inv.weight() : 0;
+    return w === w ? w : 0;
+  }
+
+  // v6 (§23.9): drops n items (default: the whole stack) of inventory slot invIdx as a loot bag (G.world.dropBag).
+  // → { ok, reason } (German reason; '' when ok or silent). Refusals are notified by the calling UI.
+  dropItem(invIdx, n = Infinity) {
+    const inv = G.inv;
+    const idx = Math.floor(PLY_num(invIdx, -1));
+    const s = inv && inv.slots && idx >= 0 && idx < inv.slots.length ? inv.slots[idx] : null;
+    if (!s || !ITEMS[s.id]) return { ok: false, reason: 'Kein Gegenstand.' };
+    if (this.dead) return { ok: false, reason: '' };
+    if (this.boat) return { ok: false, reason: 'Vom Boot aus kannst du nichts abwerfen.' };
+    if (this.swimming) return { ok: false, reason: 'Im Wasser kannst du nichts abwerfen.' };
+    let cnt = n === Infinity ? Infinity : Math.floor(PLY_num(n, Infinity));
+    if (!(cnt >= 1)) return { ok: false, reason: 'Kein Gegenstand.' };
+    const w = G.world;
+    if (!w || typeof w.dropBag !== 'function') return { ok: false, reason: 'Hier kannst du nichts abwerfen.' };
+    // where: 0.9 m in front of the player, or 0.6 m beside the ridden animal's flank (right side)
+    const m = this.mount, pos = this.pos;
+    let x, z, refY;
+    if (m && m.pos) {
+      const yaw = PLY_num(m.yaw, this.yaw);
+      const r = clamp(m.model && m.model.radius > 0 ? m.model.radius : (m.def && m.def.radius > 0 ? m.def.radius : 0.7), 0.3, 2.5);
+      const d = r + PLY_DROP_FLANK;
+      x = m.pos.x - Math.cos(yaw) * d; z = m.pos.z + Math.sin(yaw) * d;
+      refY = PLY_num(m.pos.y, pos.y);
+    } else {
+      x = pos.x + Math.sin(this.yaw) * PLY_DROP_FRONT; z = pos.z + Math.cos(this.yaw) * PLY_DROP_FRONT;
+      refY = pos.y;
+    }
+    // v6 final fix: never through a wall / closed door — the drop point is pulled back to 0.35 m in front of the
+    // first structure surface between the body and the drop point (else the player's / mount's feet)
+    {
+      const ox = m && m.pos ? m.pos.x : pos.x, oz = m && m.pos ? m.pos.z : pos.z;
+      const ddx = x - ox, ddz = z - oz, dl = Math.sqrt(ddx * ddx + ddz * ddz);
+      const bl = G.building;
+      if (dl > 1e-3 && bl && typeof bl.raycast === 'function') {
+        let t = Infinity;
+        try { t = bl.raycast(ox, refY + 0.6, oz, ddx / dl, 0, ddz / dl, dl + 0.35, 0, 0.5); } catch (e) { t = Infinity; }
+        if (t < dl + 0.35) {
+          const k = Math.max(0, t - 0.35) / dl;
+          x = ox + ddx * k; z = oz + ddz * k;
+        }
+      }
+    }
+    x = clamp(PLY_num(x, pos.x), -PLY_WORLD_LIMIT, PLY_WORLD_LIMIT);
+    z = clamp(PLY_num(z, pos.z), -PLY_WORLD_LIMIT, PLY_WORLD_LIMIT);
+    const fh = this._floorHit;
+    const y = this._groundAt(x, z, refY + 0.5);                   // max(terrain, building floor)
+    this._floorHit = fh;
+    const taken = inv.removeAt(idx, cnt);
+    if (!taken) return { ok: false, reason: 'Kein Gegenstand.' };
+    let bag = null;
+    try { bag = w.dropBag(x, y, z, [taken]); } catch (e) { bag = null; }
+    if (!bag) {
+      // the world refused: everything goes back where it was
+      const okPut = typeof inv.putAt === 'function' && inv.putAt(idx, taken);
+      if (!okPut) {
+        if (typeof inv.addSlot === 'function') inv.addSlot(taken); else inv.add(taken.id, taken.count);
+      }
+      return { ok: false, reason: 'Hier kannst du nichts abwerfen.' };
+    }
+    PLY_sfx('drop', 0.8);
+    const name = typeof itemName === 'function' ? itemName(taken.id) : (ITEMS[taken.id].name || taken.id);
+    const up = taken.up | 0;
+    PLY_notify('Abgeworfen: ' + (taken.count > 1 ? taken.count + '× ' : '') + name + (up > 0 ? ' +' + up : ''), 'item');
+    return { ok: true, reason: '', bag };
+  }
+
+  // v6 (§23.9): recomputes the gear cache. When the loadout signature changed: G.craft.syncPlayerStats() and, if
+  // `emit`, 'gearChanged' (payload this.gear). Returns whether the signature changed.
+  _updateGear(emit) {
+    this._gearDirty = false;
+    if (!PLY_hasGear() || typeof GEAR.compute !== 'function') return false;
+    const held = this.heldSlot();
+    try { GEAR.compute(this.equip, this.equipMeta, held, this.gear); } catch (e) { return false; }
+    const sig = this._gearSignature(held);
+    if (sig === this._gearSig) return false;
+    this._gearSig = sig;
+    this._coldTimer = 0;
+    this._weightDirty = true;
+    this._syncStats();
+    if (emit) G.events.emit('gearChanged', this.gear);
+    return true;
+  }
+
+  // 7 × id/up/gem + the held item's id/up/gem (its count does not change any stat). Only built on a recompute.
+  _gearSignature(held) {
+    let s = '';
+    for (let i = 0; i < PLY_SLOTS.length; i++) {
+      const k = PLY_SLOTS[i], m = this.equipMeta[k];
+      s += (this.equip[k] || '') + ':' + (m ? m.up | 0 : 0) + ':' + (m && m.gem ? m.gem : '') + '|';
+    }
+    if (held) s += held.id + ':' + (held.up | 0) + ':' + (held.gem || '');
+    return s;
+  }
+
+  _syncStats() {
+    const cr = G.craft;
+    if (!cr) return;
+    try {
+      if (typeof cr.syncPlayerStats === 'function') cr.syncPlayerStats();
+      else if (typeof cr._syncPlayerStats === 'function') cr._syncPlayerStats();
+    } catch (e) { /* crafting not initialised yet: it syncs itself on init / 'loaded' */ }
   }
 
   // Raw damage (after all reductions). Handles hit feedback and death. opts.noHit (fall damage): pauses the
@@ -1759,6 +2063,7 @@ class PlayerController {
     this.stamina = this.attr.maxStamina;
     this.exhausted = false; this.rolling = false; this.blocking = false; this.sprinting = false; this.sliding = false;
     this.swimming = false; this.drowning = false; this.freezing = false; this.cold = false; this.aiming = false;
+    this._coldK = 0;
     this.onGround = true;
     this._slope = 0;
     this._spawnProt = 3;
@@ -1888,12 +2193,20 @@ class PlayerController {
       this._eqStaffInit = true;
       this.model.setStaff(staff);
     }
-    const eq = this.equip, st = this._eqState;
-    const body = eq.body || null, head = eq.head || null, shield = eq.shield || null;
-    if (this._eqInit && st.hand === hand && st.body === body && st.head === head && st.shield === shield) return;
-    st.hand = hand; st.body = body; st.head = head; st.shield = shield;
+    // v6 (§23.9): all 7 slots + upgrade levels; field-by-field compare (no allocation), the model is touched on change only
+    const eq = this.equip, st = this._eqState, up = st.up;
+    let same = this._eqInit && st.hand === hand;
+    for (let i = 0; i < PLY_SLOTS.length; i++) {
+      const k = PLY_SLOTS[i];
+      const id = eq[k] || null;
+      const m = this.equipMeta[k];
+      const u = id && m ? clamp(m.up | 0, 0, 5) : 0;
+      if (st[k] !== id || up[k] !== u) { same = false; st[k] = id; up[k] = u; }
+    }
+    if (same) return;
+    st.hand = hand;
     this._eqInit = true;
-    this.model.setEquipment(st);
+    if (typeof this.model.setEquipment === 'function') this.model.setEquipment(st);
   }
 
   // Extension: move the player somewhere (debug / scripted events). Lands on the ground, camera snaps.
@@ -2056,14 +2369,31 @@ class PlayerController {
     const p = this.pos, m = this.mount, b = this.boat, a = this.attr, e = this.equip;
     // while riding, the saved position is the animal's spot on the ground (the seat is up in the air)
     const sx = m && m.pos ? m.pos.x : p.x, sy = m && m.pos ? m.pos.y : p.y, sz = m && m.pos ? m.pos.z : p.z;
-    return {
+    // v6: 7 slots (item ids) + equipMeta with only the non-default slots (omitted when there is none)
+    const equip = {};
+    let meta = null;
+    for (let i = 0; i < PLY_SLOTS.length; i++) {
+      const k = PLY_SLOTS[i];
+      const id = e[k] || null;
+      equip[k] = id;
+      const em = this.equipMeta[k];
+      if (!id || !em) continue;
+      const u = em.up | 0, g = em.gem || null;
+      if (u > 0 || g) {
+        const o = {};
+        if (u > 0) o.up = u;
+        if (g) o.gem = g;
+        (meta || (meta = {}))[k] = o;
+      }
+    }
+    const out = {
       v: 1,
       pos: [PLY_num(sx, 0), PLY_num(sy, 0), PLY_num(sz, 0)],
       yaw: PLY_num(this.yaw, 0), camYaw: PLY_num(this.camYaw, 0), camPitch: PLY_num(this.camPitch, 0.24), zoom: PLY_num(this.zoom, 1),
       hp: this.hp, stamina: this.stamina, hunger: this.hunger, thirst: this.thirst,
       mana: Math.round(PLY_num(this.mana, 0) * 10) / 10,
       attr: { maxHp: a.maxHp, maxStamina: a.maxStamina, melee: a.melee, carry: a.carry },
-      equip: { body: e.body || null, head: e.head || null, shield: e.shield || null },
+      equip,
       hotbarIndex: this.hotbarIndex,
       ammoType: this.ammoType,
       spawn: this.spawn && PLY_num(this.spawn.x, null) !== null && PLY_num(this.spawn.z, null) !== null
@@ -2072,6 +2402,8 @@ class PlayerController {
       mountId: m && m.id !== undefined ? m.id : null,
       boatId: b && b.id !== undefined ? b.id : null
     };
+    if (meta) out.equipMeta = meta;
+    return out;
   }
 
   deserialize(d) {
@@ -2084,6 +2416,7 @@ class PlayerController {
     this.vel.set(0, 0, 0);
     this.rolling = false; this.blocking = false; this.sprinting = false; this.sliding = false; this.aiming = false;
     this.swimming = false; this.drowning = false; this.exhausted = false; this.cold = false; this.freezing = false;
+    this._coldK = 0; this._wheelCd = 0; this._wheelGap = 1; this._wheelPend = 0; this._wheelBurst = 0; this._ctrlHold = -1;
     this.invulnerable = false; this.dead = false;
     this._iframes = 0; this._spawnProt = 0; this._stamDelay = 0; this._sinceHurt = 99; this._sinceHit = 99; this._useCd = 0.3; this._eatCd = 0;
     this._jumpBuf = 0; this._rollBuf = 0; this._rollCd = 0; this._coyote = 0; this._faceCam = 0; this._plunge = 0;
@@ -2111,15 +2444,26 @@ class PlayerController {
     // ── equipment / hotbar ───────────────────────────────────────────────────────────────────
     const de = d.equip && typeof d.equip === 'object' ? d.equip : {};
     const e = this.equip;
-    const bi = ITEMS[de.body], hi = ITEMS[de.head], si = ITEMS[de.shield];
-    e.body = bi && bi.type === 'armor' && bi.slot === 'body' ? de.body : null;
-    e.head = hi && hi.type === 'armor' && hi.slot === 'head' ? de.head : null;
-    e.shield = si && si.type === 'shield' ? de.shield : null;
+    // v6: 7 slots; an id is accepted only in its own slot; meta through GEAR.cleanInst; missing keys → empty
+    // (v1–v5 saves: body / head / shield load unchanged, no equipMeta → +0, no gem)
+    const dmeta = d.equipMeta && typeof d.equipMeta === 'object' ? d.equipMeta : {};
+    for (let i = 0; i < PLY_SLOTS.length; i++) {
+      const k = PLY_SLOTS[i];
+      const id = typeof de[k] === 'string' && PLY_slotOf(de[k]) === k ? de[k] : null;
+      e[k] = id;
+      const sm = dmeta[k] && typeof dmeta[k] === 'object' ? dmeta[k] : null;
+      PLY_cleanInto(this.equipMeta[k], id, sm ? sm.up : 0, sm ? sm.gem : null);
+    }
     this.hotbarIndex = clamp(Math.floor(PLY_num(d.hotbarIndex, 0)), 0, 7);
     this.ammoType = d.ammoType === 'tranq_arrow' ? 'tranq_arrow' : 'arrow';
     const ds = d.spawn;
     this.spawn = ds && PLY_num(ds.x, null) !== null && PLY_num(ds.z, null) !== null ? { x: ds.x, z: ds.z } : null;
     this.zoom = clamp(PLY_num(d.zoom, 1), 0.6, 1.8);
+    // v6: gear cache at once (no 'gearChanged' before 'loaded'), then the crafting stat sync (maxStamina / carry incl.
+    // gear) — crafting restored itself before the inventory and the player, so it still had the old loadout
+    this._gearSig = null;
+    this._updateGear(false);
+    this._gearDirty = false;
 
     // ── position ─────────────────────────────────────────────────────────────────────────────
     const sp = w.spawnPoint;
@@ -2166,6 +2510,9 @@ class PlayerController {
     if (this.hp > a.maxHp) this.hp = a.maxHp;
     if (this.stamina > a.maxStamina) this.stamina = a.maxStamina;
     this._clampMana();                                 // v5: G.magic is restored now → pending fill / cap with the real maxMana()
+    // v6: every system is restored → tell listeners (magic, UI) about the loaded gear once
+    this._updateGear(false);
+    try { G.events.emit('gearChanged', this.gear); } catch (e) { /* a listener failed: the next change re-emits */ }
     this._weightDirty = true;
     this._eqDirty = true;
     if (!this.swimming && !this.dead) {

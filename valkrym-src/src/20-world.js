@@ -130,6 +130,29 @@ const WLD_CHEST_REFILL = 2;
 const WLD_CHEST_GUARD_R2 = 900;
 const WLD_CHEST_LOCK_R = 30;              // final fix: living guards within 30 m of their chest keep it shut (lure them away or slay them)
 const WLD_SOCKET_RUNES = ['rune_thunder', 'rune_frost', 'rune_soul'];
+// v6 (CONTRACT §23.12): ore veins, loot bags, treasure loot. The ore table lives in core (`ORES`, §23.6); WLD_ORE_DEF is
+// a verbatim copy used only while core does not provide it yet (placement must stay deterministic either way).
+const WLD_ORE_TYPES = ['ore_copper', 'ore_tin', 'ore_silver', 'ore_rune'];
+const WLD_ORE_SEED = 9173;
+const WLD_ORE_DEF = {
+  rock:       { tier: 1, name: 'Felsen', ore: null },
+  iron:       { tier: 1, name: 'Eisenader', ore: 'iron_ore' },
+  ore_copper: { tier: 1, name: 'Kupferader', ore: 'copper_ore', hp: 100, rate: 0.10, kill: 3, stone: 0.04, gem: null,
+                count: 45, s: [0.9, 1.4], band: 0xc8733a, patina: 0x4f9a7a, xp: [2, 8], skill: [3, 10] },
+  ore_tin:    { tier: 1, name: 'Zinnader', ore: 'tin_ore', hp: 100, rate: 0.10, kill: 3, stone: 0.04, gem: null,
+                count: 35, s: [0.9, 1.4], band: 0xb9c0c4, patina: 0x8a8f94, xp: [2, 8], skill: [3, 10] },
+  ore_silver: { tier: 2, name: 'Silberader', ore: 'silver_ore', hp: 150, rate: 0.07, kill: 2, stone: 0.03, gem: { hit: 0.03, kill: 0.25 },
+                count: 30, s: [0.95, 1.5], band: 0xe8f0ff, patina: 0x9aa6b8, xp: [3, 12], skill: [3, 14] },
+  ore_rune:   { tier: 3, name: 'Runenerzader', ore: 'rune_ore', hp: 220, rate: 0.05, kill: 2, stone: 0.02, gem: { hit: 0.05, kill: 0.40 },
+                count: 18, s: [1.0, 1.6], band: 0x5a8cff, patina: 0x1d2a55, glow: 0x6fa8ff, xp: [4, 16], skill: [4, 18] }
+};
+const WLD_GEM_IDS = ['gem_ruby', 'gem_sapphire', 'gem_emerald'];
+const WLD_LEGENDARY = ['helm_jarl', 'cloak_valkyrie', 'shield_yggdrasil', 'talisman_odin'];
+const WLD_RARITY_COL = { common: '#c9ccd1', rare: '#4aa3ff', epic: '#b06cff', legendary: '#ff9d2e' };
+const WLD_RARITY_RANK = { common: 0, rare: 1, epic: 2, legendary: 3 };
+// loot bags: cap, slots per bag, despawn days, merge radius, E reach, spacing of split bags, show / update radii (m)
+const WLD_BAG = { max: 48, slots: 16, days: 3, merge2: 6.25, reach2: 3.24, bias: 0.3, dy: 2, spread: 0.7, show2: 8100, upd2: 22500,
+  bob: 0.04, bobT: 2.4, near2: 16 };
 // Terrain shaping switch: off while the v1 placement code runs (node ids / rng sequences stay bit-identical).
 const WLD_vil = { on: false };
 // Walkable decks of the harbour: bounding box + flat septuples (x0, x1, z0, z1, yA, yB, axis) — axis 0: yA at z0 → yB at
@@ -190,6 +213,43 @@ const WLD_e1 = new THREE.Euler();
 const WLD_p1 = new THREE.Vector3();
 const WLD_s1 = new THREE.Vector3();
 const WLD_ZERO_M = new THREE.Matrix4().makeScale(0, 0, 0);
+
+// v6: ore row of a node type — core's ORES (§23.6) when present, else the verbatim fallback copy above.
+function WLD_ore(type) {
+  const O = typeof ORES !== 'undefined' && ORES ? ORES[type] : null;
+  return O || WLD_ORE_DEF[type] || null;
+}
+function WLD_isOre(type) { return typeof type === 'string' && type.charCodeAt(0) === 111 && type.startsWith('ore_'); }
+// v6: per-ore mining strike (10-audio mine_<ore>; iron boulders and rock keep 'mine')
+const WLD_ORE_SND = { ore_copper: 'mine_copper', ore_tin: 'mine_tin', ore_silver: 'mine_silver', ore_rune: 'mine_rune' };
+function WLD_gemIds() { return typeof GEAR !== 'undefined' && GEAR && Array.isArray(GEAR.GEM_IDS) && GEAR.GEM_IDS.length ? GEAR.GEM_IDS : WLD_GEM_IDS; }
+function WLD_legendary() { return typeof GEAR !== 'undefined' && GEAR && Array.isArray(GEAR.LEGENDARY) && GEAR.LEGENDARY.length ? GEAR.LEGENDARY : WLD_LEGENDARY; }
+function WLD_hasInst(s) {
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.hasInst === 'function') return GEAR.hasInst(s);
+  return !!s && ((s.up | 0) > 0 || !!s.gem);
+}
+function WLD_rarity(id) {
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.rarity === 'function') return GEAR.rarity(id);
+  const d = ITEMS[id];
+  return d && d.rarity ? d.rarity : 'common';
+}
+function WLD_rarityColor(r) {
+  const T = typeof GEAR !== 'undefined' && GEAR && GEAR.RARITY_COLOR ? GEAR.RARITY_COLOR : WLD_RARITY_COL;
+  return T[r] || WLD_RARITY_COL[r] || WLD_RARITY_COL.common;
+}
+// Copy of a slot with `count` (instance data kept; validated through core when available).
+function WLD_slotCopy(s, count) {
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.slotCopy === 'function') return GEAR.slotCopy(s, count);
+  const o = { id: s.id, count };
+  if ((s.up | 0) > 0) o.up = s.up | 0;
+  if (s.gem) o.gem = s.gem;
+  return o;
+}
+// Adds slot s (count n) to inv keeping instance data where the core supports it → leftover.
+function WLD_invAdd(inv, s, n) {
+  if (typeof inv.addSlot === 'function') return inv.addSlot(n === s.count ? s : WLD_slotCopy(s, n));
+  return inv.add(s.id, n);
+}
 // onUpload callback of every world instance-matrix attribute (called by three with `this` = the attribute)
 function WLD_onMatrixUpload() { this._wldFull = false; }
 
@@ -762,6 +822,84 @@ function WLD_ironGeo() {
   return b.build();
 }
 
+// v6 (§23.12): linear vertex colour of a hex scaled so its brightest channel is `peak` (the ore texture is dark; > 1 = lit metal).
+function WLD_oreCol(hex, peak) {
+  const c = new THREE.Color(hex);
+  const m = Math.max(c.r, c.g, c.b, 1e-4);
+  return c.multiplyScalar(peak / m);
+}
+
+// v6 ore veins (generalised WLD_ironGeo): the same jittered boulder, a patina on the stone (vertex-colour patches), ore bands
+// in `band`, nuggets; each ore type has its own boulder shape and vein style. `ore_rune` also returns a crystal layer (shards
+// rendered with an unlit material by the caller). → { body, crystal|null }
+const WLD_ORE_LOOK = {
+  //           seed  body shape        scale (x, y, z)     band peak, patina peak, coverage, bands, band w/h, nuggets
+  ore_copper: { seed: 501, shape: 'dodeca', sc: [1.08, 0.78, 0.98], bandPk: 2.4, patPk: 1.25, cover: 0.34, bands: 5, bw: 0.15, bh: 0.3, nug: 12, nugR: [0.1, 0.2] },
+  ore_tin:    { seed: 523, shape: 'box',    sc: [0.82, 0.9, 0.78],  bandPk: 1.55, patPk: 1.05, cover: 0.55, bands: 3, bw: 0.26, bh: 0.36, nug: 7, nugR: [0.1, 0.18] },
+  ore_silver: { seed: 547, shape: 'icosa',  sc: [0.98, 0.95, 0.9],  bandPk: 3.0, patPk: 1.2, cover: 0.4, bands: 5, bw: 0.13, bh: 0.34, bl: 2.12, nug: 16, nugR: [0.07, 0.15] },
+  ore_rune:   { seed: 571, shape: 'dodeca', sc: [0.98, 1.0, 0.92],  bandPk: 2.6, patPk: 1.05, cover: 0.42, bands: 4, bw: 0.1, bh: 0.24, nug: 6, nugR: [0.08, 0.14] }
+};
+function WLD_oreGeo(type) {
+  const O = WLD_ore(type) || WLD_ORE_DEF.ore_copper, L = WLD_ORE_LOOK[type] || WLD_ORE_LOOK.ore_copper;
+  const b = new WLD_GeoBuilder();
+  const rng = new SeededRNG(L.seed);
+  const white = WLD_col(0xffffff);
+  const band = WLD_oreCol(O.band != null ? O.band : 0xc8733a, L.bandPk);
+  const bright = band.clone().lerp(new THREE.Color(L.bandPk, L.bandPk, L.bandPk), 0.35).multiplyScalar(1.12);
+  const patina = WLD_oreCol(O.patina != null ? O.patina : 0x777777, L.patPk);
+  const stoneBase = type === 'ore_rune' ? 0.82 : (type === 'ore_silver' ? 1.0 : 0.92);
+  let body;
+  // subdivided once (unlike iron) so the patina can form patches instead of whole faces
+  if (L.shape === 'icosa') body = new THREE.IcosahedronGeometry(1, 1);
+  else if (L.shape === 'box') body = new THREE.BoxGeometry(1.5, 1.2, 1.35, 3, 3, 3);
+  else body = new THREE.DodecahedronGeometry(1, 1);
+  WLD_jitter(body, L.shape === 'box' ? 0.15 : 0.17, L.seed + 13);
+  body.scale(L.sc[0], L.sc[1], L.sc[2]);
+  const top = L.sc[1] * (L.shape === 'box' ? 0.6 : 1);
+  // patina: blotchy patches (hash of the rounded vertex position, so shared corners agree), darker towards the ground
+  b.add(body, WLD_mat(0, 0.5, 0), white, (x, y, z, c) => {
+    const hsh = hash2(Math.round(x * 3.1 + 7), Math.round(z * 3.1 + y * 2.3), L.seed);
+    const k = smoothstep(1 - L.cover - 0.12, 1 - L.cover + 0.12, hsh);
+    c.setScalar(stoneBase).lerp(patina, k);
+    c.multiplyScalar(0.8 + 0.2 * smoothstep(-0.6, 0.6, y / top));
+  });
+  // ore bands wrapped around the boulder (glinting spots by hash)
+  for (let i = 0; i < L.bands; i++) {
+    const ry = i * (WLD_TAU / L.bands) + rng.range(0.1, 0.6), rz = rng.range(0.45, 1.05) * (i % 2 ? 1 : -1);
+    const y = 0.5 + (i - (L.bands - 1) / 2) * (0.5 / L.bands) * L.sc[1];
+    b.add(new THREE.BoxGeometry((L.bl || 1.9) * L.sc[0], L.bw, L.bh), WLD_mat(0, y, 0, rng.range(-0.15, 0.15), ry, rz), band,
+      (x, yy, z, c) => { if (hash2(Math.round(x * 9), Math.round(z * 9 + yy * 5), L.seed + 77 + i) > 0.55) c.copy(bright); });
+  }
+  // nuggets on the surface
+  for (let i = 0; i < L.nug; i++) {
+    const a = rng.range(0, WLD_TAU), e = rng.range(0.05, 1.25), r = 0.84;
+    const g = type === 'ore_silver' ? new THREE.OctahedronGeometry(rng.range(L.nugR[0], L.nugR[1]), 0)
+      : new THREE.TetrahedronGeometry(rng.range(L.nugR[0], L.nugR[1]), 0);
+    b.add(g, WLD_mat(Math.cos(a) * Math.cos(e) * r * L.sc[0], 0.5 + Math.sin(e) * r * L.sc[1] * 0.92, Math.sin(a) * Math.cos(e) * r * L.sc[2],
+      rng.range(0, 3), rng.range(0, 3), rng.range(0, 3)), i % 3 ? band : bright);
+  }
+  let crystal = null;
+  if (type === 'ore_rune') {
+    // glowing mithril shards breaking out of the top and the flanks (base dim, tip bright; drawn with an unlit material)
+    const cb = new WLD_GeoBuilder(), base = new THREE.Color(0.42, 0.5, 0.62), tip = new THREE.Color(1.15, 1.15, 1.15);
+    const crng = new SeededRNG(L.seed + 5);
+    for (let i = 0; i < 7; i++) {
+      const a = i * 0.9 + crng.range(-0.25, 0.25), up = i === 0 ? 0 : crng.range(0.35, 0.95);
+      const len = i === 0 ? 0.75 : crng.range(0.32, 0.58), w = i === 0 ? 0.15 : crng.range(0.07, 0.12);
+      const g = new THREE.OctahedronGeometry(1, 0);
+      g.scale(w, len, w * 0.85);
+      g.translate(0, len * 0.55, 0);
+      const r = i === 0 ? 0 : 0.6;
+      const px = Math.cos(a) * r * L.sc[0], pz = Math.sin(a) * r * L.sc[2], py = 0.5 + (i === 0 ? 0.62 : 0.42 - up * 0.25) * L.sc[1];
+      // tilt outwards from the boulder's centre
+      cb.add(g, WLD_mat(px, py, pz, Math.sin(a) * up, 0, -Math.cos(a) * up), base,
+        (x, y, z, c) => { c.lerp(tip, smoothstep(0.1, 1.0, y / (len * 1.1))); });
+    }
+    crystal = cb.build();
+  }
+  return { body: b.build(), crystal };
+}
+
 // Berry bush body (leafy lumps) and its berries (separate geometry so they can be hidden when picked).
 function WLD_bushGeo(narco) {
   const rng = new SeededRNG(narco ? 612 : 511);
@@ -1323,6 +1461,20 @@ class WorldGenerator {
     this._coverStamp = 0;
     this._coverDirty = false;
     this._onStructures = () => this._applyCover();
+    // v6 (§23.12): ore veins + loot bags
+    this.oreCounts = {};                  // placed veins per ore type (filled by _placeOres)
+    this._gemBuf = [];                    // res.gems of damageNode (reused)
+    this.bags = [];                       // live loot bags { id, x, y, z, day, inv, model, float } — oldest first
+    this._bagSeq = 0;
+    this._bagEvictFloor = Infinity;                      // v6 final fix: bags with a higher id are not evicted (see _newBag)
+    this._bagPool = [];                   // released bag models
+    this._bagByInv = new Map();           // bag inventory → bag (glow refresh on 'invChanged')
+    this._bagState = { near: false };     // reused model.update state
+    this._bagWarm = null;                 // shader warm-up model (init → pool after a few frames)
+    this._bagGeo = null; this._bagMat = null;   // fallback sack (only without Models.createLootBag)
+    this._interBag = null;
+    this._actBag = () => this._useBag(this._interBag);
+    this._onInvChanged = (inv) => { const b = inv ? this._bagByInv.get(inv) : null; if (b) b._dirty = true; };
     this._layout();
   }
 
@@ -1406,6 +1558,8 @@ class WorldGenerator {
     G.scene.add(this.group);
     G.events.on('structuresChanged', this._onStructures);
     G.events.on('ritualDone', this._onRitual);
+    G.events.on('invChanged', this._onInvChanged);
+    this._warmBag();
     this.ready = true;
     this._updateSky(0);
     this.initMs = performance.now() - t0;
@@ -1769,6 +1923,17 @@ class WorldGenerator {
       case 'fiber_plant':
         kind = 'fiber'; s = rng.range(0.8, 1.3); sy = s * rng.range(0.9, 1.2); hp = 5; tint = rng.range(0.85, 1.15);
         break;
+      case 'ore_copper':
+      case 'ore_tin':
+      case 'ore_silver':
+      case 'ore_rune': {                                  // v6 (§23.12): like iron, sized / hardened from the ORES row
+        const O = WLD_ore(type), sr = O && Array.isArray(O.s) ? O.s : [0.95, 1.5];
+        s = rng.range(sr[0], sr[1]); sy = s * rng.range(0.9, 1.1);
+        radius = 0.82 * s; hp = O && O.hp > 0 ? O.hp : 100;
+        rx = rng.range(-0.15, 0.15); rz = rng.range(-0.15, 0.15);
+        solid = true; tint = rng.range(0.92, 1.08);
+        break;
+      }
     }
     const node = {
       id: this.nodes.length, type, pos: new THREE.Vector3(x, WLD_terrain(x, z), z), radius, hp, maxHp: hp,
@@ -1910,6 +2075,49 @@ class WorldGenerator {
       if (fd > 0.56) return false;
       return rng.next() < (h < 6 || s < 60 ? 0.8 : 0.3);
     });
+    // v6: ore veins come strictly after every v1–v5 scatter, from their own rng → old node ids / positions stay identical
+    this._placeOres();
+  }
+
+  // v6 (CONTRACT §23.12): copper / tin on coast and hills, silver in the rocky highland, rune ore deep in the tundra.
+  // Own SeededRNG(9173); count = ORES[t].count, 6000 tries, 6 m apart; ≥ 7 m from every runestone so the chest placement
+  // that runs afterwards (_planTreasures → _isFree) finds exactly the spots it found before v6.
+  _placeOres() {
+    const rng = new SeededRNG(WLD_ORE_SEED);
+    const R = this.runestones;
+    const counts = this.oreCounts = {};
+    const place = (type, accept) => {
+      const O = WLD_ore(type), target = O && O.count > 0 ? O.count : 0;
+      let n = 0;
+      for (let t = 0; t < 6000 && n < target; t++) {
+        const x = rng.range(-475, 475), z = rng.range(-475, 475);
+        const h = WLD_terrain(x, z);
+        if (h < 0.45) continue;
+        const s = WLD_oS, nf = WLD_oNf, pm = WLD_oPm;
+        if (!accept(x, z, h, s, nf, pm)) continue;
+        if (this._isReserved(x, z, 1)) continue;
+        // never on Kattegat's ground (it would be cleared right away by _vilClearNodes and the full count is wanted)
+        if (this.inSafeZone(x, z) || WLD_vilKeep(x, z, 2)) continue;
+        let nearRune = false;
+        for (let i = 0; i < R.length && !nearRune; i++) {
+          const dx = R[i].pos.x - x, dz = R[i].pos.z - z;
+          if (dx * dx + dz * dz < 49) nearRune = true;
+        }
+        if (nearRune || !this._isFree(x, z, 6)) continue;
+        this._addNode(type, x, z, rng);
+        n++;
+      }
+      counts[type] = n;
+      return n;
+    };
+    place('ore_copper', (x, z, h, s, nf, pm) =>
+      h >= 2.5 && h <= 24 && nf < 0.4 && pm < 0.35 && (s < 90 || WLD_slope(x, z) > 0.3) && rng.next() < 0.6);
+    place('ore_tin', (x, z, h, s, nf, pm) =>
+      h >= 2.5 && h <= 24 && nf < 0.4 && pm < 0.35 && (s < 90 || WLD_slope(x, z) > 0.3) && rng.next() < 0.5);
+    place('ore_silver', (x, z, h, s, nf, pm) =>
+      (pm > 0.15 || h > 38) && h >= 18 && WLD_slope(x, z) <= 0.95 && rng.next() < 0.7);
+    place('ore_rune', (x, z, h, s, nf, pm) =>
+      nf >= 0.9 && h >= 10 && WLD_slope(x, z) <= 0.95 && rng.next() < (pm > 0.1 ? 0.9 : 0.6));
   }
 
   _instanced(geo, mat, count, cast, receive) {
@@ -1975,6 +2183,16 @@ class WorldGenerator {
     }
     for (let v = 0; v < 3; v++) def('rock' + v, WLD_rockGeo(v), Mats.get('rock'), true);
     def('iron', WLD_ironGeo(), this._ironMat, true);
+    // v6: one InstancedMesh per ore type (shared ore material, casts shadows); rune ore adds its glowing crystal layer
+    for (let i = 0; i < WLD_ORE_TYPES.length; i++) {
+      const t = WLD_ORE_TYPES[i], g = WLD_oreGeo(t);
+      if (g.crystal && !this._runeGlowMat) this._runeGlowMat = new THREE.MeshBasicMaterial({ color: (WLD_ore(t) && WLD_ore(t).glow) || 0x6fa8ff, vertexColors: true, toneMapped: false });
+      // copper keeps the rusty ore texture of iron; tin / silver / rune ore get the same material on plain rock (no rust stains)
+      if (t !== 'ore_copper' && !this._oreMat) {
+        this._oreMat = new THREE.MeshStandardMaterial({ map: Mats.texture('rock'), vertexColors: true, flatShading: true, roughness: 0.45, metalness: 0.3 });
+      }
+      def(t, g.body, t === 'ore_copper' ? this._ironMat : this._oreMat, true, g.crystal, g.crystal ? this._runeGlowMat : null);
+    }
     def('bush', bush.body, this._vegMat, true, bush.fruit, this._fruitMat);
     def('narco', narco.body, this._vegMat, true, narco.fruit, this._fruitMat);
     def('apple', apple.body, this._vegMat, true, apple.fruit, this._fruitMat);
@@ -2623,8 +2841,10 @@ class WorldGenerator {
     this._updateRunes();
     this._updateBanner();
     this._updateVillage(dt);
+    this._updateBags(dt);
     if (this._prewarm > 0 && --this._prewarm === 0) {
       for (const f of this._falls) if (!f.active) f.mesh.visible = false;
+      this._coolBag();
     }
   }
 
@@ -2749,6 +2969,7 @@ class WorldGenerator {
         dead.pop();
       }
       this._tickTreasures();
+      this._tickBags();
     }
     // hit wobble
     const sh = this._shakes;
@@ -2863,6 +3084,23 @@ class WorldGenerator {
   isWater(x, z) { return this.getHeight(x, z) < WATER_LEVEL - 0.15; }
 
   getSlope(x, z) { return WLD_slope(x, z); }
+
+  // v6 (§23.12): terrain facts of a point for spawn / placement rules → out { biome, h, nf, pm, slope, forest, coast }.
+  // h = terrain height (no decks); nf / pm / coast = the WLD_terrain side channel (north factor, peak mask, coast distance m);
+  // forest = WLD_forest (> 0.5 = forest). Fills the caller's object (no allocation when `out` is passed).
+  regionInfo(x, z, out) {
+    const o = out && typeof out === 'object' ? out : {};
+    if (!Number.isFinite(x) || !Number.isFinite(z)) {
+      o.biome = 'ocean'; o.h = -10; o.nf = 0; o.pm = 0; o.slope = 0; o.forest = 0; o.coast = 0;
+      return o;
+    }
+    const h = WLD_terrain(x, z), coast = WLD_oS, nf = WLD_oNf, pm = WLD_oPm;
+    o.forest = WLD_forest(x, z);
+    o.slope = WLD_slope(x, z);
+    o.biome = this.getBiome(x, z);
+    o.h = h; o.nf = nf; o.pm = pm; o.coast = coast;
+    return o;
+  }
 
   isNight() { return this._nightNow() > 0.5; }
 
@@ -3060,7 +3298,8 @@ class WorldGenerator {
 
   // Felled / shattered: hidden until respawn; trees leave a stump and topple away from (fromX, fromZ).
   _kill(n, fromX, fromZ, animate) {
-    n.alive = false; n.hp = 0; n.respawnAt = this.clock + WLD_TREE_RESPAWN;
+    const O = typeof ORES !== 'undefined' && ORES[n.type] ? ORES[n.type] : null;     // (final fix: silver / rune veins regrow slower)
+    n.alive = false; n.hp = 0; n.respawnAt = this.clock + (O && O.respawn > 0 ? O.respawn : WLD_TREE_RESPAWN);
     this._showNode(n, false, false);
     this._queueDead(n);
     if (n.type === 'tree' || n.type === 'apple_tree') {
@@ -3232,11 +3471,23 @@ class WorldGenerator {
     if (sh.length < 12) sh.push({ node: n, t: 0 });
   }
 
-  damageNode(node, dmg, toolType, yieldMult = 1) {
-    const res = { effective: false, destroyed: false, drops: [], sound: 'chop' };
+  // v6 (§23.12): `tier` = pickaxe tier of the tool (GEAR.pickTier; 1 stone … 4 steel). Mining nodes (rock / iron / ore_*)
+  // above that tier do nothing: `res.effective = false`, `res.tierLow = ORES[type].tier`. `res.gems` = a REUSED array of
+  // the gem ids found by this hit (also in `drops`) — read it before the next damageNode call.
+  damageNode(node, dmg, toolType, yieldMult = 1, tier = 1) {
+    const gems = this._gemBuf || (this._gemBuf = []);
+    gems.length = 0;
+    const res = { effective: false, destroyed: false, drops: [], sound: 'chop', tierLow: 0, gems };
     if (!node || !node.alive || !this.ready) return res;
     const type = node.type;
-    if (type === 'rock' || type === 'iron' || type === 'pickup_stone' || type === 'pickup_flint') res.sound = 'mine';
+    const ore = WLD_isOre(type);
+    if (type === 'rock' || type === 'iron' || ore || type === 'pickup_stone' || type === 'pickup_flint') res.sound = (ore && WLD_ORE_SND[type]) || 'mine';
+    if (ore || type === 'rock' || type === 'iron') {
+      const O = WLD_ore(type), need = O && O.tier > 1 ? O.tier : 1;
+      const have = Number.isFinite(tier) && tier > 0 ? tier : 1;
+      if (toolType === 'pick' && dmg > 0 && need > have) { res.tierLow = need; return res; }
+      if (ore) return this._mineOre(node, O, dmg, toolType, yieldMult > 0 ? +yieldMult : 1, res);
+    }
     dmg = dmg > 0 ? +dmg : 0;
     const ym = yieldMult > 0 ? +yieldMult : 1;
     const drops = res.drops;
@@ -3305,7 +3556,47 @@ class WorldGenerator {
     }
   }
 
+  // v6 (§23.6): one pick hit on an ore vein (tier already checked). Yield like iron: `_acc` → whole ore units, `_acc2` → stone;
+  // the destroying hit adds `kill × ym` ore + 1 stone. Silver / rune veins: gem roll per effective hit (`gem.hit`) and one more
+  // on the destroying hit (`gem.kill`), Math.random so tests can pin it.
+  _mineOre(node, O, dmg, toolType, ym, res) {
+    if (toolType !== 'pick' || !(dmg > 0)) return res;
+    const drops = res.drops, oreId = O.ore || 'stone';
+    const p = G.player && G.player.pos;
+    const applied = Math.min(+dmg, node.hp);
+    node.hp -= applied;
+    res.effective = true;
+    node._acc += applied * (O.rate > 0 ? O.rate : 0.1) * ym;
+    node._acc2 += applied * (O.stone > 0 ? O.stone : 0) * ym;
+    const n = Math.floor(node._acc);
+    node._acc -= n;
+    this._push(drops, oreId, n);
+    const st = Math.floor(node._acc2);
+    node._acc2 -= st;
+    this._push(drops, 'stone', st);
+    const gem = O.gem;
+    // final fix: the per-hit chance scales with the damage applied (CORE_GEM_REF_DMG = 15) — a stronger pick takes fewer
+    // hits per vein but no longer finds fewer gems
+    if (gem && Math.random() < gem.hit * applied / (typeof CORE_GEM_REF_DMG === 'number' ? CORE_GEM_REF_DMG : 15)) this._rollGem(drops, res.gems);
+    if (node.hp <= 0.001) {
+      this._push(drops, oreId, Math.max(1, (O.kill > 0 ? O.kill : 2) * ym));
+      this._push(drops, 'stone', 1);
+      if (gem && Math.random() < gem.kill) this._rollGem(drops, res.gems);
+      this._kill(node, p ? p.x : node.pos.x, p ? p.z : node.pos.z - 1, false);
+      res.destroyed = true;
+    } else this._shake(node);
+    return res;
+  }
+
+  _rollGem(drops, gems) {
+    const ids = WLD_gemIds();
+    const id = ids[Math.min(ids.length - 1, Math.floor(Math.random() * ids.length))];
+    gems.push(id);
+    this._push(drops, id, 1);
+  }
+
   // Destroys / depletes every matching node in the radius (mammoth stomp). Returns aggregated drops.
+  // v6: ore veins are never harvested this way (they need a pick of the right tier).
   harvestArea(pos, radius, types, yieldMult = 1) {
     const drops = [];
     if (!this.ready || !pos || !types) return drops;
@@ -3314,7 +3605,7 @@ class WorldGenerator {
     let anim = 0;
     for (let i = 0; i < list.length; i++) {
       const n = list[i];
-      if (types.indexOf(n.type) < 0) continue;
+      if (WLD_isOre(n.type) || types.indexOf(n.type) < 0) continue;
       switch (n.type) {
         case 'tree':
           this._push(drops, 'wood', Math.max(1, (n.hp * 0.13 + 2 + n._s * 2.5) * ym));
@@ -3427,6 +3718,14 @@ class WorldGenerator {
       const d = Math.max(0, Math.sqrt(d2) - 0.5) + (runeNear ? WLD_CHEST_RUNE_BIAS : 0);
       if (d < bestD) { bestD = d; kind = 7; this._interChest = c; }
     }
+    // v6 (§23.12) loot bags: the nearest one within 1.8 m (kind 11)
+    const bags = this.bags;
+    for (let i = 0; i < bags.length; i++) {
+      const b = bags[i], dx = b.x - px, dz = b.z - pz, d2 = dx * dx + dz * dz;
+      if (d2 > WLD_BAG.reach2 || pos.y - b.y > WLD_BAG.dy || b.y - pos.y > WLD_BAG.dy) continue;
+      const d = Math.max(0, Math.sqrt(d2) - WLD_BAG.bias);
+      if (d < bestD) { bestD = d; kind = 11; this._interBag = b; }
+    }
     // Water is everywhere around a pond / along the shore, so it must never take E away from a concrete thing:
     // a spring scores as if it were at least WLD_SPRING_BIAS away (plants, pick-ups and stations within arm's
     // reach win; wading in with nothing at hand drinks), and one the viking has no use for right now (not
@@ -3463,6 +3762,7 @@ class WorldGenerator {
     } else if (kind === 8) { out.label = '[E] Runen-Opferaltar – Seelen-Ritual'; out.action = this._actAltar; }
     else if (kind === 9) { out.label = '[E] Eyvind Runenseher – Runen-Gelehrter'; out.action = this._actScholar; }
     else if (kind === 10) { out.label = '[E] Runenportal – Runen-Dungeons'; out.action = this._actPortal; }
+    else if (kind === 11) { out.label = '[E] Beutebeutel aufheben · [Shift+E] öffnen'; out.action = this._actBag; }
     else { out.label = '[E] Schatztruhe öffnen'; out.action = this._actChest; }
     return out;
   }
@@ -4406,7 +4706,7 @@ class WorldGenerator {
     }
   }
 
-  // Loot roll of a treasure chest: silver always, with luck pelts, iron, mead, rarely a gold coin.
+  // (v5 helper; since v6 the chest always opens and overflow goes into a loot bag — kept for tools / tests.)
   // Would all non-currency entries of `loot` ([{id, count}]) fit into the player's bag together? (Money goes to the purse.)
   _lootFits(loot) {
     const slots = G.inv && G.inv.slots;
@@ -4466,30 +4766,347 @@ class WorldGenerator {
     if (r() < 0.25 && ITEMS.rune_tome) this._push(loot, 'rune_tome', 1);
     if (r() < 0.20) { const id = WLD_SOCKET_RUNES[Math.min(2, Math.floor(r() * 3))]; if (ITEMS[id]) this._push(loot, id, 1); }
     if (r() < 0.15 && ITEMS.mana_mead) this._push(loot, 'mana_mead', 1);
-    // Nothing is handed out unless every item fits: a chest opened with a full bag would lose the rest for good.
-    if (!this._lootFits(loot)) {
-      this._notify('Dein Gepäck ist voll – schaffe erst Platz, bevor du die Truhe öffnest.', 'warn');
-      this._sound('error');
-      return false;
-    }
+    // v6 (§23.12): a raw gem (30 %), rarely a legendary piece (4 %) — rolls always taken, the item only if core knows it
+    if (r() < 0.30) { const ids = WLD_gemIds(), id = ids[Math.min(ids.length - 1, Math.floor(r() * ids.length))]; if (ITEMS[id]) this._push(loot, id, 1); }
+    if (r() < 0.04) { const ids = WLD_legendary(), id = ids[Math.min(ids.length - 1, Math.floor(r() * ids.length))]; if (ITEMS[id]) this._push(loot, id, 1); }
+    // v6: the chest always opens; whatever does not fit the bag goes into a loot bag at the chest front
     c.opened = true;
     c.openedDay = this.day;
     c._anim = 4.5;
-    let text = '', left = false;
+    let text = '', rest = null;
     for (let i = 0; i < loot.length; i++) {
       const id = loot[i].id, n = loot[i].count;
       let took = 0, name = '';
       if (ITEMS[id]) { took = n - G.inv.add(id, n); name = itemName(id); }
       else if (id === 'hacksilver' && G.craft && typeof G.craft.addSilver === 'function') { G.craft.addSilver(n, { silent: true }); took = n; name = 'Hacksilber'; }
       if (took > 0) text += (text ? ', ' : '') + '+' + took + ' ' + name;
-      if (took < n && ITEMS[id]) left = true;
+      if (took < n && ITEMS[id]) (rest || (rest = [])).push({ id, count: n - took });
     }
     this._sound('chest', c.pos);
     this._notify(text || 'Die Truhe ist leer – nur Staub und alte Runen.', 'item');
-    if (left) this._notify('Dein Gepäck ist voll – ein Teil der Beute ging verloren.', 'warn');
+    if (rest) {
+      const fx = Math.sin(c._rot || 0), fz = Math.cos(c._rot || 0);
+      this.dropBag(c.pos.x + fx * 0.95, c.pos.y, c.pos.z + fz * 0.95, rest);
+      this._notify('Dein Gepäck ist voll – der Rest liegt im Beutebeutel neben der Truhe.', 'warn');
+    }
     if (G.craft && G.craft.addXP) G.craft.addXP(20);
     if (G.ui && G.ui.floatText) { WLD_v3.copy(c.pos); WLD_v3.y += 1.5; G.ui.floatText(WLD_v3, '+20 EP', '#ffd27a'); }
     return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v6 (CONTRACT §23.12): loot bags — world entities (16-slot Inventory each), max 48, gone after 3 days
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // Drops slot objects (instance data kept; currency skipped) at (x, y, z). A bag within 2.5 m with room for everything takes
+  // them; else new bag(s) (more than 16 stacks → several bags 0.7 m apart). y: ground (pier / deck / foundation aware; the
+  // given y lets a bag rest on a building floor); over water the bag floats at the sea surface. → the last bag | null
+  // (null only for invalid input: bad position, no valid item).
+  dropBag(x, y, z, items, opts) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+    if (items && !Array.isArray(items) && typeof items === 'object' && typeof items.id === 'string') items = [items];
+    if (!Array.isArray(items)) return null;
+    const list = [];
+    for (let i = 0; i < items.length; i++) {
+      const s = items[i];
+      if (!s || typeof s.id !== 'string') continue;
+      const def = ITEMS[s.id];
+      if (!def || def.type === 'currency') continue;
+      const n = Math.floor(s.count);
+      if (!(n > 0)) continue;
+      list.push(n === s.count ? s : WLD_slotCopy(s, n));
+    }
+    if (!list.length) return null;
+    // ground
+    let gy = this.getHeight(x, z);
+    const B = G.building;
+    if (B && typeof B.getFloorHeight === 'function') {
+      let f = -Infinity;
+      try { f = B.getFloorHeight(x, z, Number.isFinite(y) ? y + 0.3 : gy + 0.3); } catch (e) { f = -Infinity; }
+      if (f > gy) gy = f;
+    }
+    const float = gy < WATER_LEVEL - 0.15;
+    if (float) gy = WATER_LEVEL;
+    // merge into a nearby bag that can take everything
+    let best = null, bd = WLD_BAG.merge2;
+    for (let i = 0; i < this.bags.length; i++) {
+      const b = this.bags[i], dx = b.x - x, dz = b.z - z, d2 = dx * dx + dz * dz;
+      if (d2 > bd || Math.abs(b.y - gy) > 2.5 || !this._bagFits(b.inv, list)) continue;
+      best = b; bd = d2;
+    }
+    if (best) {
+      for (let i = 0; i < list.length; i++) WLD_invAdd(best.inv, list[i], list[i].count);
+      best.day = this.day;                               // fresh loot: the 3-day clock starts again
+      best._dirty = true;
+      if (G.events) G.events.emit('bagsChanged', best);
+      return best;
+    }
+    // new bag(s)
+    this._bagEvictFloor = this._bagSeq;                  // bags of this drop are never evicted by it
+    let bag = null, idx = 0, rest = list[0].count;
+    for (let k = 0; idx < list.length && k < WLD_BAG.max; k++) {
+      let bx = x, bz = z;
+      if (k > 0) {                                       // golden-angle spiral, ≈ 0.7 m between neighbours
+        const a = k * 2.39996, r = WLD_BAG.spread * Math.sqrt(k);
+        bx = x + Math.cos(a) * r; bz = z + Math.sin(a) * r;
+      }
+      let by = gy, bfl = float;
+      if (k > 0) {
+        const h = this.getHeight(bx, bz);
+        if (h < WATER_LEVEL - 0.15) { bfl = true; by = WATER_LEVEL; }
+        else if (float || (h >= gy - 0.6 && h <= gy + 0.6)) { bfl = false; by = h; }
+        // else: beside a floor edge / step → keep the first bag's level
+      }
+      bag = this._newBag(bx, by, bz, bfl);
+      while (idx < list.length) {
+        const s = list[idx];
+        const left = WLD_invAdd(bag.inv, s, rest);
+        if (left > 0) {
+          if (left === rest && bag.inv.isEmpty()) { idx++; rest = idx < list.length ? list[idx].count : 0; continue; }   // unplaceable
+          rest = left;
+          break;
+        }
+        idx++;
+        rest = idx < list.length ? list[idx].count : 0;
+      }
+      if (bag.inv.isEmpty()) { this._removeBag(bag, true); bag = null; }
+    }
+    this._bagEvictFloor = Infinity;
+    if (G.events) G.events.emit('bagsChanged', bag);
+    return bag || best;
+  }
+
+  // Can `inv` take every slot of `list` at once? (plain stacks top up plain stacks of the same id; instance pieces need slots)
+  _bagFits(inv, list) {
+    if (!inv || !Array.isArray(inv.slots)) return false;
+    const slots = inv.slots;
+    let free = 0;
+    for (let i = 0; i < slots.length; i++) if (!slots[i]) free++;
+    const plain = new Map();
+    let need = 0;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (WLD_hasInst(s)) need += s.count;
+      else plain.set(s.id, (plain.get(s.id) || 0) + s.count);
+    }
+    plain.forEach((count, id) => {
+      const def = ITEMS[id], stack = Math.max(1, (def && def.stack) || 1);
+      let rest = count;
+      for (let k = 0; k < slots.length && rest > 0; k++) {
+        const sl = slots[k];
+        if (sl && sl.id === id && !WLD_hasInst(sl)) rest -= Math.max(0, stack - sl.count);
+      }
+      if (rest > 0) need += Math.ceil(rest / stack);
+    });
+    return need <= free;
+  }
+
+  _newBag(x, y, z, float) {
+    if (this.bags.length >= WLD_BAG.max) {               // full: the oldest bag crumbles
+      // v6 final fix: oldest by day (a merge refreshes a bag's day), ties → lowest id; never the bag open in the
+      // bag modal, never one created by the drop that asks for room
+      const ub = G.ui && G.ui.modal === 'bag' ? G.ui.bag : null;
+      let old = null;
+      for (let i = 0; i < this.bags.length; i++) {
+        const b = this.bags[i];
+        if (b === ub || b.id > this._bagEvictFloor) continue;
+        if (!old || b.day < old.day || (b.day === old.day && b.id < old.id)) old = b;
+      }
+      if (old) {
+        this._removeBag(old, true);
+        this._notify('Ein alter Beutebeutel ist zerfallen.', 'warn');
+      }
+    }
+    const inv = new Inventory(WLD_BAG.slots);
+    const id = ++this._bagSeq;
+    const bag = { id, x, y, z, day: this.day, inv, model: null, float: !!float, _dirty: true, _glow: '', _ph: hash2(id, 17, 5) * WLD_TAU };
+    this._bagByInv.set(inv, bag);
+    this.bags.push(bag);
+    return bag;
+  }
+
+  // Removes a bag (model back to the pool). `silent`: no 'bagsChanged' (the caller emits once).
+  _removeBag(bag, silent) {
+    const i = this.bags.indexOf(bag);
+    if (i < 0) return false;
+    this.bags.splice(i, 1);
+    this._bagByInv.delete(bag.inv);
+    if (bag.model) {
+      if (bag.model.group) bag.model.group.visible = false;
+      this._bagPool.push(bag.model);
+      bag.model = null;
+    }
+    if (this._interBag === bag) this._interBag = null;
+    if (!silent && G.events) G.events.emit('bagsChanged', null);
+    return true;
+  }
+
+  // A bag model from the pool / Models.createLootBag() (fallback: a plain leather sack of this module).
+  _bagModel() {
+    let m = this._bagPool.pop() || null;
+    if (!m) {
+      if (typeof Models !== 'undefined' && Models && typeof Models.createLootBag === 'function') {
+        try { m = Models.createLootBag(); } catch (e) { m = null; }
+      }
+      if (!m || !m.group) m = this._bagFallback();
+      if (this.group) this.group.add(m.group);
+    }
+    m.group.visible = false;
+    return m;
+  }
+
+  _bagFallback() {
+    if (!this._bagGeo) {
+      const b = new WLD_GeoBuilder(), hide = WLD_col(0x6b4a2c), dark = WLD_col(0x3e2a19), rope = WLD_col(0xb59a68);
+      const sack = new THREE.SphereGeometry(0.2, 9, 7);
+      sack.scale(1, 0.95, 0.9);
+      b.add(sack, WLD_mat(0, 0.19, 0), hide, (x, y, z, c) => { if (y < -0.12) c.copy(dark); });
+      b.add(new THREE.CylinderGeometry(0.06, 0.1, 0.12, 8, 1, true), WLD_mat(0, 0.39, 0), hide);
+      b.add(new THREE.TorusGeometry(0.075, 0.018, 4, 10), WLD_mat(0, 0.37, 0, Math.PI / 2), rope);
+      b.add(new THREE.ConeGeometry(0.09, 0.08, 7, 1, true), WLD_mat(0, 0.48, 0, Math.PI), hide);
+      this._bagGeo = b.build();
+      this._bagMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    }
+    const group = new THREE.Group();
+    group.name = 'lootBag';
+    const mesh = new THREE.Mesh(this._bagGeo, this._bagMat);
+    mesh.castShadow = false; mesh.receiveShadow = true;
+    group.add(mesh);
+    return { group, setGlow: WLD_noop, update: WLD_noop };
+  }
+
+  // Shader warm-up (§21.15): one bag model drawn at a tiny scale for the first frames, then parked in the pool.
+  _warmBag() {
+    if (!this.group || this._bagWarm) return;
+    const m = this._bagModel();
+    const culled = [];
+    m.group.traverse((o) => { if (o.frustumCulled) { o.frustumCulled = false; culled.push(o); } });
+    m._wldCulled = culled;
+    if (typeof m.setGlow === 'function') { try { m.setGlow(WLD_RARITY_COL.rare); } catch (e) { /* model without glow */ } }
+    const sp = this.spawnPoint;
+    m.group.position.set(sp.x, sp.y - 3, sp.z);
+    m.group.scale.setScalar(0.001);
+    m.group.visible = true;
+    this._bagWarm = m;
+  }
+
+  _coolBag() {
+    const m = this._bagWarm;
+    if (!m) return;
+    this._bagWarm = null;
+    const culled = m._wldCulled || [];
+    for (let i = 0; i < culled.length; i++) culled[i].frustumCulled = true;
+    m._wldCulled = null;
+    m.group.scale.setScalar(1);
+    m.group.visible = false;
+    this._bagPool.push(m);
+  }
+
+  // Best rarity inside → glow colour (GEAR.RARITY_COLOR), set only on change.
+  _bagGlow(bag) {
+    bag._dirty = false;
+    const slots = bag.inv.slots;
+    let rank = -1, r = 'common';
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s) continue;
+      const rr = WLD_rarity(s.id), k = WLD_RARITY_RANK[rr] != null ? WLD_RARITY_RANK[rr] : 0;
+      if (k > rank) { rank = k; r = rr; }
+    }
+    const col = WLD_rarityColor(r);
+    if (col !== bag._glow) {
+      bag._glow = col;
+      const m = bag.model;
+      if (m && typeof m.setGlow === 'function') { try { m.setGlow(col); } catch (e) { /* ignore */ } }
+    }
+  }
+
+  // Per frame: models for live bags, visible within 90 m, bob (water: on the swell), model.update within 150 m only.
+  _updateBags(dt) {
+    const bags = this.bags;
+    if (!bags.length || !this.group) return;
+    const pl = G.player, cam = G.camera;
+    const fp = pl && pl.pos ? pl.pos : (cam ? cam.position : this.spawnPoint);
+    const st = this._bagState, w = WLD_TAU / WLD_BAG.bobT, A = WLD_BAG.bob;
+    for (let i = 0; i < bags.length; i++) {
+      const b = bags[i];
+      const dx = b.x - fp.x, dz = b.z - fp.z, d2 = dx * dx + dz * dz;
+      if (!b.model) {
+        if (d2 > WLD_BAG.upd2) continue;
+        b.model = this._bagModel();
+        b._glow = ''; b._dirty = true;
+      }
+      const g = b.model.group, vis = d2 < WLD_BAG.show2;
+      if (g.visible !== vis) g.visible = vis;
+      if (d2 > WLD_BAG.upd2) continue;
+      if (b._dirty) this._bagGlow(b);
+      if (!vis) continue;
+      const bob = Math.sin(this.clock * w + b._ph);
+      const y = b.float ? this.waveHeight(b.x, b.z) - 0.1 + A * bob : b.y + A * 0.5 * (1 + bob);
+      g.position.set(b.x, y, b.z);
+      g.rotation.set(b.float ? 0.12 * Math.sin(this.clock * 0.9 + b._ph) : 0, b._ph, 0);
+      const m = b.model;
+      if (typeof m.update === 'function') {
+        st.near = d2 < WLD_BAG.near2;
+        try { m.update(dt, this.clock, st); } catch (e) { m.update = WLD_noop; }
+      }
+    }
+  }
+
+  // Slow tick (0.5 s): bags older than 3 days crumble (silently); emptied bags go unless the bag modal shows them.
+  _tickBags() {
+    const bags = this.bags;
+    if (!bags.length) return;
+    const ui = G.ui;
+    let changed = false;
+    for (let i = bags.length - 1; i >= 0; i--) {
+      const b = bags[i];
+      if (this.day >= b.day + WLD_BAG.days || (b.inv.isEmpty() && !(ui && ui.bag === b))) {
+        this._removeBag(b, true);
+        changed = true;
+      }
+    }
+    if (changed && G.events) G.events.emit('bagsChanged', null);
+  }
+
+  // [E] picks everything up, [Shift+E] opens the bag modal (90-ui openBag).
+  _useBag(bag) {
+    if (!bag || this.bags.indexOf(bag) < 0 || !G.inv) return false;
+    const inp = G.input;
+    const shift = !!inp && typeof inp.down === 'function' && (inp.down('ShiftLeft') || inp.down('ShiftRight'));
+    if (shift && G.ui && typeof G.ui.openBag === 'function') { G.ui.openBag(bag); return true; }
+    return this.pickUpBag(bag);
+  }
+
+  // Moves every stack of the bag into the player's inventory (instance data kept) → true if anything moved.
+  pickUpBag(bag) {
+    if (!bag || !bag.inv || !G.inv) return false;
+    const inv = bag.inv, keys = [], counts = [], names = [];
+    let left = false;
+    for (let i = 0; i < inv.size; i++) {
+      const s = inv.slots[i];
+      if (!s) continue;
+      const id = s.id, up = s.up | 0, cnt = s.count;
+      const moved = inv.transferTo(G.inv, i);
+      if (moved > 0) {
+        const key = id + ':' + up, k = keys.indexOf(key);
+        if (k >= 0) counts[k] += moved;
+        else { keys.push(key); counts.push(moved); names.push(itemName(id) + (up > 0 ? ' +' + up : '')); }
+      }
+      if (moved < cnt) left = true;
+    }
+    if (keys.length) {
+      let text = '';
+      for (let k = 0; k < keys.length; k++) text += (k ? ', ' : '') + (counts[k] > 1 ? counts[k] + '× ' : '') + names[k];
+      this._sound('pickup', WLD_v3.set(bag.x, bag.y, bag.z));
+      this._notify('Aufgehoben: ' + text, 'item');
+    }
+    if (left) {
+      this._notify('Nicht alles passt ins Gepäck – der Rest bleibt im Beutel.', 'warn');
+      if (!keys.length) this._sound('error');
+    }
+    bag._dirty = true;
+    if (inv.isEmpty() && !(G.ui && G.ui.bag === bag)) this._removeBag(bag);
+    return keys.length > 0;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -4511,7 +5128,39 @@ class WorldGenerator {
       treasures.push(c.id);
       treasureDay.push(c.id, c.openedDay >= 0 ? c.openedDay : this.day);    // v5: refill bookkeeping
     }
-    return { time: this.time, day: this.day, runes, dead, fruit, treasures, treasureDay };
+    // v6 (§23.12): loot bags (≤ 48, oldest first; empty ones are not saved)
+    const bags = [];
+    for (let i = 0; i < this.bags.length && bags.length < WLD_BAG.max; i++) {
+      const b = this.bags[i];
+      if (!b.inv || b.inv.isEmpty()) continue;
+      bags.push({ x: Math.round(b.x * 100) / 100, y: Math.round(b.y * 100) / 100, z: Math.round(b.z * 100) / 100, day: b.day, inv: b.inv.serialize() });
+    }
+    return { time: this.time, day: this.day, runes, dead, fruit, treasures, treasureDay, bags };
+  }
+
+  // v6: clears every bag (models back to the pool), then restores the saved ones (missing / bad entries → none).
+  _restoreBags(list) {
+    while (this.bags.length) this._removeBag(this.bags[this.bags.length - 1], true);
+    if (!Array.isArray(list)) return;
+    for (let i = 0; i < list.length && this.bags.length < WLD_BAG.max; i++) {
+      const e = list[i];
+      if (!e || typeof e !== 'object' || !Number.isFinite(e.x) || !Number.isFinite(e.z) || !Array.isArray(e.inv)) continue;
+      // bags never hold currency (a stray entry would be paid into the wallet before the craft section loads)
+      const data = [];
+      for (let k = 0; k < e.inv.length && k < WLD_BAG.slots; k++) {
+        const s = e.inv[k];
+        const id = s && (Array.isArray(s) ? s[0] : s.id);
+        const def = typeof id === 'string' ? ITEMS[id] : null;
+        data.push(def && def.type !== 'currency' ? s : null);
+      }
+      let gy = this.getHeight(e.x, e.z);
+      const float = gy < WATER_LEVEL - 0.15 && !(Number.isFinite(e.y) && e.y > WATER_LEVEL + 0.3);
+      const y = float ? WATER_LEVEL : (Number.isFinite(e.y) ? e.y : gy);
+      const bag = this._newBag(e.x, y, e.z, float);
+      try { bag.inv.deserialize(data); } catch (err) { /* tolerate a broken entry */ }
+      bag.day = Number.isFinite(e.day) ? Math.min(this.day, Math.max(0, Math.floor(e.day))) : this.day;
+      if (bag.inv.isEmpty()) this._removeBag(bag, true);
+    }
   }
 
   deserialize(d) {
@@ -4575,6 +5224,9 @@ class WorldGenerator {
         }
       }
     }
+    // v6: loot bags (cleared first; a save without `bags` has none)
+    this._restoreBags(d && typeof d === 'object' ? d.bags : null);
+    if (G.events) G.events.emit('bagsChanged', null);
     // chest lids follow the restored state at once (no opening animation after a load)
     for (let i = 0; i < this.treasures.length; i++) {
       const c = this.treasures[i];

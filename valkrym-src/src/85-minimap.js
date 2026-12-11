@@ -72,6 +72,10 @@ const MAP_COL_RUMOR = '#ffb648';        // red-gold marker of the alpha beast a 
 const MAP_COL_RUMOR_BONE = '#ffe2a0';
 const MAP_COL_RUMOR_EDGE = '#3a0a04';
 const MAP_COL_RUMOR_EYE = '#e2301c';
+const MAP_COL_BAG = '#9a6634';          // v6 (§23.18): loot bags (leather sack)
+const MAP_COL_BAG_HI = '#c48a4c';
+const MAP_COL_BAG_EDGE = '#24140a';
+const MAP_COL_BAG_TIE = '#e2bd62';
 const MAP_COL_CHEST = '#a8652c';
 const MAP_COL_CHEST_LID = '#c98a44';
 const MAP_COL_CHEST_GOLD = '#ffd35a';
@@ -1162,6 +1166,49 @@ function MAP_chest(ctx, x, y, k) {
   ctx.fillRect(x - 0.3 * k, y - 0.4 * k, 0.6 * k, 0.8 * k);
 }
 
+// v6 (§23.18): small leather loot sack with a tied neck (world map). Centred on (x, y), ≈ 8 units tall at k = 1.
+function MAP_sack(ctx, x, y, k) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(k, k);
+  ctx.lineJoin = 'round';
+  ctx.beginPath();                                          // belly
+  ctx.moveTo(-1.5, -1.6);
+  ctx.bezierCurveTo(-4.4, -0.4, -4.6, 3.9, 0, 3.9);
+  ctx.bezierCurveTo(4.6, 3.9, 4.4, -0.4, 1.5, -1.6);
+  ctx.closePath();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = MAP_COL_BAG_EDGE;
+  ctx.stroke();
+  ctx.fillStyle = MAP_COL_BAG;
+  ctx.fill();
+  ctx.beginPath();                                          // light on the left flank
+  ctx.moveTo(-1.6, -0.6);
+  ctx.bezierCurveTo(-3.4, 0.6, -3.3, 2.6, -1.4, 3.1);
+  ctx.lineWidth = 0.8;
+  ctx.strokeStyle = MAP_COL_BAG_HI;
+  ctx.stroke();
+  ctx.beginPath();                                          // gathered neck tuft
+  ctx.moveTo(-1.4, -1.6);
+  ctx.lineTo(-2.6, -3.7);
+  ctx.lineTo(0, -2.8);
+  ctx.lineTo(2.6, -3.7);
+  ctx.lineTo(1.4, -1.6);
+  ctx.closePath();
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = MAP_COL_BAG_EDGE;
+  ctx.stroke();
+  ctx.fillStyle = MAP_COL_BAG_HI;
+  ctx.fill();
+  ctx.beginPath();                                          // bronze tie
+  ctx.moveTo(-1.8, -1.75);
+  ctx.lineTo(1.8, -1.75);
+  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = MAP_COL_BAG_TIE;
+  ctx.stroke();
+  ctx.restore();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // v4 – fog of war + world map (CONTRACT §21.4)
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1695,6 +1742,7 @@ class MinimapRenderer {
     ev.on('mountChanged', this._onDirty);
     ev.on('playerRespawned', this._onDirty);
     ev.on('playerTeleported', this._onTeleport);
+    ev.on('bagsChanged', this._onDirty);                  // v6 (§23.18): loot bags dropped / picked up / crumbled
     // the parchment for the world map is prepared on the loading screen (≈ 40 ms) rather than on the first M press
     try { this._wmTextures(); } catch (e) { /* built lazily on the first draw instead */ }
 
@@ -1911,6 +1959,7 @@ class MinimapRenderer {
     this._rimLeft = MAP_RIM_MAX;
     this._placeBadges(px, pz, k);
     this._drawPlaces(ctx, px, pz, k, radius, night, time);
+    this._drawBags(ctx, px, pz, k);
     this._drawVillage(ctx, px, pz, k, night, time);
     const threat = this._drawCreatures(ctx, px, pz, k, radius, mount, time);
     this._drawRumor(ctx, time);
@@ -2093,6 +2142,23 @@ class MinimapRenderer {
         }
       }
     }
+  }
+
+  // v6 (§23.18): loot bags (`G.world.bags`, ≤ 48) inside the visible radius as small brown dots (≈ 3 px). No rim arrows.
+  _drawBags(ctx, px, pz, k) {
+    const w = G.world, bags = w && w.bags;
+    if (!bags || !bags.length) return;
+    const C = MAP_C, edge = MAP_R_IN - 4;
+    for (let i = 0; i < bags.length; i++) {
+      const b = bags[i];
+      if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.z)) continue;
+      const dx = b.x - px, dz = b.z - pz, dp = Math.sqrt(dx * dx + dz * dz) * k;
+      if (!(dp <= edge)) continue;
+      let a = (edge - dp) / 5; a = a > 1 ? 1 : a;
+      ctx.globalAlpha = a;
+      MAP_dot(ctx, C + dx * k, C + dz * k, 1.55, MAP_COL_BAG_HI, MAP_COL_BAG_EDGE);
+    }
+    ctx.globalAlpha = 1;
   }
 
   // v2 – Kattegat. Where the two badges go this frame: the village emblem (`G.world.village`) and the marker of the
@@ -2282,6 +2348,7 @@ class MinimapRenderer {
     const C = MAP_C, edge = MAP_R_IN - 4, player = G.player;
     const range = this.wildRange, range2 = range * range;
     const pulse = (time * 1.5) % 1;
+    const EL = typeof ELEMENTALS !== 'undefined' ? ELEMENTALS : null;
     let threat = false;
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
@@ -2295,17 +2362,28 @@ class MinimapRenderer {
       if (c.tamed) {
         if (c.transient) continue;                        // v5: spirit wolves (transient summons) get no companion dot
         const dm = Math.sqrt(d2), dp = dm * k;
+        // v6 (§23.18): elementals in their form colour (ELEMENTALS[species].css — nature / rune included automatically)
+        const form = c.elem && EL ? EL[c.species] : null;
+        const col = form && typeof form.css === 'string' ? form.css : MAP_COL_TAMED;
         if (dp <= edge - 2) {
           const mx = C + dx * k, my = C + dz * k;
-          MAP_dot(ctx, mx, my, 2.5 + big, MAP_COL_TAMED, MAP_COL_TAMED_EDGE);
-          if (def && def.rideable && c.saddled) {          // a saddled mount: dark saddle pip
-            ctx.beginPath();
-            ctx.arc(mx, my, 0.95 + big * 0.3, 0, MAP_TAU);
-            ctx.fillStyle = MAP_COL_TAMED_EDGE;
-            ctx.fill();
+          if (form) {
+            ctx.lineWidth = 2.2; ctx.strokeStyle = MAP_INK;
+            ctx.beginPath(); ctx.arc(mx, my, 4.1 + big, 0, MAP_TAU); ctx.stroke();
+            ctx.lineWidth = 1.1; ctx.strokeStyle = col;
+            ctx.beginPath(); ctx.arc(mx, my, 4.1 + big, 0, MAP_TAU); ctx.stroke();
+            MAP_dot(ctx, mx, my, 2.5 + big, col, MAP_INK);
+          } else {
+            MAP_dot(ctx, mx, my, 2.5 + big, MAP_COL_TAMED, MAP_COL_TAMED_EDGE);
+            if (def && def.rideable && c.saddled) {          // a saddled mount: dark saddle pip
+              ctx.beginPath();
+              ctx.arc(mx, my, 0.95 + big * 0.3, 0, MAP_TAU);
+              ctx.fillStyle = MAP_COL_TAMED_EDGE;
+              ctx.fill();
+            }
           }
         } else {
-          this._rim(ctx, dx, dz, MAP_COL_TAMED, def && def.rideable ? 1 : 0.8);
+          this._rim(ctx, dx, dz, col, (def && def.rideable) || form ? 1 : 0.8);
         }
         continue;
       }
@@ -2973,6 +3051,18 @@ class MinimapRenderer {
         MAP_runeMark(ctx, 0, 0, rs.read ? MAP_COL_RUNE_READ : (orange ? MAP_COL_RUNE_ORANGE : MAP_COL_RUNE_BLUE));
         ctx.restore();
         drawnAt(add('runestone', 'runestone:' + (rs.id !== undefined ? rs.id : i), rs.pos.x, rs.pos.z, 'Runenstein', null));
+      }
+    }
+
+    // v6 (§23.18): loot bags — brown sack glyph, only where the fog is lifted
+    const bags = w ? w.bags : null;
+    if (bags && bags.length) {
+      for (let i = 0; i < bags.length; i++) {
+        const b = bags[i];
+        if (!b || !fin(b.x) || !fin(b.z) || !this.isRevealed(b.x, b.z)) continue;
+        nudge(this._wmX(b.x), this._wmY(b.z));
+        MAP_sack(ctx, nx, ny, g * 1.05);
+        drawnAt(add('bag', 'bag:' + (b.id !== undefined ? b.id : i), b.x, b.z, 'Beutebeutel', null));
       }
     }
 

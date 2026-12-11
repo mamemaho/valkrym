@@ -15,38 +15,43 @@ const UI_FLOAT_POOL = 28;                 // pooled floating combat texts
 const UI_TABS = ['inventory', 'craft', 'engrams', 'character', 'magic', 'companions'];
 const UI_TAB_LABEL = { inventory: 'Inventar', craft: 'Handwerk', engrams: 'Engramme', character: 'Charakter', magic: 'Runenmagie', companions: 'Gefährten' };
 const UI_TAB_ICON = { inventory: 'carry', craft: 'workbench', engrams: 'engram', character: 'xp', magic: 'rune_magic', companions: 'beastmaster' };
-const UI_TAB_SUB = { inventory: 'Ausrüstung & Vorräte', craft: 'Werkzeug, Waffen & Rüstung fertigen', engrams: 'Wissen der vier Ären',
+const UI_TAB_SUB = { inventory: 'Ausrüstung & Vorräte', craft: 'Werkzeug, Waffen & Rüstung fertigen', engrams: 'Wissen der fünf Ären',
   character: 'Attribute & Fertigkeiten', magic: 'Talente, Zauber & Runenstab', companions: 'Deine gezähmten Tiere' };
 const UI_TYPE_LABEL = { resource: 'Rohstoff', food: 'Nahrung', drink: 'Getränk', tool: 'Werkzeug', weapon: 'Waffe', ammo: 'Munition',
-  shield: 'Schild', armor: 'Rüstung', saddle: 'Sattel', currency: 'Währung', staff: 'Runenstab', rune: 'Rune', tome: 'Foliant' };
+  shield: 'Schild', armor: 'Rüstung', saddle: 'Sattel', currency: 'Währung', staff: 'Runenstab', rune: 'Rune', tome: 'Foliant',
+  gem: 'Edelstein', barding: 'Reittier-Panzerung' };
 const UI_TOOL_LABEL = { axe: 'Axt', pick: 'Spitzhacke', club: 'Keule', sword: 'Schwert', spear: 'Speer', bow: 'Bogen', torch: 'Lichtquelle' };
-const UI_SLOT_LABEL = { head: 'Kopf', body: 'Körper', shield: 'Schild' };
-const UI_SLOT_GHOST = { head: 'iron_helmet', body: 'leather_armor', shield: 'round_shield' };
-const UI_MODES = ['follow', 'stay', 'aggressive'];
+// v6 (§23.17): slot labels / ghost icons come from GEAR (7 slots); these only alias the core tables
+const UI_SLOT_LABEL = GEAR.SLOT_LABEL;
+const UI_SLOT_GHOST = GEAR.SLOT_GHOST;
+const UI_MODES = ['follow', 'stay'];
 const UI_MODE_LABEL = { follow: 'Folgen', stay: 'Bleiben', aggressive: 'Aggressiv' };
-const UI_ABILITY_LABEL = { jump: 'Sprung', roar: 'Gebrüll', stomp: 'Stampfen' };
 const UI_DIET_LABEL = { herb: 'Pflanzenfresser', meat: 'Fleischfresser' };
 const UI_STATIONS = [null, 'campfire', 'workbench', 'furnace'];
 const UI_STATION_TITLE = { campfire: ['Lagerfeuer', 'Braten & Abkochen'], workbench: ['Wikinger-Werkbank', 'Waffen, Rüstungen & Sättel'],
-  furnace: ['Schmelzofen', 'Erz zu Eisen'] };
+  furnace: ['Schmelzofen', 'Erz zu Barren'] };
 const UI_NOTE_LIFE = { item: 4.2, skill: 5.5, level: 7, tame: 6.5, warn: 5, info: 5, quest: 7.5 };
 const UI_FOOT = {
-  inventory: '<span><kbd>Klick</kbd> benutzen · anlegen · aufnehmen</span><span><kbd>Ziehen</kbd> verschieben</span><span><kbd>Shift</kbd>+<kbd>Klick</kbd> Schnellleiste ⇄ Rucksack</span><span><kbd>Rechtsklick</kbd> Stapel teilen</span>',
+  inventory: '<span><kbd>Klick</kbd> benutzen · anlegen · aufnehmen</span><span><kbd>Ziehen</kbd> verschieben</span><span><kbd>Shift</kbd>+<kbd>Klick</kbd> Schnellleiste ⇄ Rucksack</span><span><kbd>Rechtsklick</kbd> Stapel teilen</span><span><kbd>Shift</kbd>+<kbd>Rechtsklick</kbd> abwerfen</span>',
   craft: '<span><kbd>Klick</kbd> Rezept wählen</span><span><kbd>Doppelklick</kbd> sofort herstellen</span><span>Goldene Rezepte sind herstellbar</span>',
   engrams: '<span><kbd>Klick</kbd> auf ein leuchtendes Engramm erlernt es</span><span>Jede neue Stufe bringt Engrammpunkte</span>',
   character: '<span>Jede Stufe gewährt einen Attributspunkt</span><span>Fertigkeiten wachsen durch Benutzung</span>',
-  companions: '<span><kbd>F</kbd> wechselt den Befehl aller Gefährten in der Nähe</span><span><kbd>E</kbd> am Tier öffnet sein Menü</span><span><kbd>H</kbd> ruft Elementar-Gefährten</span>',
+  companions: '<span><kbd>F</kbd> Folgen / Bleiben</span><span><kbd>J</kbd> Verhalten</span><span><kbd>N</kbd> Satteltaschen</span><span><kbd>H</kbd> Elementar-Gefährten</span>',
   worldmap: '<span><kbd>Klick</kbd> auf Kattegat oder ein Bett: Schnellreise</span><span>Nicht im Kampf, im Wasser oder vom Boot aus</span><span><kbd>M</kbd> / <kbd>Esc</kbd> schließen</span>',
   ritual: '<span>Gezähmt und höchstens 12 m vor dem Altar</span><span>Der Tribut wird beim Ritual verbraucht</span><span><kbd>H</kbd> ruft Elementar-Gefährten</span>',
-  summon: '<span><kbd>1</kbd> – <kbd>4</kbd> wählen</span><span>Nur ein Gefährte kann zugleich erscheinen</span><span><kbd>H</kbd> / <kbd>Esc</kbd> schließen</span>',
+  summon: '<span><kbd>1</kbd> – <kbd>0</kbd> wählen</span><span>Nur ein Gefährte kann zugleich erscheinen</span><span><kbd>H</kbd> / <kbd>Esc</kbd> schließen</span>',
   chest: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Rechtsklick</kbd> halben Stapel</span><span><kbd>Ziehen</kbd> gezielt ablegen</span>',
-  tame: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Rechtsklick</kbd> halben Stapel</span><span><kbd>Ziehen</kbd> gezielt ablegen</span>',
+  tame: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Rechtsklick</kbd> halben Stapel</span><span>Panzerung: ins Feld ziehen oder anklicken</span><span><kbd>N</kbd> öffnet die Satteltaschen</span>',
+  bag: '<span><kbd>Klick</kbd> Stapel übertragen</span><span><kbd>Alles nehmen</kbd> leert den Beutel</span><span>Leere Beutel verschwinden</span>',
   trader: '<span><kbd>1×</kbd> verkauft ein Stück</span><span><kbd>Shift</kbd>+<kbd>Klick</kbd> oder <kbd>Alle</kbd> verkauft den ganzen Vorrat</span><span>100 Hacksilber sind eine Goldmünze</span>',
   tavern: '<span>Eine Rast füllt Leben, Ausdauer, Hunger und Durst</span><span>Met und Eintopf wirken eine Weile nach</span><span>100 Hacksilber sind eine Goldmünze</span>',
   captain: '<span>Die Drachenboote werden noch ausgerüstet</span><span>Lege Goldmünzen für die große Überfahrt zurück</span>',
   quests: '<span>Stets drei Aufträge: Jagd · Sammeln · Zähmen</span><span>Erfüllte Aufträge löst du hier am Queststein ein</span>',
   // v5 (§22.16)
   magic: '<span><kbd>Klick</kbd> Talent steigern</span><span>Zauber wählen, dann Leistenplatz klicken – oder ziehen</span><span><kbd>Z</kbd> <kbd>U</kbd> <kbd>G</kbd> <kbd>Y</kbd> wirken</span>',
+  // v6 (§23.17)
+  smith_upgrade: '<span><kbd>Klick</kbd> Stück wählen</span><span>+1 bis +5: je Stufe +8 % Rüstung bzw. Waffenschaden</span><span>Kein Fehlschlag – Barren und Gold genügen</span>',
+  smith_socket: '<span><kbd>Klick</kbd> Waffe oder Talisman wählen</span><span>Sockeln kostet 1 Goldmünze</span><span>Entfernen ist kostenlos</span>',
   scholar: '<span>Zurücksetzen kostet Goldmünzen</span><span>Runen sockelst du nur hier</span><span><kbd>Esc</kbd> schließen</span>'
 };
 // ── v2: Kattegat-Außenposten (CONTRACT §19.10). All content comes from G.craft; these are only fallbacks and UI-owned texts. ──
@@ -88,22 +93,25 @@ const UI_CONTROLS = [
   ['<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Bewegen'],
   ['<kbd>Maus</kbd>', 'Umsehen'],
   ['<kbd>Shift</kbd>', 'Sprinten / Galopp'],
-  ['<kbd>Leertaste</kbd>', 'Springen · Reittier-Fähigkeit'],
-  ['<kbd>C</kbd> / <kbd>Strg</kbd>', 'Ausweichrolle (Strg+W: nur im Vollbild sicher)'],
+  ['<kbd>Leertaste</kbd>', 'Springen · Reittier-Fähigkeit (Greif: halten = Gleitflug)'],
+  ['<kbd>C</kbd> / <kbd>Strg</kbd>', 'Ausweichrolle (Strg: kurz antippen – gehalten mit Mausrad ist es der Zoom; Strg+W nur im Vollbild sicher)'],
   ['<kbd>E</kbd>', 'Interagieren · Auf-/Absitzen'],
   ['<kbd>Linksklick</kbd>', 'Angreifen · Ernten · Benutzen'],
   ['<kbd>Rechtsklick</kbd>', 'Blocken (Schild)'],
-  ['<kbd>1</kbd> – <kbd>8</kbd>', 'Schnellleiste'],
+  ['<kbd>1</kbd> – <kbd>8</kbd> · <kbd>Mausrad</kbd>', 'Schnellleiste wählen'],
   ['<kbd>Q</kbd>', 'Munition wechseln'],
   ['<kbd>Tab</kbd> / <kbd>I</kbd>', 'Inventar · Handwerk · Engramme · Runenmagie'],
   ['<kbd>B</kbd>', 'Baumodus'],
   ['<kbd>R</kbd> · <kbd>Mausrad</kbd> / <kbd>←</kbd><kbd>→</kbd> · <kbd>X</kbd>', 'Bauteil drehen · wechseln · abreißen'],
   ['<kbd>V</kbd>', 'Schnittansicht: Dach & Wände eigener Gebäude aus-/einblenden'],
-  ['<kbd>F</kbd>', 'Gefährten: Folgen / Bleiben / Aggressiv'],
+  ['<kbd>F</kbd>', 'Gefährten: Folgen / Bleiben'],
+  ['<kbd>J</kbd>', 'Gefährten-Verhalten: Aggressiv / Neutral / Passiv'],
+  ['<kbd>N</kbd>', 'Satteltaschen des Gefährten'],
   ['<kbd>M</kbd>', 'Weltkarte · Schnellreise'],
   ['<kbd>H</kbd>', 'Elementar-Gefährten rufen / zurückschicken'],
   ['<kbd>Z</kbd> <kbd>U</kbd> <kbd>G</kbd> <kbd>Y</kbd>', 'Runenzauber der Zauberleiste wirken'],
-  ['<kbd>Mausrad</kbd>', 'Kamera-Zoom'],
+  ['<kbd>Strg</kbd> + <kbd>Mausrad</kbd>', 'Kamera-Zoom (Trackpad: zwei Finger spreizen)'],
+  ['<kbd>Alt</kbd> (halten)', 'Mauszeiger frei – Schaltflächen im HUD anklicken'],
   ['<kbd>K</kbd>', 'Ton an / aus'],
   ['<kbd>Esc</kbd>', 'Pause · Menü schließen']
 ];
@@ -113,9 +121,10 @@ const UI_SENS_MIN = 0.3, UI_SENS_MAX = 2.5;
 const UI_WM_DRAW = 0.25;                  // world map redraw period (s) while open
 const UI_FADE_T = 0.35;                   // fast-travel fade: seconds to black and back
 const UI_LIVE_V4 = 0.5;                   // ritual / summon views: live refresh period (s)
-const UI_SUMMON_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4'];
-const UI_ELEM_SPECIES = ['horse', 'wolf', 'bear', 'mammoth'];
-const UI_FORM_FALLBACK = { horse: 'Feuerross', bear: 'Frost-Bär', mammoth: 'Donner-Mammut', wolf: 'Schatten-Fenrir' };
+const UI_SUMMON_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0'];
+const UI_ELEM_SPECIES = ['horse', 'wolf', 'bear', 'mammoth', 'elk', 'sabretooth', 'panther', 'griffin', 'iceboar', 'troll'];
+const UI_FORM_FALLBACK = { horse: 'Feuerross', bear: 'Frost-Bär', mammoth: 'Donner-Mammut', wolf: 'Schatten-Fenrir', elk: 'Waldgeist-Elch',
+  sabretooth: 'Flammen-Säbelzahn', panther: 'Nachtschatten-Panther', griffin: 'Sturm-Greif', iceboar: 'Gletscher-Keiler', troll: 'Runen-Titan' };
 // world map legend: [kind, label, inline svg (24×24)] — glyphs drawn like the map's own ink
 const UI_WM_LEGEND = [
   ['player', 'Du', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M12 2.5 19 20l-7-4-7 4z" fill="#f4e7c2" stroke="#3a2a12" stroke-width="1.6" stroke-linejoin="round"/></svg>'],
@@ -128,6 +137,8 @@ const UI_WM_LEGEND = [
   ['altar', 'Runen-Opferaltar', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M12 2.5 21 12l-9 9.5L3 12z" fill="#241634" stroke="#b07cff" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 7v10M12 12l-3-3.5M12 12l3-3.5" fill="none" stroke="#e2c8ff" stroke-width="1.5" stroke-linecap="round"/></svg>'],
   // v5 (§22.16): scholar + sealed rune portal share one rune-ring glyph inside the village badge (85-minimap MAP_portalGlyph)
   ['portal', 'Runen-Gelehrter &amp; Runenportal', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="12" r="9.5" fill="#140c06"/><circle cx="12" cy="12" r="7.6" fill="#2a1840"/><circle cx="12" cy="12" r="6.4" fill="none" stroke="#b48cff" stroke-width="2.2"/><path d="M12 8.6a3.4 3.4 0 1 1-3.2 2.3" fill="none" stroke="#7fd0ff" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="1.1" fill="#7fd0ff"/><path d="M10.8 4.4h2.4v2.4h-2.4zM10.8 17.2h2.4v2.4h-2.4zM4.4 10.8h2.4v2.4H4.4zM17.2 10.8h2.4v2.4h-2.4z" fill="#e2c8ff"/></svg>'],
+  // v6 (§23.18): dropped loot bags (85-minimap kind 'bag', same sack glyph)
+  ['bag', 'Beutebeutel', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M10.2 7.6C5.6 9.4 5.2 19 12 19s6.4-9.6 1.8-11.4z" fill="#9a6634" stroke="#24140a" stroke-width="1.6"/><path d="M10.4 7.6 8.6 4.4 12 5.6l3.4-1.2-1.8 3.2z" fill="#c48a4c" stroke="#24140a" stroke-width="1.2"/><path d="M9.6 7.5h4.8" stroke="#e2bd62" stroke-width="1.4"/></svg>'],
   ['rumor', 'Gerücht', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="10.5" r="7" fill="#6a1410" stroke="#ff8a6a" stroke-width="1.5"/><circle cx="9.4" cy="10" r="1.7" fill="#ffd9c8"/><circle cx="14.6" cy="10" r="1.7" fill="#ffd9c8"/><path d="M9 17.5v3M12 17.5v3M15 17.5v3" stroke="#ff8a6a" stroke-width="1.5" stroke-linecap="round"/></svg>'],
   ['fog', 'Unerforscht', '<svg viewBox="0 0 24 24" class="vk-icon"><rect x="3" y="4" width="18" height="16" rx="1.5" fill="#221a10" fill-opacity=".92" stroke="#6b5636" stroke-width="1.2"/><path d="M5.5 10q3-2 6 0t6.5 0M5.5 14.5q3-2 6 0t6.5 0" fill="none" stroke="#4a3c26" stroke-width="1.2" stroke-linecap="round"/></svg>']
 ];
@@ -137,6 +148,9 @@ const UI_SPELL_KEYS = ['Z', 'U', 'G', 'Y'];
 const UI_SCH_TABS = [['respec', 'Umskillen'], ['socket', 'Runen sockeln'], ['ranks', 'Zauber-Ränge'], ['dungeons', 'Runen-Dungeons (Portale)']];
 const UI_SCH_GREET = 'Die Runen sprechen zu jenen, die zuhören. Was suchst du, Wanderer?';
 const UI_RESPEC_ARM = 4;                  // seconds an armed „Wirklich zurücksetzen?“ stays armed
+// ── v6 (§23.17): smith services ─────────────────────────────────────────────────────────────────
+const UI_SMITH_TABS = [['trade', 'Handel', 'gold_coin'], ['upgrade', 'Aufwerten', 'upgrade'], ['socket', 'Sockeln', 'socket']];
+const UI_SMITH_GREET = 'Bring mir Barren und Gold, und ich mache aus deinem Eisen eine Legende.';
 const UI_ELEM_DMG = { lightning: 'Blitzschaden', frost: 'Frostschaden', nature: 'Naturschaden' };
 const UI_ELEM_LABEL = { lightning: 'Blitz', frost: 'Frost', nature: 'Natur' };
 // spell value lines (tooltips, book): the spellValue keys shown per spell, in this order
@@ -275,16 +289,27 @@ function UI_costChips(cost, mult = 1) {
 function UI_typeLabel(it) {
   let t = UI_TYPE_LABEL[it.type] || 'Gegenstand';
   if ((it.type === 'tool' || it.type === 'weapon') && UI_TOOL_LABEL[it.tool]) t += ' · ' + UI_TOOL_LABEL[it.tool];
-  else if (it.type === 'armor') t += ' · ' + (UI_SLOT_LABEL[it.slot] || '');
+  else if (it.type === 'armor') t = UI_SLOT_LABEL[it.slot] || t;
   return t;
 }
 
-// Stat rows of an item for tooltips / the recipe detail pane: [label, value, cssClass].
-function UI_itemRows(it) {
+// v6: tooltip type line „Episch · Brustpanzer“ — gear always names its rarity, other items only above common
+function UI_typeLine(it) {
+  const r = UI_rarity(it.id), gear = UI_isGear(it);
+  return (gear || r !== 'common' ? (GEAR.RARITY_NAME[r] || '') + ' · ' : '') + UI_typeLabel(it);
+}
+
+// Stat rows of an item for tooltips / the recipe detail pane: [label, value, cssClass]. v6: `up` / `gem` of the instance.
+function UI_itemRows(it, up = 0, gem = null) {
   const rows = [], t = it.type;
+  up = up | 0;
   if (t === 'tool' || t === 'weapon') {
+    if (it.tool === 'pick') {
+      const tier = GEAR.pickTier(it.id) || 1;
+      rows.push(['Abbaustufe', 'Stufe ' + tier + (UI_PICK_TIER[tier] ? ' (' + UI_PICK_TIER[tier] + ')' : ''), 'good']);
+    }
     if (it.tool === 'bow') rows.push(['Schaden', 'je nach Pfeil', '']);
-    else if (it.dmg > 0) rows.push(['Schaden', String(it.dmg), '']);
+    else if (it.dmg > 0) rows.push(['Schaden', String(UI_weaponDmg(it.id, up)), up > 0 ? 'good' : '']);
     if (it.frost > 0) rows.push(['Frostschaden', '+' + it.frost, 'frost']);
     if (it.torpor > 0) rows.push(['Betäubung', '+' + it.torpor, 'good']);
     if (it.range > 0) rows.push(['Reichweite', UI_dec(it.range) + ' m', '']);
@@ -311,14 +336,21 @@ function UI_itemRows(it) {
   } else if (t === 'ammo') {
     rows.push(['Schaden', String(it.dmg || 0), '']);
     if (it.torpor > 0) rows.push(['Betäubung', '+' + it.torpor, 'good']);
-  } else if (t === 'shield') {
-    rows.push(['Block', Math.round((it.block || 0) * 100) + ' %', 'good']);
-  } else if (t === 'armor') {
-    rows.push(['Rüstung', Math.round((it.armor || 0) * 100) + ' %', 'good']);
-    rows.push(['Kälteschutz', it.warm ? 'Ja' : 'Nein', it.warm ? 'good' : '']);
+  } else if (t === 'shield' || t === 'armor') {
+    UI_statRows(it.id, up, gem, rows);
+    if (t === 'shield' && it.stamina > 0) rows.push(['Ausdauer je Block', String(it.stamina), '']);
   } else if (t === 'saddle') {
     const def = CREATURE_DEFS[it.species];
     rows.push(['Reittier', def ? def.name : String(it.species), '']);
+    rows.push(['Bindung', 'dauerhaft an das Tier', '']);
+  } else if (t === 'barding') {
+    const def = CREATURE_DEFS[it.species];
+    rows.push(['Schadensminderung', Math.round(UI_num(it.armor) * 100) + ' %', 'good']);
+    rows.push(['Reittier', def ? def.name : String(it.species), '']);
+  } else if (t === 'gem') {
+    const g = GEAR.GEMS[it.id];
+    if (g) rows.push(['Gesockelt', UI_esc(g.text), 'good']);
+    rows.push(['Sockeln', 'beim Waffenschmied', '']);
   } else if (t === 'staff') {                                                         // v5: rune staffs, socket runes, tomes
     const sd = typeof RUNE_STAFFS !== 'undefined' ? RUNE_STAFFS[it.id] : null;
     rows.push(['Sockel', String(sd ? sd.sockets : Math.max(1, it.sockets | 0)), '']);
@@ -330,9 +362,87 @@ function UI_itemRows(it) {
   } else if (t === 'tome') {
     rows.push(['Verwendung', 'Zauber-Rang steigern', 'good']);
   }
+  // v6: weapon gems (Waffenschaden …), upgrade line and socket state (armour / shields already list their stats above)
+  if (t === 'weapon') {
+    UI_statRows(it.id, up, gem, rows, true);
+  }
+  if (up > 0 && GEAR.upgradable(it.id)) rows.push(['Aufwertung', '+' + up + ' (+' + Math.round(GEAR.UP_PCT * up * 100) + ' %)', 'good']);
+  if (GEAR.socketable(it.id)) {
+    const g = gem && GEAR.GEMS[gem] ? GEAR.GEMS[gem] : null;
+    rows.push(['Sockel', g ? '<i class="gem-dot" style="--gc:' + g.color + '"></i>' + UI_esc(itemName(gem)) + ' – ' + UI_esc(String(g.text).replace(/\s*\([^)]*\)\s*$/, '')) : 'leer', g ? 'good' : 'dim']);
+  }
   if (TAME_FOOD.herb[it.id] > 0) rows.push(['Zähmfutter', 'Pflanzenfresser +' + TAME_FOOD.herb[it.id], 'good']);
   if (TAME_FOOD.meat[it.id] > 0) rows.push(['Zähmfutter', 'Fleischfresser +' + TAME_FOOD.meat[it.id], 'good']);
   return rows;
+}
+
+// ── v6 (§23.17): gear helpers (rarity, instance stats, compare). Never per frame (tooltips / views only). ───────
+const UI_ST_A = {}, UI_ST_B = {};         // scratch GEAR.itemStats objects
+// final fix: scratch loadout of the „what if“ compare (equip ids, meta, two GEAR.compute results) — tooltips only
+const UI_WI_EQ = {}, UI_WI_META = {}, UI_WI_A = {}, UI_WI_B = {};
+const UI_PICK_TIER = ['', 'Stein', 'Bronze', 'Eisen', 'Stahl'];
+const UI_RARITY_CLS = { common: 'r-common', rare: 'r-rare', epic: 'r-epic', legendary: 'r-legendary' };
+
+function UI_rarity(id) { return typeof GEAR !== 'undefined' && GEAR && typeof GEAR.rarity === 'function' ? GEAR.rarity(id) : 'common'; }
+function UI_isGear(it) { return !!it && (it.type === 'armor' || it.type === 'shield' || it.type === 'weapon' || it.type === 'barding' || it.type === 'saddle' || (it.type === 'tool' && it.tool === 'pick')); }
+// „Stahlhelm +2“ (escaped)
+function UI_instName(id, up) { return UI_esc(itemName(id)) + ((up | 0) > 0 ? ' +' + (up | 0) : ''); }
+// weapon damage incl. upgrade (rounded)
+function UI_weaponDmg(id, up) {
+  const it = ITEMS[id];
+  if (!it) return 0;
+  if (it.type !== 'weapon') return Math.round(UI_num(it.dmg));
+  return Math.round(UI_num(GEAR.itemStats(id, up | 0, null, UI_ST_B).weaponDmg, UI_num(it.dmg)));
+}
+// final fix: weapon damage incl. upgrade AND a socketed gem's weapon-damage bonus (ruby +10 %) — compare rows
+function UI_weaponDmgGem(id, up, gem) {
+  const it = ITEMS[id];
+  if (!it) return 0;
+  const raw = it.type === 'weapon' ? UI_num(GEAR.itemStats(id, up | 0, null, UI_ST_B).weaponDmg, UI_num(it.dmg)) : UI_num(it.dmg);
+  const G0 = gem && GEAR.GEMS && GEAR.GEMS[gem] ? GEAR.GEMS[gem] : null;
+  return Math.round(raw * (1 + (G0 && G0.fx ? UI_num(G0.fx.dmg) : 0)));
+}
+// value text of one stat: armour / block as plain percent („27 %“), everything else signed via GEAR.fmtStat („+5 %“, „+25“)
+function UI_statVal(k, v) {
+  if (k === 'armor' || k === 'block') return UI_dec(UI_num(v) * 100, 1) + ' %';
+  return typeof GEAR.fmtStat === 'function' ? GEAR.fmtStat(k, v) : String(v);
+}
+// rows of every non-zero STAT_KEYS value of one instance (Rüstung 27 %, Blocken 84 %, Mana +25, …)
+function UI_statRows(id, up, gem, rows, skipArmor) {
+  const st = GEAR.itemStats(id, up | 0, gem || null, UI_ST_A), keys = GEAR.STAT_KEYS;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i], v = UI_num(st[k]);
+    if (!v || (skipArmor && (k === 'armor' || k === 'block'))) continue;
+    const better = (GEAR.STAT_BETTER[k] || 1) * v > 0;
+    rows.push([UI_esc(GEAR.STAT_LABEL[k] || k), UI_statVal(k, v), better ? 'good' : 'bad']);
+  }
+  return rows;
+}
+// „(+3 %)“ / „(−2 %)“ delta chip of a compare row; '' when equal
+function UI_deltaHTML(k, d) {
+  if (Math.abs(d) < 1e-6) return '';
+  const better = (GEAR.STAT_BETTER[k] || 1) * d > 0;
+  let txt;
+  if (k === 'armor' || k === 'block') { const n = Math.round(d * 1000) / 10; txt = (n > 0 ? '+' : '−') + UI_dec(Math.abs(n), 1) + ' %'; }
+  else txt = GEAR.fmtStat(k, d);
+  return ' <em class="' + (better ? 'tt-up' : 'tt-down') + '">(' + txt + ')</em>';
+}
+
+// first barding item id for a species ('' = none) — table built once
+let UI_BARDING = null;
+function UI_bardingFor(species) {
+  if (!UI_BARDING) {
+    UI_BARDING = {};
+    for (const id in ITEMS) if (ITEMS[id] && ITEMS[id].type === 'barding' && ITEMS[id].species && !UI_BARDING[ITEMS[id].species]) UI_BARDING[ITEMS[id].species] = id;
+  }
+  return species && Object.prototype.hasOwnProperty.call(UI_BARDING, species) ? UI_BARDING[species] : '';
+}
+
+// plain-number delta chip: better = +1 (higher is better) / −1 (lower is better)
+function UI_deltaNum(d, better, unit, digits) {
+  const f = Math.pow(10, digits | 0), n = Math.round(d * f) / f;
+  if (!n) return '';
+  return ' <em class="' + (n * better > 0 ? 'tt-up' : 'tt-down') + '">(' + (n > 0 ? '+' : '−') + UI_dec(Math.abs(n), digits | 0) + (unit || '') + ')</em>';
 }
 
 function UI_rowsHTML(rows) {
@@ -489,19 +599,22 @@ class UI_Bar {
 class UI_SlotGrid {
   constructor(host, key, count, offset = 0, keyLabels = false) {
     this.host = host; this.key = key; this.count = count; this.offset = offset;
-    this.els = []; this.icons = []; this.counts = [];
+    this.els = []; this.icons = []; this.counts = []; this.ups = []; this.gems = [];
     this._ids = new Array(count).fill(null);
     this._n = new Int32Array(count);
+    this._up = new Int8Array(count);            // v6: instance diff (= GEAR.instKey fields, compared without building strings)
+    this._gem = new Array(count).fill(null);
+    this._rc = new Array(count).fill('');       // rarity class shown
     this._shown = count;
     for (let i = 0; i < count; i++) {
       const el = UI_el('div', 'slot');
       el.dataset.inv = key;
       el.dataset.idx = String(offset + i);
       if (keyLabels) el.appendChild(UI_el('span', 'slot-key', String(i + 1)));
-      const ic = UI_el('span', 'slot-icon'), cn = UI_el('span', 'slot-count');
-      el.appendChild(ic); el.appendChild(cn);
+      const ic = UI_el('span', 'slot-icon'), cn = UI_el('span', 'slot-count'), up = UI_el('span', 'up'), gm = UI_el('span', 'gem');
+      el.appendChild(ic); el.appendChild(cn); el.appendChild(up); el.appendChild(gm);
       host.appendChild(el);
-      this.els.push(el); this.icons.push(ic); this.counts.push(cn);
+      this.els.push(el); this.icons.push(ic); this.counts.push(cn); this.ups.push(up); this.gems.push(gm);
     }
   }
 
@@ -523,10 +636,27 @@ class UI_SlotGrid {
         this.icons[i].innerHTML = id ? UI_icon(id) : '';
         this.els[i].classList.toggle('filled', !!id);
         if (id) this.els[i].dataset.tip = 'item:' + id; else delete this.els[i].dataset.tip;
+        const rc = id ? UI_RARITY_CLS[UI_rarity(id)] || '' : '';
+        if (rc !== this._rc[i]) {
+          if (this._rc[i]) this.els[i].classList.remove(this._rc[i]);
+          if (rc) this.els[i].classList.add(rc);
+          this._rc[i] = rc;
+        }
       }
       if (n !== this._n[i]) {
         this._n[i] = n;
         this.counts[i].textContent = n > 1 ? String(n) : '';
+      }
+      const up = id ? (s.up | 0) : 0, gem = id && s.gem ? s.gem : null;
+      if (up !== this._up[i]) {
+        this._up[i] = up;
+        this.ups[i].textContent = up > 0 ? '+' + up : '';
+      }
+      if (gem !== this._gem[i]) {
+        this._gem[i] = gem;
+        const g = gem && GEAR.GEMS[gem] ? GEAR.GEMS[gem] : null;
+        this.gems[i].classList.toggle('on', !!g);
+        if (g) this.gems[i].style.setProperty('--gc', g.color); else this.gems[i].style.removeProperty('--gc');
       }
     }
   }
@@ -568,7 +698,6 @@ class UIManager {
     this._hot = null;
     this._hbSel = -1;
     this._heldId = null; this._heldT = 0; this._heldOn = false;
-    this._mount = null; this._mountCd = -1; this._mountReady = null; this._mountName = ''; this._mountLvl = -1;
     this._hudMode = -1; this._buildOn = false; this._buildSel = null; this._buildReason = null; this._buildPoor = null;
     this._clock = ''; this._night = null; this._muted = null; this._volume = -1;
     this._level = -1; this._xpQ = -1; this._pts = -1;
@@ -609,7 +738,7 @@ class UIManager {
     this._rumor = '';                   // last rumour bought in the tavern (this session)
     this._qp = { have: 0, need: 1, ready: false };      // scratch result of _questProg()
     this._hqN = -1; this._hqUid = [null, null, null]; this._hqHave = [-1, -1, -1]; this._hqNeed = [-1, -1, -1]; this._hqReady = [false, false, false];
-    this._buffs = []; this._buffN = 0; this._buffKey = -1; this._buffAct = [];
+    this._buffs = []; this._buffN = 0; this._buffKey = -1; this._buffAct = []; this._buffCompact = false;
     this._tavBuffRefs = [];
 
     // v4: save slots / files, world map, ritual, summoning
@@ -625,7 +754,6 @@ class UIManager {
     this._ritHtml = ''; this._ritRefs = [];
     this._sumSig = ''; this._sumRefs = [];
     this._spiritRefs = []; this._compRest = false;
-    this._mountElem = null;
 
     // v5: rune magic (tab „Runenmagie“, scholar modal, HUD spell bar)
     this._dMagic = true; this._dScholar = true; this._dSpells = true;
@@ -644,6 +772,19 @@ class UIManager {
     this._backdropDown = false;
     this._tipEl = null; this._tipKey = ''; this._tipW = 0; this._tipH = 0;
     this._mx = 0; this._my = 0;
+
+    // v6 (§23.17): gear, drop dialog, loot bag, smith tabs, companion panel, carry weight
+    this.bag = null;                    // loot bag of the open 'bag' modal (G.world.bags record)
+    this._drop = null;                  // { idx, id, max } of the open drop dialog
+    this._eqStatsHtml = '';
+    this._smithTab = 'trade';           // 'trade' | 'upgrade' | 'socket'
+    this._smithRef = null;              // 'equip:body' | 'inv:12' — piece selected in the upgrade / socket tab
+    this._bagSub = '';
+    this._comp = null; this._compElem = undefined; this._compStanceK = ''; this._compLvl = -1; this._compName = ''; this._compXpQ = -1;
+    this._compCdQ = -1; this._compReady = null; this._compAbOn = null; this._compRide = null;
+    this._compStanceEls = null;
+    this._wTxt = ''; this._wCls = ''; this._wQ = -1; this._wT = 0; this._dHWeight = true; this._compAb = '';
+    this._cursorOn = false;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -658,8 +799,12 @@ class UIManager {
       hud: UI_id('hud'), float: UI_id('hud-float'), cross: UI_id('hud-crosshair'),
       tr: UI_id('hud-tr'), map: UI_id('hud-map'), clockGlyph: UI_id('hud-clock-glyph'), clockText: UI_id('hud-clock-text'), mute: UI_id('hud-mute'),
       feed: UI_id('hud-feed'), status: UI_id('hud-status'), quests: UI_id('hud-quests'), buffs: UI_id('hud-buffs'),
-      mount: UI_id('hud-mount'), mountIcon: UI_id('hud-mount-icon'), mountName: UI_id('hud-mount-name'), mountLvl: UI_id('hud-mount-lvl'),
-      mountBars: UI_id('hud-mount-bars'), mountAb: UI_id('hud-mount-ability'), mountAbName: UI_id('hud-mount-ability-name'),
+      // v6: companion panel (replaces #hud-mount), carry weight, free-cursor hint, drop dialog
+      comp: UI_id('hud-comp'), compIcon: UI_id('hud-comp-icon'), compName: UI_id('hud-comp-name'), compLvl: UI_id('hud-comp-lvl'),
+      compElem: UI_id('hud-comp-elem'), compBag: UI_id('hud-comp-bag'), compBars: UI_id('hud-comp-bars'), compXp: UI_id('hud-comp-xp'),
+      compAb: UI_id('hud-comp-ability'), compAbName: UI_id('hud-comp-ability-name'), compStance: document.querySelector('#hud-comp .hud-stance'),
+      hWeight: UI_id('hud-weight'), hWeightText: UI_id('hud-weight-text'), hWeightFill: UI_id('hud-weight-fill'), cursorHint: UI_id('hud-cursor'),
+      drop: UI_id('ui-drop'), dropName: UI_id('ui-drop-name'), dropIco: UI_id('ui-drop-ico'), dropRange: UI_id('ui-drop-range'), dropN: UI_id('ui-drop-n'),
       bars: UI_id('hud-bars'), prompt: UI_id('hud-prompt'), build: UI_id('hud-build'), bbName: UI_id('bb-name'), bbDesc: UI_id('bb-desc'),
       bbList: UI_id('bb-list'), bbCost: UI_id('bb-cost'), bbReason: UI_id('bb-reason'),
       held: UI_id('hud-held'), hotbar: UI_id('hud-hotbar'), levelN: UI_id('hud-level-n'), levelPts: UI_id('hud-level-pts'),
@@ -733,9 +878,26 @@ class UIManager {
       hp: mkBar('bar-hp', 'hp', d.bars), st: mkBar('bar-st', 'stamina', d.bars),
       mp: mkBar('bar-mp', 'mana', d.bars),                // v5: mana between stamina and hunger (always shown)
       hu: mkBar('bar-hu', 'hunger', d.bars), th: mkBar('bar-th', 'thirst', d.bars),
-      mHp: mkBar('bar-hp', 'hp', d.mountBars), mSt: mkBar('bar-st', 'stamina', d.mountBars)
+      mHp: mkBar('bar-hp', 'hp', d.compBars), mSt: mkBar('bar-st', 'stamina', d.compBars)
     };
-    d.mountCd = d.mountAb.querySelector('.cd i');
+    // v6: companion panel parts (stance buttons from STANCES, bag icon, xp fill, ability cooldown)
+    d.compCd = d.compAb.querySelector('.cd i');
+    d.compXpFill = d.compXp.firstElementChild;
+    d.compBag.innerHTML = UI_icon('bag');
+    d.hWeight.querySelector('.hw-ico').innerHTML = UI_icon('weight');
+    this._compStanceEls = {};
+    if (typeof STANCES !== 'undefined' && STANCES && Array.isArray(STANCES.ORDER)) {
+      let sh = '';
+      for (let i = 0; i < STANCES.ORDER.length; i++) {
+        const k = STANCES.ORDER[i], S = STANCES[k] || {};
+        sh += '<button class="stance" type="button" tabindex="-1" data-stance="' + k + '" style="--stc:' + UI_esc(S.color || '#c9a55a') + '" data-tip="text:' +
+          UI_esc((S.name || k) + ' (' + (S.sub || '') + ')|' + (S.desc || '') + ' Taste J wechselt das Verhalten aller Gefährten in der Nähe.') + '">' +
+          UI_esc(S.name || k) + '<small>' + UI_esc(S.sub || '') + '</small></button>';
+      }
+      d.compStance.innerHTML = sh + '<kbd>J</kbd>';
+      const bs = d.compStance.querySelectorAll('button.stance');
+      for (let i = 0; i < bs.length; i++) this._compStanceEls[bs[i].dataset.stance] = bs[i];
+    }
 
     this._hot = new UI_SlotGrid(d.hotbar, 'h', UI_HOTBAR, 0, true);
 
@@ -811,7 +973,9 @@ class UIManager {
     p.innerHTML = '<div class="pane-head"><span class="pane-title">Dein Inventar</span><span class="grow"></span>' +
       '<span class="weight" data-tip="text:Traglast|Wer mehr trägt als seine Traglast erlaubt, wird langsam. Investiere Attributspunkte in Traglast oder lagere Vorräte in Truhen.">' +
       '<span class="ico">' + UI_icon('carry') + '</span><b></b><em></em><span class="wbar"><i></i></span></span>' +
-      '<button class="vk-btn sm" type="button" data-act="sort">Sortieren</button></div>' +
+      '<button class="vk-btn sm" type="button" data-act="sort" data-tip="text:Sortieren|Ordnet den Rucksack nach Art (die Schnellleiste bleibt, wie sie ist).">Sortieren</button>' +
+      '<button class="vk-btn sm" type="button" data-act="sort-rarity" data-tip="text:Nach Seltenheit|Legendäres zuerst, dann Episches, Seltenes und Gewöhnliches (die Schnellleiste bleibt).">Seltenheit</button>' +
+      '<button class="vk-btn sm drop-btn" type="button" data-act="drop" data-tip="text:Abwerfen|Ziehe einen Stapel hierher oder wähle ihn aus und klicke dann hier. Shift+Rechtsklick auf einen Platz öffnet den Dialog direkt.">Abwerfen</button></div>' +
       '<div class="pane-label">Schnellleiste</div><div class="slots" data-grid="hot"></div>' +
       '<div class="pane-label">Rucksack</div><div class="slots" data-grid="pack"></div>' +
       '<div class="pane-label">Geldbeutel</div><div class="wallet-row"></div>';
@@ -826,26 +990,36 @@ class UIManager {
     // equipment slots
     d.equip = {};
     const es = d.views.inventory.querySelectorAll('.slot[data-inv="e"]');
-    for (let i = 0; i < es.length; i++) d.equip[es[i].dataset.idx] = { el: es[i], icon: es[i].querySelector('.slot-icon'), id: undefined };
+    for (let i = 0; i < es.length; i++) {
+      const el = es[i], slot = el.dataset.idx, lb = el.parentNode ? el.parentNode.querySelector('b') : null;
+      if (lb && UI_SLOT_LABEL[slot]) lb.textContent = UI_SLOT_LABEL[slot];
+      el.appendChild(UI_el('span', 'up'));
+      el.appendChild(UI_el('span', 'gem'));
+      d.equip[slot] = { el, icon: el.querySelector('.slot-icon'), up: el.querySelector('.up'), gem: el.querySelector('.gem'), key: undefined };
+    }
 
     // chest pane
-    d.chestLeft.innerHTML = '<div class="pane-head"><span class="pane-title">Vorratstruhe</span><span class="grow"></span><span class="weight" id="chest-count"></span></div>' +
+    d.chestLeft.innerHTML = '<div class="pane-head"><span class="pane-title">Vorratstruhe</span><span class="grow"></span><span class="weight" id="chest-count"></span>' +
+      '<button class="vk-btn sm" type="button" data-act="sort-other">Sortieren</button></div>' +
       '<div class="chest-art"><span class="ico">' + UI_icon('chest') + '</span></div>' +
       '<div class="pane-label">Inhalt</div><div class="slots" data-grid="chest"></div>' +
       '<div class="btn-row"><button class="vk-btn sm" type="button" data-act="take-all">Alles nehmen</button>' +
       '<button class="vk-btn sm" type="button" data-act="put-all">Rucksack einlagern</button>' +
       '<button class="vk-btn sm" type="button" data-act="put-similar" data-tip="text:Ähnliches einlagern|Lagert jeden Stapel aus Schnellleiste und Rucksack ein, von dem schon etwas in der Truhe liegt. Werkzeuge und Waffen in der Schnellleiste bleiben bei dir.">Ähnliches einlagern</button></div>';
     d.chestCount = d.chestLeft.querySelector('#chest-count');
+    d.chestTitle = d.chestLeft.querySelector('.pane-title');
+    d.chestArt = d.chestLeft.querySelector('.chest-art .ico');
+    d.chestSimilar = d.chestLeft.querySelector('[data-act="put-similar"]');
     this._chestGrid = new UI_SlotGrid(d.chestLeft.querySelector('[data-grid="chest"]'), 'o', 16, 0, false);
 
     // companion pane: rebuilt top + persistent slot grid + rebuilt controls
-    d.tameLeft.innerHTML = '<div data-part="top"></div><div class="pane-label" data-part="label">Inventar</div>' +
+    d.tameLeft.innerHTML = '<div data-part="top"></div><div class="pane-label tame-pack" data-part="label">Inventar</div>' +
       '<div class="slots" data-grid="tame"></div><div class="grow"></div><div data-part="ctl"></div>';
     d.tameTop = d.tameLeft.querySelector('[data-part="top"]');
     d.tameLabel = d.tameLeft.querySelector('[data-part="label"]');
     d.tameCtl = d.tameLeft.querySelector('[data-part="ctl"]');
     d.tameGridEl = d.tameLeft.querySelector('[data-grid="tame"]');
-    this._tameGrid = new UI_SlotGrid(d.tameGridEl, 'o', 24, 0, false);
+    this._tameGrid = new UI_SlotGrid(d.tameGridEl, 'o', 30, 0, false);
   }
 
   _bind() {
@@ -862,6 +1036,7 @@ class UIManager {
     // HUD widgets that are clickable when the pointer is free
     d.mute.addEventListener('click', () => this._toggleMute(false));
     d.map.addEventListener('click', () => { const m = G.minimap; if (m && typeof m.cycleZoom === 'function') m.cycleZoom(); });
+    d.comp.addEventListener('click', (e) => this._onCompClick(e));            // v6: stance / saddlebag buttons
     d.hotbar.addEventListener('click', (e) => {
       const s = e.target instanceof Element ? e.target.closest('.slot') : null;
       if (s && G.player && G.input.gameplay()) G.player.selectHotbar(parseInt(s.dataset.idx, 10) || 0);
@@ -885,6 +1060,8 @@ class UIManager {
     d.modal.addEventListener('contextmenu', (e) => this._onModalContext(e));
     d.modal.addEventListener('change', (e) => this._onModalChange(e));
     d.modal.addEventListener('keydown', (e) => this._onModalKey(e));
+    d.dropRange.addEventListener('input', () => this._dropSync(true));          // v6: drop dialog range ↔ number
+    d.dropN.addEventListener('input', () => this._dropSync(false));
     d.modal.addEventListener('focusin', (e) => { if (e.target === this._tipEl) this._hideTip(); });   // rename field: the "Name ändern" hint goes away while typing
     // v5: HTML5 drag & drop spell book → spell bar (and bar slot → bar slot)
     d.modal.addEventListener('dragstart', (e) => this._onDragStart(e));
@@ -961,7 +1138,10 @@ class UIManager {
     const ev = G.events;
     ev.on('invChanged', (inv) => {
       this._dSlots = true;
+      // v6 fix: the saddlebag / pack title carries the live pack weight (DOM write only when the text changes)
+      if (this.modal === 'tame' && this.creature && inv === this.creature.inv) this._renderTamePack();
       if (inv === G.inv) {
+        this._dHWeight = true;                              // v6: HUD carry weight
         this._dHot = true; this._dCraft = true; this._dBuildCost = true; this._dWeight = true; this._dAmmo = true;
         this._dTrade = true; this._dTavern = true;          // sell list, materials / room of offers (gather quests: 5 Hz check in _updQuests)
         this._dRitual = true;                               // tribute have / need
@@ -971,14 +1151,20 @@ class UIManager {
     ev.on('walletChanged', () => { this._dWallet = true; this._dTrade = true; this._dTavern = true; this._dCaptain = true; this._dQuest = true; this._dRitual = true; this._dScholar = true; });
     ev.on('questsChanged', () => { this._dQuest = true; this._dQuestHud = true; });
     ev.on('buffsChanged', () => { this._dBuffs = true; this._dTavern = true; });
-    ev.on('equipChanged', () => { this._dEquip = true; this._dChar = true; });
+    ev.on('equipChanged', () => { this._dEquip = true; this._dChar = true; this._dTrade = true; this._dWeight = true; });
+    // v6: gear cache, smith services, loot bags, companion stances
+    ev.on('gearChanged', () => { this._dEquip = true; this._dWeight = true; this._dHWeight = true; });
+    ev.on('itemUpgraded', () => { this._dTrade = true; this._dEquip = true; this._dSlots = true; this._dHot = true; });
+    ev.on('gemSocketed', () => { this._dTrade = true; this._dEquip = true; this._dSlots = true; this._dHot = true; });
+    ev.on('bagsChanged', () => { if (this.modal === 'bag') this._dSlots = true; });
+    ev.on('stanceChanged', () => { this._dComp = true; this._dTame = true; this._compStanceK = ''; });
     ev.on('hotbarChanged', () => { this._dHot = true; this._dAmmo = true; });
     ev.on('xpChanged', () => { this._dXp = true; this._dChar = true; this._dEng = true; this._dTabs = true; });
     ev.on('levelUp', () => { this._dXp = true; this._dChar = true; this._dEng = true; this._dCraft = true; this._dTabs = true; this._dMagic = true; this._dScholar = true; });
     ev.on('skillUp', () => { this._dChar = true; });
     ev.on('engramUnlocked', () => { this._dEng = true; this._dCraft = true; this._dBuild = true; this._dTabs = true; this._dXp = true; });
     ev.on('creaturesChanged', () => { this._dComp = true; this._dTame = true; this._dRitual = true; this._dSummon = true; });
-    ev.on('elementalsChanged', () => { this._dComp = true; this._dTame = true; this._dRitual = true; this._dSummon = true; this._mountElem = undefined; });
+    ev.on('elementalsChanged', () => { this._dComp = true; this._dTame = true; this._dRitual = true; this._dSummon = true; this._compElem = undefined; });
     ev.on('tamed', () => { this._dComp = true; this._dTame = true; });
     ev.on('mountChanged', () => { this._dComp = true; });
     ev.on('buildModeChanged', () => { this._dBuild = true; });
@@ -1008,10 +1194,11 @@ class UIManager {
     this._dSlots = this._dEquip = this._dCraft = this._dEng = this._dChar = true;
     this._dComp = this._dTame = this._dTabs = this._dWeight = this._dHead = true;
     this._dTrade = this._dTavern = this._dCaptain = this._dQuest = this._dWallet = this._dQuestHud = this._dBuffs = true;
-    this._dRitual = this._dSummon = true; this._mountElem = undefined;
+    this._dRitual = this._dSummon = true; this._compElem = undefined;
     this._dMagic = this._dScholar = this._dSpells = true; this._buffKey = -1; this._pickSpell = null;
     this._hbSel = -1; this._heldId = null;
     this._tameSig = '';
+    this._eqStatsHtml = ''; this._dHWeight = true; this._comp = null; this._compElem = undefined; this._compStanceK = '';   // v6
   }
 
   _resize() {
@@ -1203,6 +1390,7 @@ class UIManager {
     if (inp.pressed('Escape')) {
       inp.consume('Escape');
       if (this.dead) { /* the death screen only reacts to its button */ }
+      else if (this._drop) this._dropClose();             // v6: Escape cancels the drop dialog, the panel stays
       else if (this.modal !== null) {
         if (this.modal === 'worldmap' && this._wmSel) this._wmConfirmHide();   // first Esc takes the travel question back
         else this.closeMenus();
@@ -1211,6 +1399,7 @@ class UIManager {
         else this.closePause();
       } else this.openPause();
     }
+    if (this._drop && (inp.pressed('Enter') || inp.pressed('NumpadEnter'))) { inp.consume('Enter'); inp.consume('NumpadEnter'); this._dropOk(); }
     if (this.modal !== null) {
       if (inp.pressed('Tab') || inp.pressed('KeyI') || inp.pressed('KeyE')) {
         inp.consume('Tab'); inp.consume('KeyI'); inp.consume('KeyE');
@@ -1232,6 +1421,11 @@ class UIManager {
         if (this.modal === null) this.openWorldMap();
         else if (this.modal === 'worldmap') this.closeMenus();
       }
+    }
+    if (inp.pressed('KeyN')) {                             // v6: saddlebags of the shown companion (gate as H)
+      inp.consume('KeyN');
+      if (free && this.modal === null) this._bagKey();
+      else if (free && this.modal === 'tame') this.closeMenus();
     }
     if (inp.pressed('KeyH')) {
       inp.consume('KeyH');
@@ -1304,37 +1498,11 @@ class UIManager {
       }
     }
 
-    // mount
-    const m = p.mount || null;
-    if (m !== this._mount || (m && (m.elem || null) !== this._mountElem)) {
-      this._mount = m;
-      this._mountElem = m ? (m.elem || null) : null;
-      d.mount.classList.toggle('ui-hidden', !m);
-      this._mountName = ''; this._mountLvl = -1; this._mountCd = -1; this._mountReady = null;
-      if (m) {
-        // v4: an elemental shows its form icon / colour and its ability name from ELEMENTALS (wolf: none → hidden)
-        const f = m.elem ? UI_form(m.species) : null;
-        d.mountIcon.innerHTML = UI_icon(f && f.icon ? f.icon : m.species);
-        const ab = f ? f.ability : (m.def ? UI_ABILITY_LABEL[m.def.ability] : null);
-        d.mountAb.classList.toggle('ui-hidden', !ab);
-        d.mountAbName.textContent = ab || '';
-        d.mount.classList.toggle('elem', !!f);
-        if (f && f.css) d.mount.style.setProperty('--ec', f.css); else d.mount.style.removeProperty('--ec');
-      }
-    }
-    if (m) {
-      bars.mHp.set(m.hp, m.maxHp, 0.25);
-      bars.mSt.set(m.stamina, m.maxStamina, 0);
-      const cdq = Math.round((1 - clamp(UI_num(m.abilityCooldown), 0, 1)) * 100) / 100;
-      if (cdq !== this._mountCd) { this._mountCd = cdq; d.mountCd.style.transform = 'scaleX(' + cdq + ')'; }
-      const rdy = cdq >= 1;
-      if (rdy !== this._mountReady) { this._mountReady = rdy; d.mountAb.classList.toggle('ready', rdy); }
-      if (slow) {
-        const nm = m.tamed && m.name ? m.name : (m.def ? m.def.name : '');
-        if (nm !== this._mountName) { this._mountName = nm; d.mountName.textContent = nm; }
-        if (m.level !== this._mountLvl) { this._mountLvl = m.level; d.mountLvl.textContent = 'Stufe ' + (m.level | 0); }
-      }
-    }
+    // v6: companion panel #hud-comp (replaces the v3 mount block) + carry weight + free-cursor hint
+    this._updComp(p, slow);
+    this._updWeightHud(p, dt);
+    const cf = !!G.input.cursorFree;
+    if (cf !== this._cursorOn) { this._cursorOn = cf; d.cursorHint.classList.toggle('ui-hidden', !cf); }
 
     // build bar
     const bOn = !!(b && b.active);
@@ -1381,10 +1549,109 @@ class UIManager {
     this._updBuffs();
     this._updQuests();
 
-    const free = G.input.gameplay() && !G.input.locked;
+    const free = G.input.gameplay() && !G.input.locked && !G.input.cursorFree;    // v6: no lock hint while Alt frees the cursor
     if (free) this._unlockT += 0.2; else this._unlockT = 0;
     const hint = free && this._unlockT > 0.7 && this._unlockT < 7;
     if (hint !== this._lockHint) { this._lockHint = hint; d.lockhint.classList.toggle('show', hint); }
+  }
+
+  // ── v6 HUD: companion panel (shown companion = G.creatures.activeCompanion(): ridden mount → summoned elemental →
+  //    nearest companion). Values per frame from the creature, DOM only on change. ───────────────────────────────
+  _updComp(p, slow) {
+    const d = this._d, cs = G.creatures, bars = this._bars;
+    const c = cs && typeof cs.activeCompanion === 'function' ? cs.activeCompanion() : (p.mount || null);
+    const elem = c ? (c.elem || null) : null;
+    if (c !== this._comp || elem !== this._compElem) {
+      this._comp = c; this._compElem = elem;
+      d.comp.classList.toggle('ui-hidden', !c);
+      this._compName = ''; this._compLvl = -1; this._compCdQ = -1; this._compReady = null; this._compAbOn = null; this._compStanceK = '';
+      this._compXpQ = -1; this._compRide = null;
+      if (c) {
+        // an elemental shows its form icon / colour / element chip and its ability name from ELEMENTALS
+        const f = elem ? UI_form(c.species) : null;
+        d.compIcon.innerHTML = UI_icon(f && f.icon ? f.icon : c.species);
+        d.comp.classList.toggle('elem', !!f);
+        if (f && f.css) d.comp.style.setProperty('--ec', f.css); else d.comp.style.removeProperty('--ec');
+        d.compElem.classList.toggle('ui-hidden', !(f && f.elemName));
+        d.compElem.textContent = f && f.elemName ? f.elemName : '';
+        const A = typeof MOUNT_ABILITIES !== 'undefined' && MOUNT_ABILITIES ? MOUNT_ABILITIES[c.species] : null;
+        this._compAb = A && !A.ai ? ((f && f.ability) || A.name || '') : '';
+        d.compAbName.textContent = this._compAb;
+        d.compBag.classList.toggle('ui-hidden', !c.inv);
+      }
+    }
+    if (!c) return;
+    bars.mHp.set(c.hp, c.maxHp, 0.25);
+    bars.mSt.set(c.stamina, c.maxStamina, 0);
+    const ride = p.mount === c || !!c.rider;
+    if (ride !== this._compRide) { this._compRide = ride; d.comp.classList.toggle('ride', ride); }
+    const abOn = ride && !!this._compAb;
+    if (abOn !== this._compAbOn) { this._compAbOn = abOn; d.compAb.classList.toggle('ui-hidden', !abOn); }
+    if (abOn) {
+      const cdq = Math.round((1 - clamp(UI_num(c.abilityCooldown), 0, 1)) * 100) / 100;
+      if (cdq !== this._compCdQ) { this._compCdQ = cdq; d.compCd.style.transform = 'scaleX(' + cdq + ')'; }
+      const rdy = cdq >= 1;
+      if (rdy !== this._compReady) { this._compReady = rdy; d.compAb.classList.toggle('ready', rdy); }
+    }
+    const sk = typeof c.stance === 'string' ? c.stance : 'neutral';
+    if (sk !== this._compStanceK && this._compStanceEls) {
+      this._compStanceK = sk;
+      for (const k in this._compStanceEls) this._compStanceEls[k].classList.toggle('on', k === sk);
+    }
+    const need = typeof c.xpToNext === 'function' ? UI_num(c.xpToNext()) : 0;
+    const xq = need > 0 ? Math.round(UI_frac(c.xp, need) * 200) / 200 : 1;
+    if (xq !== this._compXpQ) { this._compXpQ = xq; d.compXpFill.style.transform = 'scaleX(' + xq + ')'; }
+    if (slow || this._compLvl < 0) {
+      const nm = c.tamed && c.name ? c.name : (c.def ? c.def.name : '');
+      if (nm !== this._compName) { this._compName = nm; d.compName.textContent = nm; }
+      if (c.level !== this._compLvl) { this._compLvl = c.level; d.compLvl.textContent = 'St. ' + (c.level | 0); }
+    }
+  }
+
+  // v6 HUD: carry weight „68,5 / 140 kg“ (warn ≥ 80 %, over > 100 %); refreshed on change and 4× per second
+  _updWeightHud(p, dt) {
+    this._wT -= dt;
+    if (!this._dHWeight && this._wT > 0) return;
+    this._dHWeight = false; this._wT = 0.25;
+    const d = this._d;
+    const w = typeof p.weight === 'number' ? p.weight : (typeof p.carryWeight === 'function' ? UI_num(p.carryWeight()) : G.inv.weight());
+    const cap = Math.max(1, UI_num(p.attr && p.attr.carry, 120)), r = w / cap;
+    const txt = UI_dec(w) + ' / ' + Math.round(cap) + ' kg';
+    if (txt !== this._wTxt) { this._wTxt = txt; d.hWeightText.textContent = txt; }
+    const q = Math.round(Math.min(1, r) * 200) / 200;
+    if (q !== this._wQ) { this._wQ = q; d.hWeightFill.style.transform = 'scaleX(' + q + ')'; }
+    const cls = r > 1 ? 'over' : r >= 0.8 ? 'warn' : '';
+    if (cls !== this._wCls) {
+      if (this._wCls) d.hWeight.classList.remove(this._wCls);
+      if (cls) d.hWeight.classList.add(cls);
+      this._wCls = cls;
+    }
+  }
+
+  // v6: KeyN — saddlebags of the shown companion (ridden or within 14 m)
+  _bagKey() {
+    const cs = G.creatures, p = G.player;
+    const c = cs && typeof cs.activeCompanion === 'function' ? cs.activeCompanion() : (p ? p.mount : null);
+    let near = false;
+    if (c && p && c.pos) near = p.mount === c || !!c.rider || Math.hypot(c.pos.x - p.pos.x, c.pos.z - p.pos.z) <= 14;
+    if (!c || !near || !c.inv) { this.notify('Kein Gefährte in der Nähe.', 'warn'); return; }
+    this.openTameMenu(c);
+  }
+
+  // v6: clicks on the HUD companion panel (stance buttons, bag button) — only while playing (pointer free via Alt / no lock)
+  _onCompClick(e) {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t || !G.input.gameplay() || this.modal !== null) return;
+    const cs = G.creatures;
+    const st = t.closest('button.stance');
+    if (st && st.dataset.stance) {
+      if (cs && typeof cs.commandStance === 'function') cs.commandStance(st.dataset.stance);
+      return;
+    }
+    if (t.closest('#hud-comp-bag')) {
+      const c = this._comp;
+      if (c && c.inv) this.openTameMenu(c);
+    }
   }
 
   _badge(b, on, crit) {
@@ -1467,6 +1734,9 @@ class UIManager {
       }
       for (let i = 0; i < act.length; i++) if (act[i].ord !== i) { act[i].ord = i; act[i].el.style.order = String(i); }
       this._buffN = act.length;
+      // v6 fix: from 5 badges on they shrink to icon + time (name hidden), so the left column stays clear of the quest tracker
+      const cmp = act.length >= 5;
+      if (cmp !== this._buffCompact) { this._buffCompact = cmp; this._d.buffs.classList.toggle('compact', cmp); }
     }
     const act = this._buffAct;
     for (let i = 0; i < this._buffN; i++) {
@@ -1551,7 +1821,7 @@ class UIManager {
     const d = this._d;
     const s = G.inv.slots[p.hotbarIndex];
     const it = s ? ITEMS[s.id] : null;
-    const on = !!(it && it.tool === 'bow') && !p.mount && !p.boat;
+    const on = !!(it && it.tool === 'bow') && !p.boat;          // v6: the bow shoots from the saddle too (§23.9) → count shown while riding
     if (on !== this._ammoOn) {
       this._ammoOn = on;
       d.ammo.classList.toggle('ui-hidden', !on);
@@ -1788,7 +2058,10 @@ class UIManager {
     f.el.textContent = text;
     f.el.style.color = color || '#fff';
     f.el.style.opacity = '0';
-    f.el.className = big ? 'ftxt big' : 'ftxt';
+    // v6 fix: a gem find („Rubin gefunden!“, 60-combat) gets a bigger, outlined text that stays a little longer
+    const gem = big && text.endsWith(' gefunden!');
+    if (gem) f.life = 1.8;
+    f.el.className = gem ? 'ftxt big gem' : (big ? 'ftxt big' : 'ftxt');
   }
 
   _updFloats(dt) {
@@ -1928,13 +2201,43 @@ class UIManager {
   // ── v2 village menus (CONTRACT §19.10). They live on the same panel chrome as every other kind; with the economy part
   //    of G.craft missing they open with a placeholder instead of failing. ─────────────────────────────────────────
   // Trade view of 'smith' / 'stable' (any id of G.craft.traders works). 'inn' and 'captain' have views of their own.
-  openTrader(traderId) {
+  // v6: the smith has the tabs „Handel · Aufwerten · Sockeln“ — opts.tab picks one ('trade' default).
+  openTrader(traderId, opts) {
     if (!this._canOpen()) return;
     if (traderId === 'inn') { this.openTavern(); return; }
     if (traderId === 'captain') { this.openCaptain(); return; }
     this._clearCtx();
     this.trader = typeof traderId === 'string' && traderId ? traderId : 'smith';
+    const tab = opts && typeof opts === 'object' ? opts.tab : null;
+    this._smithTab = tab === 'upgrade' || tab === 'socket' ? tab : 'trade';
+    this._smithRef = null;
     this._openModal('trader');
+  }
+
+  // v6 (§23.17): loot bag (Shift+E at a bag, kind 11 of the world) — the chest view with the bag's 16 slots.
+  openBag(bag) {
+    if (!this._canOpen() || !bag || !bag.inv || !Array.isArray(bag.inv.slots)) return;
+    this._clearCtx();
+    this.bag = bag;
+    this._bagSub = '';
+    this._openModal('bag');
+    this._sfx('bag_open', 0.7);
+  }
+
+  // „Zerfällt in 3 Tagen“ / „Zerfällt in 1 Tag“ / „Zerfällt heute“
+  _bagSubText() {
+    const b = this.bag, w = G.world;
+    if (!b) return '';
+    const left = Math.max(0, Math.floor(UI_num(b.day) + 3 - UI_num(w && w.day, UI_num(b.day))));
+    return left <= 0 ? 'Zerfällt heute' : 'Zerfällt in ' + left + (left === 1 ? ' Tag' : ' Tagen');
+  }
+
+  // the open bag is still in the world (removed when emptied / decayed / pushed out by the 48-bag limit)?
+  _bagAlive() {
+    const b = this.bag, w = G.world;
+    if (!b) return false;
+    const list = w && Array.isArray(w.bags) ? w.bags : null;
+    return !list || list.indexOf(b) >= 0;
   }
 
   openTavern() {
@@ -2001,7 +2304,7 @@ class UIManager {
     }
     const cur = typeof cs.summonedElemental === 'function' ? cs.summonedElemental() : null;
     if (cur) { this._elemRes(typeof cs.dismissElemental === 'function' ? cs.dismissElemental(cur) : null); return; }
-    if (list.length === 1) { this._elemRes(typeof cs.summonElemental === 'function' ? cs.summonElemental(list[0].id) : null); return; }
+    if (list.length === 1) { this._elemRes(typeof cs.summonElemental === 'function' ? cs.summonElemental(list[0].id, { mount: true }) : null); return; }
     this.openSummonMenu();
   }
 
@@ -2028,7 +2331,7 @@ class UIManager {
   // Drops the context of every modal kind (an open* call may replace another kind without closing it first).
   _clearCtx() {
     this.station = null; this.stationPiece = null; this.chest = null; this.creature = null; this.trader = null;
-    this.altar = null;
+    this.altar = null; this.bag = null;
   }
 
   // Empties the village views: a hidden view must not keep stale buttons / prices, and every opening starts at the top.
@@ -2057,7 +2360,8 @@ class UIManager {
 
   _openModal(kind) {
     const d = this._d, fresh = this.modal === null;
-    this._cancelDrag(); this._hideTip(); this._setPicked(null);
+    this._cancelDrag(); this._hideTip(); this._setPicked(null); this._dropClose();
+    if (kind !== 'bag') this.bag = null;
     this.modal = kind;
     G.state.menuOpen = true;
     if (fresh) {
@@ -2080,7 +2384,7 @@ class UIManager {
   _closeModal() {
     if (this.modal === null) return;
     const d = this._d;
-    this._cancelDrag(); this._hideTip(); this._setPicked(null);
+    this._cancelDrag(); this._hideTip(); this._setPicked(null); this._dropClose();
     const ae = document.activeElement;
     if (ae && ae !== document.body && d.modal.contains(ae) && typeof ae.blur === 'function') ae.blur();
     this.modal = null; this._view = null;
@@ -2104,6 +2408,7 @@ class UIManager {
   _viewOf() {
     if (this.modal === 'menu') return this.tab;
     if (this.modal === 'station') return 'craft';
+    if (this.modal === 'bag') return 'chest';             // v6: the loot bag reuses the chest view
     return this.modal;
   }
 
@@ -2120,8 +2425,23 @@ class UIManager {
     if (menu) for (const k in d.tabEls) d.tabEls[k].classList.toggle('on', k === this.tab);
     const host = d.views[view].querySelector('.pinv-host');
     if (host && d.pinv.parentNode !== host) host.appendChild(d.pinv);
-    d.foot.innerHTML = UI_FOOT[view] || '';
+    d.foot.innerHTML = UI_FOOT[this._footKey()] || '';
+    if (view === 'chest') {                                // v6: chest vs. loot bag look of the shared view
+      const bag = this.modal === 'bag';
+      d.chestTitle.textContent = bag ? 'Beutebeutel' : 'Vorratstruhe';
+      d.chestArt.innerHTML = UI_icon(bag ? 'bag' : 'chest');
+      d.chestLeft.classList.toggle('bag', bag);
+      d.chestSimilar.classList.toggle('ui-hidden', bag);
+      d.chestLeft.querySelector('[data-act="put-all"]').classList.toggle('ui-hidden', bag);
+    }
     this._dHead = true;
+  }
+
+  // v6: footer hint set of the open view (loot bag and the smith's service tabs have their own)
+  _footKey() {
+    if (this.modal === 'bag') return 'bag';
+    if (this._view === 'trader' && this.trader === 'smith' && this._smithTab !== 'trade') return 'smith_' + this._smithTab;
+    return this._view;
   }
 
   _renderHead() {
@@ -2133,6 +2453,8 @@ class UIManager {
       icon = this.station; main = UI_STATION_TITLE[this.station][0]; sub = UI_STATION_TITLE[this.station][1];
     } else if (this.modal === 'chest') {
       icon = 'chest'; main = 'Vorratstruhe'; sub = 'Sicherer Stauraum';
+    } else if (this.modal === 'bag') {
+      icon = 'bag'; main = 'Beutebeutel'; sub = this._bagSub = this._bagSubText();
     } else if (this.modal === 'tame' && this.creature) {
       const c = this.creature, f = c.elem ? UI_form(c.species) : null;
       icon = f && f.icon ? f.icon : c.species; main = c.tamed && c.name ? c.name : c.def.name;
@@ -2186,7 +2508,7 @@ class UIManager {
         this._dSlots = false;
         this._pHot.render(G.inv);
         this._pPack.render(G.inv);
-        if (v === 'chest' && this.chest) this._renderChest();
+        if (v === 'chest' && this._otherInv()) this._renderChest();
         if (v === 'tame' && this.creature) this._tameGrid.render(this.creature.inv);
         if (this._picked && !this._slotItem(this._picked.key, this._picked.idx)) this._setPicked(null);
       }
@@ -2228,6 +2550,9 @@ class UIManager {
         return;
       }
       this._liveTame();
+    } else if (v === 'chest' && this.modal === 'bag') {   // v6: loot bag — closes when the bag is gone (taken, decayed, pushed out)
+      if (!this._bagAlive()) { this.closeMenus(); return; }
+      if (this._bagSubText() !== this._bagSub) this._dHead = true;
     } else if (v === 'chest') {
       const pc = this.chest, b = G.building;
       if (!pc || !pc.inv || pc._dead || (b && Array.isArray(b.pieces) && b.pieces.indexOf(pc) < 0)) { this.closeMenus(); return; }
@@ -2278,7 +2603,7 @@ class UIManager {
   _renderFoot() {
     const d = this._d, f = this._foot;
     if (this.modal === null) return;
-    if (!f.length) { d.foot.innerHTML = UI_FOOT[this._view] || ''; return; }
+    if (!f.length) { d.foot.innerHTML = UI_FOOT[this._footKey()] || ''; return; }
     let h = '';
     for (let i = 0; i < f.length; i++) h += '<span class="foot-note k-' + f[i].kind + '"><span>' + UI_esc(f[i].text) + '</span></span>';
     d.foot.innerHTML = h;
@@ -2307,31 +2632,57 @@ class UIManager {
   _renderEquip() {
     const d = this._d, p = G.player;
     if (!p) return;
-    let armor = 0, warm = false, block = 0;
+    // v6 (§23.17): 7 slots with rarity, „+N“ badge and gem dot; stats from the gear cache (all pieces, upgrades, gems, set bonuses)
     for (const slot in d.equip) {
-      const e = d.equip[slot], id = p.equip ? (p.equip[slot] || null) : null;
-      if (id !== e.id) {
-        e.id = id;
-        e.icon.innerHTML = UI_icon(id || UI_SLOT_GHOST[slot]);
-        e.el.classList.toggle('filled', !!id);
-        if (id) e.el.dataset.tip = 'item:' + id; else e.el.dataset.tip = 'text:' + UI_SLOT_LABEL[slot] + '|Leer. Klicke im Inventar auf ein passendes Rüstungsteil, um es anzulegen.';
-      }
-      const it = id ? ITEMS[id] : null;
-      if (it) {
-        if (it.armor > 0) armor += it.armor;
-        if (it.warm) warm = true;
-        if (it.block > 0) block = it.block;
-      }
+      const e = d.equip[slot];
+      const s = typeof p.equipItem === 'function' ? p.equipItem(slot) : (p.equip && p.equip[slot] ? { id: p.equip[slot], count: 1 } : null);
+      const id = s && ITEMS[s.id] ? s.id : null, up = id ? (s.up | 0) : 0, gem = id && s.gem ? s.gem : null;
+      const key = id ? id + ':' + up + ':' + (gem || '') : '';
+      if (key === e.key) continue;
+      e.key = key;
+      e.icon.innerHTML = UI_icon(id || UI_SLOT_GHOST[slot]);
+      e.el.classList.toggle('filled', !!id);
+      for (const r in UI_RARITY_CLS) e.el.classList.toggle(UI_RARITY_CLS[r], !!id && UI_rarity(id) === r);
+      e.up.textContent = up > 0 ? '+' + up : '';
+      const g = gem && GEAR.GEMS[gem] ? GEAR.GEMS[gem] : null;
+      e.gem.classList.toggle('on', !!g);
+      if (g) e.gem.style.setProperty('--gc', g.color); else e.gem.style.removeProperty('--gc');
+      if (id) e.el.dataset.tip = 'item:' + id;
+      else e.el.dataset.tip = 'text:' + (UI_SLOT_LABEL[slot] || slot) + '|Leer. Klicke im Inventar auf ein passendes Teil (oder Shift+Klick), um es anzulegen.';
     }
-    if (armor > 0.75) armor = 0.75;
-    const a = p.attr, kv = (icon, label, val, tip) => '<div class="kv" data-tip="text:' + label + '|' + tip + '"><span class="ico">' + UI_icon(icon) + '</span><span>' + label + '</span><b>' + val + '</b></div>';
-    d.invStats.innerHTML =
-      kv('armor', 'Rüstung', Math.round(armor * 100) + ' %', 'Verringert erlittenen Schaden. Körper- und Kopfschutz addieren sich (höchstens 75 %).') +
-      kv('round_shield', 'Schildblock', block > 0 ? Math.round(block * 100) + ' %' : '—', 'Rechte Maustaste halten: blockt Angriffe von vorn. Kostet Ausdauer.') +
-      kv('cold', 'Kälteschutz', warm ? 'Ja' : 'Nein', 'Fellrüstung hält in der Tundra und in kalten Nächten warm. Ein Feuer in der Nähe wärmt ebenfalls.') +
-      kv('hp', 'Leben', Math.ceil(UI_num(p.hp)) + ' / ' + Math.round(a.maxHp), 'Sinkt es auf null, fällst du. Gebratenes Fleisch heilt; satt und getränkt regenerierst du langsam.') +
-      kv('melee', 'Nahkampf', Math.round(UI_num(a.melee, 1) * 100) + ' %', 'Schadensbonus für alle Waffen und Werkzeuge.') +
-      kv('carry', 'Traglast', Math.round(UI_num(a.carry, 120)) + ' kg', 'So viel kannst du tragen, bevor du langsamer wirst.');
+    const gear = p.gear && typeof p.gear === 'object' ? p.gear : null, g = (k) => gear ? UI_num(gear[k]) : 0;
+    const mg = G.magic;
+    const armor = mg && typeof mg.armorMod === 'function' ? UI_num(mg.armorMod(g('armor'))) : Math.min(g('armor'), 0.75);
+    const block = g('block');
+    const a = p.attr || {}, tipAll = 'Alle angelegten Teile, Aufwertungen, Edelsteine und Set-Boni addieren sich; Rüstung höchstens 75 %.';
+    const kv = (icon, label, val, tip, cls) => '<div class="kv' + (cls ? ' ' + cls : '') + '" data-tip="text:' + label + '|' + tip + '"><span class="ico">' + UI_icon(icon) +
+      '</span><span>' + label + '</span><b>' + val + '</b></div>';
+    const sv = (k) => { const v = g(k); return v ? GEAR.fmtStat(k, v) : '—'; };
+    let h =
+      kv('armor', 'Rüstung', Math.round(armor * 100) + ' %', 'Verringert erlittenen Schaden. ' + tipAll) +
+      kv('round_shield', 'Block', block > 0 ? Math.round(block * 100) + ' %' : '—', 'Rechte Maustaste halten: blockt Angriffe von vorn. Kostet Ausdauer.') +
+      kv('cold', 'Kälteschutz', Math.round(Math.min(1, g('cold')) * 100) + ' %', 'Ab 100 % frierst du nicht mehr. Ein Feuer in der Nähe wärmt ebenfalls. ' + tipAll) +
+      kv('mana', 'Mana', sv('mana'), 'Zusätzliches maximales Mana aus der Ausrüstung. ' + tipAll) +
+      kv('leather_boots', 'Tempo', sv('speed'), 'Laufgeschwindigkeit zu Fuß. ' + tipAll) +
+      kv('stamina', 'Ausd.-Regen.', sv('staminaRegen'), 'Ausdauer-Regeneration aus der Ausrüstung. ' + tipAll) +
+      kv('melee', 'Nahkampf', Math.round(UI_num(a.melee, 1) * 100 + g('melee') * 100) + ' %', 'Schadensbonus für alle Waffen und Werkzeuge (Attribut + Ausrüstung).') +
+      kv('rune_magic', 'Zauber', sv('spellDmg'), 'Zauberschaden aus der Ausrüstung. ' + tipAll) +
+      kv('carry', 'Traglast', Math.round(UI_num(a.carry, 120)) + ' kg', 'So viel kannst du tragen, bevor du langsamer wirst. Angelegte Ausrüstung zählt nicht.');
+    // active set bonuses (tiers that are on)
+    let sets = '';
+    const bon = gear && Array.isArray(gear.bonuses) ? gear.bonuses : UI_NONE;
+    const cnt = gear && gear.sets ? gear.sets : null;
+    for (const key in GEAR.SETS) {
+      const S = GEAR.SETS[key];
+      let txt = '';
+      for (let i = 0; i < bon.length; i++) if (bon[i].set === key && bon[i].on) txt += (txt ? ' · ' : '') + bon[i].text;
+      if (!txt) continue;
+      const n = cnt ? cnt[key] | 0 : 0;
+      sets += '<span class="set-chip" data-tip="text:' + UI_esc(S.name + ' (' + n + '/' + S.members.length + ' angelegt)') + '|' + UI_esc(txt) + '"><b>' + UI_esc(S.name) + ' ' + n + '/' +
+        S.members.length + '</b> ' + UI_esc(txt) + '</span>';
+    }
+    if (sets) h += '<div class="set-row">' + sets + '</div>';
+    if (h !== this._eqStatsHtml) { this._eqStatsHtml = h; d.invStats.innerHTML = h; }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -2378,7 +2729,7 @@ class UIManager {
           inner = '<div class="r-costs"><span class="cost miss"><em>Engramm: ' + UI_esc(e ? e.name : '?') + (e ? ' · Stufe ' + e.level : '') + '</em></span></div>';
         }
         h += '<div class="rcard' + (can ? ' can' : '') + (open ? '' : ' locked') + (id === sel ? ' sel' : '') + '" data-recipe="' + id + '" data-tip="recipe:' + id + '">' +
-          '<span class="r-ico">' + UI_icon(r.out) + '</span><div class="r-main"><div class="r-name">' + UI_esc(it.name) + (r.count > 1 ? '<small>×' + r.count + '</small>' : '') + '</div>' + inner + '</div>' +
+          '<span class="r-ico ' + (UI_RARITY_CLS[UI_rarity(r.out)] || '') + '">' + UI_icon(r.out) + '</span><div class="r-main"><div class="r-name ' + (UI_RARITY_CLS[UI_rarity(r.out)] || '') + '">' + UI_esc(it.name) + (r.count > 1 ? '<small>×' + r.count + '</small>' : '') + '</div>' + inner + '</div>' +
           '<span class="r-flag">' + (open ? (can ? UI_SVG_CHECK : '') : UI_icon('lock')) + '</span></div>';
       }
       h += '</div>';
@@ -2397,8 +2748,9 @@ class UIManager {
     const open = cr.isRecipeUnlocked(id);
     const res = cr.canCraft(id, 1);
     const max = res.ok ? cr.maxCraftable(id) : 0;
-    let h = '<div class="cd-head"><div class="cd-icon">' + UI_icon(r.out) + '</div><div><div class="cd-name">' + UI_esc(it.name) + '</div><div class="cd-type">' +
-      UI_typeLabel(it) + (r.count > 1 ? ' · ergibt ' + r.count : '') + '</div></div></div>';
+    const rc = UI_RARITY_CLS[UI_rarity(r.out)] || '';
+    let h = '<div class="cd-head"><div class="cd-icon ' + rc + '">' + UI_icon(r.out) + '</div><div><div class="cd-name ' + rc + '">' + UI_esc(it.name) + '</div><div class="cd-type">' +
+      UI_typeLine(it) + (r.count > 1 ? ' · ergibt ' + r.count : '') + '</div></div></div>';
     h += '<div class="cd-desc">' + UI_esc(it.desc || '') + '</div>';
     const rows = UI_itemRows(it);
     if (rows.length) {
@@ -2578,16 +2930,18 @@ class UIManager {
       const f = c.elem ? UI_form(c.species) : null;
       let sub = (f ? f.name : c.def.name) + ' · Stufe ' + (c.level | 0);
       if (f) sub += ' · gerufen';                          // v4: elementals carry no saddle
-      else if (c.def.rideable) sub += c.saddled ? ' · gesattelt' : ' · ohne Sattel';
+      else if (c.def.rideable) sub += c.saddled ? ' · Sattel gebunden' : ' · ohne Sattel';
       if (c.rider) sub += ' · geritten';
       let modes = '<div class="modes">';
       for (let m = 0; m < UI_MODES.length; m++) {
         const md = UI_MODES[m];
         modes += '<button class="mode' + (c.mode === md ? ' on' : '') + '" type="button" data-act="mode" data-mode="' + md + '" data-cid="' + c.id + '" data-tip="text:' + UI_MODE_LABEL[md] + '|' +
-          (md === 'follow' ? 'Bleibt in deiner Nähe und verteidigt dich.' : md === 'stay' ? 'Wartet an Ort und Stelle.' : 'Greift Raubtiere und wehrhaftes Wild in der Umgebung von sich aus an.') + '">' + UI_icon(md) + '</button>';
+          (md === 'follow' ? 'Bleibt in deiner Nähe.' : 'Wartet an Ort und Stelle.') + '">' + UI_icon(md) + '</button>';
       }
-      modes += '</div>';
+      modes += '</div>' + this._stanceBtns(c, false);
+      const aid = c.armor && ITEMS[c.armor] ? c.armor : null;
       h += '<div class="ccard' + (f ? ' elem" style="--ec:' + (f.css || '#b48cff') : '') + '" data-cid="' + c.id + '"><span class="c-ico">' + UI_icon(f && f.icon ? f.icon : c.species) +
+        (aid ? '<span class="c-armor ' + UI_RARITY_CLS[UI_rarity(aid)] + '" data-tip="item:' + aid + '">' + UI_icon(aid) + '</span>' : '') +
         '</span><div class="c-main"><div class="c-name">' + UI_esc(c.name || c.def.name) +
         '</div><div class="c-sub">' + UI_esc(sub) + '</div>' + '<div class="bar bar-hp"><i class="bar-fill" style="transform:scaleX(' + UI_frac(c.hp, c.maxHp).toFixed(3) + ')"></i><b class="bar-txt">' +
         Math.ceil(UI_num(c.hp)) + ' / ' + Math.round(UI_num(c.maxHp, 1)) + '</b></div></div><div class="c-side">' + modes +
@@ -2645,7 +2999,8 @@ class UIManager {
   // chest view
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   _renderChest() {
-    const inv = this.chest.inv;
+    const inv = this._otherInv();
+    if (!inv) return;
     this._chestGrid.setShown(Math.min(16, inv.size));
     this._chestGrid.render(inv);
     let used = 0;
@@ -2662,7 +3017,8 @@ class UIManager {
     const def = c.def, wild = !c.tamed;
     const arm = this._releaseArm > 0;
     const form = c.elem ? UI_form(c.species) : null;           // v4: elemental companion (no saddle, no release)
-    const sig = c.id + '|' + c.tamed + '|' + c.saddled + '|' + c.mode + '|' + c.name + '|' + c.level + '|' + arm + '|' + c.inv.size + '|' + (c.elem || '');
+    const sig = c.id + '|' + c.tamed + '|' + c.saddled + '|' + c.mode + '|' + (c.stance || '') + '|' + (c.armor || '') + '|' + c.name + '|' + c.level + '|' +
+      arm + '|' + c.inv.size + '|' + (c.elem || '');
     // never rebuild the header while the player is typing a new name
     const ae = document.activeElement;
     if (sig === this._tameSig) return;
@@ -2681,20 +3037,40 @@ class UIManager {
     h += bar('hp', 'bar-hp', 'Leben');
     if (!wild) h += bar('st', 'bar-st', 'Ausdauer');
     if (wild) { h += bar('to', 'bar-to', 'Betäubung'); h += bar('ta', 'bar-ta', 'Zähmung'); }
-    h += '</div><div class="t-hint">';
-    h += '<span>' + (wild ? 'Frisst:' : 'Frisst bei Verletzung:') + '</span>';
-    for (const fid in food) {
-      h += '<span class="food" data-tip="item:' + fid + '"><span class="ico">' + UI_icon(fid) + '</span>' + UI_esc(itemName(fid)) + (wild ? ' <b>+' + food[fid] + '</b>' : '') + '</span>';
-    }
-    if (wild) {
-      h += '<span class="food narco" data-tip="item:narco_berries"><span class="ico">' + UI_icon('narco_berries') + '</span>hält bewusstlos</span>' +
-        '<span data-ref="eff"></span>';
-    } else if (def.carry > 0) {
-      h += '<span>· trägt Vorräte für dich</span>';
-    }
     h += '</div>';
+    if (!wild) {
+      // v6: XP line „Stufe 7 · 340 / 365 EP“ + thin bar (live in _liveTame)
+      h += '<div class="t-xp"><span data-ref="xp"></span><i class="t-xpbar"><i data-ref="xpf"></i></i></div>';
+      // v6: gear (bound saddle, armour) + behaviour (movement mode, stance)
+      h += '<div class="t-gear">';
+      if ((!form || c.saddled) && def.rideable && def.saddle) {
+        h += '<div class="t-gslot"><div class="slot' + (c.saddled ? ' filled ' + UI_RARITY_CLS[UI_rarity(def.saddle)] : '') + '" data-inv="s" data-idx="0" data-tip="' +
+          (c.saddled ? 'item:' + def.saddle : 'text:Sattelplatz|Benötigt: ' + UI_esc(itemName(def.saddle)) + '. Mit Sattel kannst du aufsitzen. Ein angelegter Sattel bleibt für immer an das Tier gebunden.') +
+          '"><span class="slot-icon">' + UI_icon(def.saddle) + '</span></div><b>' + (c.saddled ? 'Gebunden' : 'Sattel') + '</b></div>';
+      }
+      if (UI_bardingFor(c.species) || c.armor) {
+        const aid = c.armor && ITEMS[c.armor] ? c.armor : null;
+        h += '<div class="t-gslot"><div class="slot' + (aid ? ' filled ' + UI_RARITY_CLS[UI_rarity(aid)] : '') + '" data-inv="a" data-idx="0" data-tip="' +
+          (aid ? 'item:' + aid : 'text:Panzerung|Leer. Ziehe eine passende Reittier-Panzerung (' + UI_esc(itemName(UI_bardingFor(c.species))) + ') hierher oder klicke sie im Inventar an.') +
+          '"><span class="slot-icon">' + UI_icon(aid || 'barding') + '</span></div><b>Panzerung</b></div>';
+      }
+      h += '<div class="t-behave"><div class="modes wide">';
+      for (let m = 0; m < UI_MODES.length; m++) {
+        const md = UI_MODES[m];
+        h += '<button class="mode' + (c.mode === md ? ' on' : '') + '" type="button" data-act="mode" data-mode="' + md + '" data-tip="text:' + UI_MODE_LABEL[md] + '|' +
+          (md === 'follow' ? 'Bleibt in deiner Nähe (Taste F schaltet um).' : 'Wartet an Ort und Stelle (Taste F schaltet um).') + '"><span class="ico">' + UI_icon(md) + '</span>' + UI_MODE_LABEL[md] + '</button>';
+      }
+      h += '</div></div></div>' + this._stanceBtns(c, true);
+    } else {
+      h += '<div class="t-hint">';
+      h += '<span>Frisst:</span>';
+      for (const fid in food) {
+        h += '<span class="food" data-tip="item:' + fid + '"><span class="ico">' + UI_icon(fid) + '</span>' + UI_esc(itemName(fid)) + ' <b>+' + food[fid] + '</b></span>';
+      }
+      h += '<span class="food narco" data-tip="item:narco_berries"><span class="ico">' + UI_icon('narco_berries') + '</span>hält bewusstlos</span>' +
+        '<span data-ref="eff"></span></div>';
+    }
     d.tameTop.innerHTML = h;
-    d.tameLabel.textContent = wild ? 'Futter & Narkosebeeren' : 'Gepäck';
 
     // controls
     let ctl = '<div class="t-ctl">';
@@ -2702,33 +3078,62 @@ class UIManager {
       ctl += '<span class="t-sub">Lege Futter in sein Inventar. Sinkt die Betäubung auf null, wacht es auf – und der Fortschritt ist verloren.</span>' +
         '<span class="grow"></span><button class="vk-btn sm primary" type="button" data-act="feed">Futter einlegen</button>';
     } else {
-      // an elemental needs no saddle (the ritual returns it); one still wearing a saddle (older saves) can take it off here
-      if ((!form || c.saddled) && def.rideable && def.saddle) {
-        ctl += '<div class="t-saddle"><div class="slot' + (c.saddled ? ' filled' : '') + '" data-inv="s" data-idx="0" data-tip="' + (c.saddled ? 'item:' + def.saddle : 'text:Sattelplatz|Benötigt: ' + UI_esc(itemName(def.saddle)) + '. Mit Sattel kannst du aufsitzen.') +
-          '"><span class="slot-icon">' + UI_icon(def.saddle) + '</span></div><button class="vk-btn sm" type="button" data-act="saddle">' + (c.saddled ? 'Sattel abnehmen' : 'Sattel anlegen') + '</button></div>';
+      if ((!form || c.saddled) && def.rideable && def.saddle && !c.saddled) {
+        ctl += '<button class="vk-btn sm" type="button" data-act="saddle" data-tip="text:Sattel anlegen|Verbraucht ' + UI_esc(itemName(def.saddle)) +
+          ' aus deinem Inventar. Der Sattel bleibt für immer an ' + UI_esc(c.name || def.name) + ' gebunden.">Sattel anlegen (dauerhaft)</button>';
       }
-      ctl += '<div class="modes wide">';
-      for (let m = 0; m < UI_MODES.length; m++) {
-        const md = UI_MODES[m];
-        ctl += '<button class="mode' + (c.mode === md ? ' on' : '') + '" type="button" data-act="mode" data-mode="' + md + '"><span class="ico">' + UI_icon(md) + '</span>' + UI_MODE_LABEL[md] + '</button>';
-      }
-      ctl += '</div><span class="grow"></span>' + (form
+      ctl += '<span class="grow"></span>' + (form
         ? '<button class="vk-btn sm" type="button" data-act="dismiss" data-tip="text:Ins Geisterreich schicken|' + UI_esc(form.name) + ' ruht dort und kehrt mit [H] zurück. Seelengebundene Tiere lassen sich nicht freilassen.">Ins Geisterreich schicken</button>'
-        : '<button class="vk-btn sm danger" type="button" data-act="release">' + (arm ? 'Wirklich freilassen?' : 'Freilassen') + '</button>');
+        : '<button class="vk-btn sm danger" type="button" data-act="release"' + (c.saddled ? ' data-tip="text:Freilassen|Der gebundene Sattel geht dabei verloren. Die Satteltaschen landen in deinem Inventar."' : '') + '>' +
+          (arm ? (c.saddled ? 'Wirklich freilassen? Der gebundene Sattel geht verloren.' : 'Wirklich freilassen?') : 'Freilassen') + '</button>');
     }
     ctl += '</div>';
     d.tameCtl.innerHTML = ctl;
 
-    // slot grid: 12 → 6 columns, 24 → 8 columns
-    const n = Math.min(24, c.inv.size);
-    d.tameGridEl.style.setProperty('--cols', n > 12 ? '8' : '6');
+    // v6: pack grid up to 30 slots: 10 columns from 25 slots, 8 from 13, else 6
+    const n = Math.min(30, c.inv.size);
+    d.tameGridEl.style.setProperty('--cols', n >= 25 ? '10' : n >= 13 ? '8' : '6');
     this._tameGrid.setShown(n);
     this._tameGrid.render(c.inv);
 
     const q = (k) => { const el = d.tameTop.querySelector('[data-b="' + k + '"]'); return el ? new UI_Bar(el, k === 'ta') : null; };
     this._tameBars = { hp: q('hp'), st: q('st'), to: q('to'), ta: q('ta') };
-    this._tameRefs = { eff: d.tameTop.querySelector('[data-ref="eff"]'), effV: -1 };
+    this._tameRefs = { eff: d.tameTop.querySelector('[data-ref="eff"]'), effV: -1, xp: d.tameTop.querySelector('[data-ref="xp"]'),
+      xpf: d.tameTop.querySelector('[data-ref="xpf"]'), xpK: '', packK: '' };
+    this._renderTamePack();
     this._liveTame();
+  }
+
+  // v6: pack title „Satteltaschen · 16 Plätze · 82 / 320 kg“ (rideables) / „Gepäck · …“; DOM only on change
+  _renderTamePack() {
+    const c = this.creature, r = this._tameRefs, d = this._d;
+    if (!c || !c.inv || !r) return;
+    if (!c.tamed) {
+      if (r.packK !== 'wild') { r.packK = 'wild'; d.tameLabel.textContent = 'Futter & Narkosebeeren'; }
+      return;
+    }
+    const form = c.elem ? UI_form(c.species) : null;
+    const ride = form ? form.rideable !== false : !!c.def.rideable;
+    const w = typeof c.inv.weight === 'function' ? UI_num(c.inv.weight()) : 0;
+    const cap = typeof c.carry === 'function' ? UI_num(c.carry()) : UI_num(c.def.carry);
+    const txt = (ride ? 'Satteltaschen' : 'Gepäck') + ' · ' + c.inv.size + ' Plätze' + (cap > 0 ? ' · ' + UI_dec(w) + ' / ' + Math.round(cap) + ' kg' : '');
+    if (txt === r.packK) return;
+    r.packK = txt;
+    d.tameLabel.textContent = txt;
+    d.tameLabel.classList.toggle('over', cap > 0 && w > cap);
+  }
+
+  // v6: three stance buttons (tame view: wide with sub line; companions tab: compact chips)
+  _stanceBtns(c, wide) {
+    if (typeof STANCES === 'undefined' || !STANCES || !Array.isArray(STANCES.ORDER)) return '';
+    let h = '<div class="stances' + (wide ? ' wide' : '') + '">';
+    for (let i = 0; i < STANCES.ORDER.length; i++) {
+      const k = STANCES.ORDER[i], S = STANCES[k] || {};
+      h += '<button class="stance' + ((c.stance || 'neutral') === k ? ' on' : '') + '" type="button" data-act="stance" data-stance="' + k + '" data-cid="' + UI_esc(c.id) +
+        '" style="--stc:' + UI_esc(S.color || '#c9a55a') + '" data-tip="text:' + UI_esc((S.name || k) + ' (' + (S.sub || '') + ')|' + (S.desc || '')) + '">' +
+        (wide ? '<span class="ico">' + UI_icon(S.icon || k) + '</span><span class="st-txt">' + UI_esc(S.name || k) + '<small>' + UI_esc(S.sub || '') + '</small></span>' : UI_esc(S.name || k)) + '</button>';
+    }
+    return h + '</div>';
   }
 
   _liveTame() {
@@ -2744,13 +3149,22 @@ class UIManager {
       const eff = Math.round(clamp(UI_num(c.tameEff, 1), 0, 1) * 100);
       if (eff !== r.effV) { r.effV = eff; r.eff.textContent = '· Wirksamkeit ' + eff + ' %'; }
     }
+    if (r && r.xp) {
+      const lvl = c.level | 0, xp = Math.floor(UI_num(c.xp)), need = typeof c.xpToNext === 'function' ? Math.round(UI_num(c.xpToNext())) : 0;
+      if (lvl !== r.xpL || xp !== r.xpV || need !== r.xpN) {
+        r.xpL = lvl; r.xpV = xp; r.xpN = need;
+        const max = typeof CRT_MAX_LEVEL !== 'undefined' && lvl >= CRT_MAX_LEVEL;
+        r.xp.textContent = 'Stufe ' + lvl + ' · ' + (max || !(need > 0) ? 'Höchststufe' : xp + ' / ' + need + ' EP');
+        if (r.xpf) r.xpf.style.transform = 'scaleX(' + (max ? 1 : UI_frac(xp, need)).toFixed(3) + ')';
+      }
+    }
   }
 
   _tameAct(act, el) {
     const c = this.creature, cs = G.creatures;
     if (!c || !cs) return;
     if (act === 'saddle') {
-      if (c.saddled) cs.unequipSaddle(c); else if (!c.elem) cs.equipSaddle(c);
+      if (c.saddled) cs.unequipSaddle(c); else if (!c.elem) cs.equipSaddle(c);         // a bound saddle never comes off (creatures notify)
       this._dTame = true; this._dSlots = true;
     } else if (act === 'release') {
       if (this._releaseArm > 0) {
@@ -2818,8 +3232,9 @@ class UIManager {
     if (!res) res = silver >= price ? UI_RES_OK : UI_RES_POOR;
     const ok = !!res.ok, oid = UI_esc(o.id), desc = o.desc || (it ? it.desc : '');
     const name = String(o.name || (it ? it.name : o.id));
-    let h = '<div class="offer' + (ok ? ' can' : '') + '" data-offer="' + oid + '"><span class="o-ico"' + (it ? ' data-tip="item:' + UI_esc(first) + '"' : '') + '>' +
-      UI_icon(o.icon || first || 'pouch') + '</span><div class="o-main"><div class="o-name">' + UI_esc(name) +
+    const rc = it ? UI_RARITY_CLS[UI_rarity(first)] || '' : '';            // v6: rarity frame / name colour
+    let h = '<div class="offer' + (ok ? ' can' : '') + '" data-offer="' + oid + '"><span class="o-ico ' + rc + '"' + (it ? ' data-tip="item:' + UI_esc(first) + '"' : '') + '>' +
+      UI_icon(o.icon || first || 'pouch') + '</span><div class="o-main"><div class="o-name ' + rc + '">' + UI_esc(name) +
       (kinds === 1 && n > 1 && name.indexOf('×' + n) < 0 ? '<small>×' + n + '</small>' : '') + '</div>';
     if (desc) h += '<div class="o-desc">' + UI_esc(desc) + '</div>';
     if (it && kinds === 1 && n === 1 && maxChips > 0) {            // stats of a single piece of gear / food; bundles speak for themselves
@@ -2847,7 +3262,24 @@ class UIManager {
     const info = this._npcInfo(tid), silver = UI_silver();
     const sl = view.querySelector('.sell-list'), ol = view.querySelector('.offer-list');
     const st = sl ? sl.scrollTop : 0, ot = ol ? ol.scrollTop : 0;
-    let h = '<div class="npc-bar">' + this._npcBarHTML(info) + '<div class="npc-say">' + UI_quote(info.say) + '</div>' + UI_walletHTML(silver) + '</div>';
+    const smith = tid === 'smith', stab = smith ? this._smithTab : 'trade';
+    let h = '<div class="npc-bar">' + this._npcBarHTML(info) + '<div class="npc-say">' + UI_quote(stab === 'trade' ? info.say : UI_SMITH_GREET) + '</div>' + UI_walletHTML(silver) + '</div>';
+    if (smith) {                                           // v6: „Handel · Aufwerten · Sockeln“
+      h += '<div class="smith-tabs">';
+      for (let i = 0; i < UI_SMITH_TABS.length; i++) {
+        const k = UI_SMITH_TABS[i][0];
+        h += '<button class="smith-tab' + (stab === k ? ' on' : '') + '" type="button" data-act="smith-tab" data-stab="' + k + '"><span class="ico">' + UI_icon(UI_SMITH_TABS[i][2]) +
+          '</span>' + UI_SMITH_TABS[i][1] + '</button>';
+      }
+      h += '</div>';
+      if (stab !== 'trade') {
+        const ll = view.querySelector('.sm-list'), lt = ll ? ll.scrollTop : 0;
+        view.innerHTML = h + this._smithHTML(stab);
+        const ll2 = view.querySelector('.sm-list');
+        if (ll2 && lt) ll2.scrollTop = lt;
+        return;
+      }
+    }
     if (!t) {
       view.innerHTML = h + '<div class="empty"><div class="ico">' + UI_icon(info.icon) + '</div><h3>Heute kein Handel</h3>' + UI_esc(info.name) +
         ' hat die Waren noch nicht ausgelegt. Komm später wieder.</div>';
@@ -2861,8 +3293,9 @@ class UIManager {
         const it = ITEMS[id], price = Math.round(UI_num(buys[id]));
         if (!it || !(price > 0)) continue;
         const have = G.inv.count(id), eid = UI_esc(id), dis = have > 0 ? '' : ' disabled';
-        const row = '<div class="sell-row' + (have > 0 ? '' : ' none') + '" data-item="' + eid + '"><span class="ico" data-tip="item:' + eid + '">' + UI_icon(id) +
-          '</span><div class="s-main"><div class="s-name">' + UI_esc(it.name) + '</div><div class="s-have">' + (have > 0 ? 'Im Gepäck: <b>' + have + '</b>' : 'Nicht im Gepäck') +
+        const rc = UI_RARITY_CLS[UI_rarity(id)] || '';
+        const row = '<div class="sell-row' + (have > 0 ? '' : ' none') + '" data-item="' + eid + '"><span class="ico ' + rc + '" data-tip="item:' + eid + '">' + UI_icon(id) +
+          '</span><div class="s-main"><div class="s-name ' + rc + '">' + UI_esc(it.name) + '</div><div class="s-have">' + (have > 0 ? 'Im Gepäck: <b>' + have + '</b>' : 'Nicht im Gepäck') +
           '</div></div><span class="s-price">' + UI_moneyHTML(price) + '<em>je Stück</em></span>' +
           '<button class="vk-btn sm" type="button" data-act="sell" data-item="' + eid + '"' + dis + '>1×</button>' +
           '<button class="vk-btn sm" type="button" data-act="sell-all" data-item="' + eid + '"' + dis +
@@ -2884,6 +3317,144 @@ class UIManager {
     const sl2 = view.querySelector('.sell-list'), ol2 = view.querySelector('.offer-list');
     if (sl2 && st) sl2.scrollTop = st;
     if (ol2 && ot) ol2.scrollTop = ot;
+  }
+
+  // ── v6: smith tabs „Aufwerten“ / „Sockeln“ ───────────────────────────────────────────────────────────────────
+  _smithTabSet(tab) {
+    let ok = false;
+    for (let i = 0; i < UI_SMITH_TABS.length; i++) if (UI_SMITH_TABS[i][0] === tab) ok = true;
+    if (!ok || tab === this._smithTab) return;
+    this._smithTab = tab;
+    this._hideTip();
+    this._footDirty = true;
+    this._dTrade = true; this._heavyT = 0;
+    this._sfx('ui', 0.5);
+  }
+
+  // every upgradable / socketable piece: worn first, then hotbar + backpack → [{ ref, s, where }]
+  _smithItems(kind) {
+    const out = [], p = G.player, inv = G.inv;
+    const ok = (id) => kind === 'upgrade' ? GEAR.upgradable(id) : GEAR.socketable(id);
+    if (p && typeof p.equipItem === 'function') {
+      for (let i = 0; i < GEAR.SLOTS.length; i++) {
+        const sl = GEAR.SLOTS[i], s = p.equipItem(sl);
+        if (s && ITEMS[s.id] && ok(s.id)) out.push({ ref: 'equip:' + sl, s, where: 'Angelegt · ' + (UI_SLOT_LABEL[sl] || sl) });
+      }
+    }
+    if (inv) {
+      for (let i = 0; i < inv.size; i++) {
+        const s = inv.slots[i];
+        if (s && ITEMS[s.id] && ok(s.id)) out.push({ ref: 'inv:' + i, s, where: i < UI_HOTBAR ? 'Schnellleiste ' + (i + 1) : 'Rucksack' });
+      }
+    }
+    return out;
+  }
+
+  _smithHTML(tab) {
+    const cr = G.craft;
+    const live = cr && typeof cr.upgradeInfo === 'function' && typeof cr.socketInfo === 'function';
+    if (!live) return '<div class="empty"><div class="ico">' + UI_icon('upgrade') + '</div><h3>Die Esse ist kalt</h3>Heute arbeitet der Schmied nicht. Komm später wieder.</div>';
+    const items = this._smithItems(tab);
+    let sel = null;
+    for (let i = 0; i < items.length; i++) if (items[i].ref === this._smithRef) sel = items[i];
+    if (!sel && items.length) { sel = items[0]; this._smithRef = sel.ref; }
+    if (!sel) this._smithRef = null;
+    let list = '';
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i], s = it.s, up = s.up | 0, rc = UI_RARITY_CLS[UI_rarity(s.id)] || '';
+      const g = s.gem && GEAR.GEMS[s.gem] ? GEAR.GEMS[s.gem] : null;
+      list += '<div class="sm-item ' + rc + (it === sel ? ' on' : '') + '" data-act="smith-pick" data-ref="' + it.ref + '"><span class="sm-ico slot filled ' + rc + '">' +
+        '<span class="slot-icon">' + UI_icon(s.id) + '</span><span class="up">' + (up > 0 ? '+' + up : '') + '</span><span class="gem' + (g ? ' on" style="--gc:' + g.color : '') + '"></span></span>' +
+        '<div class="sm-main"><div class="sm-name ' + rc + '">' + UI_instName(s.id, up) + '</div><div class="sm-where">' + UI_esc(it.where) + '</div></div>' +
+        (tab === 'upgrade' ? '<span class="sm-lvl">' + (up >= GEAR.UP_MAX ? 'max' : '+' + up) + '</span>' : (g ? '<i class="gem-dot" style="--gc:' + g.color + '"></i>' : '<em class="sm-empty">leer</em>')) + '</div>';
+    }
+    const head = (title, hint) => '<div class="trade-head"><h3>' + title + '</h3><span class="line"></span><span class="hint">' + hint + '</span></div>';
+    let h = '<div class="trade-cols smith"><div class="trade-col sm-col">' +
+      head(tab === 'upgrade' ? 'Ausrüstung' : 'Waffen & Talismane', tab === 'upgrade' ? 'Angelegtes zuerst' : 'Ein Sockel je Stück');
+    h += list ? '<div class="sm-list">' + list + '</div>'
+      : '<div class="empty sm-none">' + (tab === 'upgrade' ? 'Du trägst nichts bei dir, das sich aufwerten lässt – Rüstungen, Schilde und Waffen mit Material.'
+        : 'Du trägst keine Waffe und keinen Talisman bei dir. Nur sie haben einen Sockel.') + '</div>';
+    h += '</div><div class="trade-col sm-detail">' + (sel ? (tab === 'upgrade' ? this._smithUpHTML(sel) : this._smithSockHTML(sel))
+      : head(tab === 'upgrade' ? 'Aufwerten' : 'Sockeln', '') + '<div class="sm-info">' + (tab === 'upgrade'
+        ? 'Jede Stufe (+1 bis +5) stärkt Rüstung bzw. Waffenschaden um 8 % des Grundwerts; Schilde blocken je Stufe 1,5 Punkte mehr. Du bezahlst mit Barren des Grundmaterials und Gold.'
+        : 'Ein Edelstein im Sockel wirkt, solange das Stück angelegt ist (Waffen: solange du sie in der Hand hältst). Entfernen ist kostenlos.') + '</div>') + '</div></div>';
+    return h;
+  }
+
+  _smithUpHTML(sel) {
+    const cr = G.craft, info = cr.upgradeInfo(sel.ref) || {};
+    const s = sel.s, id = s.id, up = s.up | 0, rc = UI_RARITY_CLS[UI_rarity(id)] || '';
+    const maxed = info.code === 'max' || up >= GEAR.UP_MAX, next = info.next;
+    let h = '<div class="sm-dhead"><span class="sm-ico big slot filled ' + rc + '" data-tip="item:' + id + '" data-ref="' + UI_esc(sel.ref) + '"><span class="slot-icon">' + UI_icon(id) + '</span></span><div><div class="sm-dname ' + rc + '">' +
+      UI_instName(id, up) + '</div><div class="sm-step">' + (maxed ? '+' + up + ' · Höchste Stufe' : '+' + up + ' <i>→</i> <b>+' + next + '</b>') + '</div></div></div>';
+    // stat rows before → after
+    const B = info.before || {}, A = info.after || B;
+    let rows = '';
+    const one = (label, k, b, a) => {
+      if (!b && !a) return;
+      const chg = Math.abs(a - b) > 1e-6;
+      rows += '<span>' + label + '</span><b>' + (k ? UI_statVal(k, b) : String(Math.round(b))) + (maxed ? '' : ' <i>→</i> <em class="' + (chg ? 'tt-up' : '') + '">' +
+        (k ? UI_statVal(k, a) : String(Math.round(a))) + '</em>') + '</b>';
+    };
+    one('Schaden', null, UI_num(B.weaponDmg), UI_num(A.weaponDmg));
+    const keys = GEAR.STAT_KEYS;
+    for (let i = 0; i < keys.length; i++) one(UI_esc(GEAR.STAT_LABEL[keys[i]] || keys[i]), keys[i], UI_num(B[keys[i]]), UI_num(A[keys[i]]));
+    if (rows) h += '<div class="tt-rows sm-rows">' + rows + '</div>';
+    if (!maxed && info.mat) {
+      const miss = info.have < info.n, poor = !(cr.canAfford ? cr.canAfford(info.silver) : UI_silver() >= info.silver);
+      h += '<div class="sm-cost"><span class="lbl">Kosten</span><span class="cost-row' + (miss ? ' miss' : ' ok') + '" data-tip="item:' + UI_esc(info.mat) + '"><span class="ico">' + UI_icon(info.mat) +
+        '</span><span class="cr-name">' + info.n + '× ' + UI_esc(itemName(info.mat)) + '</span><b>(du hast ' + info.have + ')</b></span>' +
+        '<span class="cost-row' + (poor ? ' miss' : ' ok') + '"><span class="ico">' + UI_icon(info.silver >= 100 ? 'gold_coin' : 'hacksilver') + '</span><span class="cr-name">' +
+        UI_esc(UI_moneyText(info.silver)) + '</span><b>' + (poor ? '(zu wenig)' : '') + '</b></span></div>';
+    }
+    const ok = !!info.ok;
+    h += '<div class="sm-act"><button class="vk-btn' + (ok ? ' primary' : '') + '" type="button" data-act="smith-upgrade"' + (ok ? '' : ' disabled') +
+      (!ok && info.reason ? ' data-tip="text:' + UI_esc(info.reason) + '"' : '') + '>' + (maxed ? 'Höchste Stufe erreicht' : 'Aufwerten (+' + next + ')') + '</button>' +
+      (!ok && info.reason && !maxed ? '<div class="sm-reason">' + UI_esc(info.reason) + '</div>' : '') + '</div>';
+    return h;
+  }
+
+  _smithSockHTML(sel) {
+    const cr = G.craft, info = cr.socketInfo(sel.ref) || {};
+    const s = sel.s, id = s.id, up = s.up | 0, rc = UI_RARITY_CLS[UI_rarity(id)] || '';
+    const g = s.gem && GEAR.GEMS[s.gem] ? GEAR.GEMS[s.gem] : null;
+    let h = '<div class="sm-dhead"><span class="sm-ico big slot filled ' + rc + '" data-tip="item:' + id + '" data-ref="' + UI_esc(sel.ref) + '"><span class="slot-icon">' + UI_icon(id) + '</span><span class="up">' + (up > 0 ? '+' + up : '') +
+      '</span><span class="gem' + (g ? ' on" style="--gc:' + g.color : '') + '"></span></span><div><div class="sm-dname ' + rc + '">' + UI_instName(id, up) + '</div><div class="sm-step">' +
+      (ITEMS[id].type === 'weapon' ? 'Wirkt, solange du die Waffe in der Hand hältst' : 'Wirkt, solange der Talisman angelegt ist') + '</div></div></div>';
+    h += '<div class="sm-socket' + (g ? ' full' : '') + '"' + (g ? ' style="--gc:' + g.color + '"' : '') + '><span class="sm-sock-ring">' + (g ? UI_icon(s.gem) : '') + '</span><div><div class="lbl">Sockel</div><b>' +
+      (g ? UI_esc(itemName(s.gem)) + ' – ' + UI_esc(g.text) : 'leer') + '</b></div></div>';
+    if (g) {
+      h += '<div class="sm-act"><button class="vk-btn" type="button" data-act="smith-unsocket" data-tip="text:Edelstein entfernen|Kostenlos. Der Edelstein kommt zurück in dein Gepäck.">Edelstein entfernen</button></div>';
+      return h;
+    }
+    const gems = Array.isArray(info.gems) ? info.gems : UI_NONE;
+    if (!gems.length) {
+      h += '<div class="sm-info">Du hast keine Edelsteine dabei. Rohe Rubine, Saphire und Smaragde stecken in Silber- und Runenerzadern und in Schatztruhen.</div>';
+    } else {
+      h += '<div class="sm-gems">';
+      for (let i = 0; i < gems.length; i++) {
+        const gm = gems[i], G2 = GEAR.GEMS[gm.id], r = cr.socketInfo(sel.ref, gm.id) || {}, ok = !!r.ok;
+        h += '<div class="sm-gem"><span class="ico" data-tip="item:' + UI_esc(gm.id) + '">' + UI_icon(gm.id) + '</span><div class="sm-main"><div class="sm-name">' + UI_esc(gm.name || itemName(gm.id)) +
+          '</div><div class="sm-where">' + UI_esc(G2 ? G2.text : '') + '</div></div><button class="vk-btn sm' + (ok ? ' primary' : '') + '" type="button" data-act="smith-socket" data-gem="' + UI_esc(gm.id) + '"' +
+          (ok ? '' : ' disabled') + (!ok && r.reason ? ' data-tip="text:' + UI_esc(r.reason) + '"' : '') + '>' + UI_esc(gm.name || itemName(gm.id)) + ' einsetzen (×' + (gm.count | 0) + ') · ' +
+          UI_esc(UI_moneyText(info.silver)) + '</button></div>';
+      }
+      h += '</div>';
+      if (!info.ok && info.reason && info.code !== 'noGem') h += '<div class="sm-reason">' + UI_esc(info.reason) + '</div>';
+    }
+    return h;
+  }
+
+  _smithDo(kind, gem) {
+    const cr = G.craft, ref = this._smithRef;
+    if (!cr || !ref) return;
+    let r = null;
+    if (kind === 'upgrade' && typeof cr.upgrade === 'function') r = cr.upgrade(ref);
+    else if (kind === 'socket' && typeof cr.socketGem === 'function') r = cr.socketGem(ref, gem);
+    else if (kind === 'unsocket' && typeof cr.unsocketGem === 'function') r = cr.unsocketGem(ref);
+    if (!r) { this._deny('Der Schmied hat gerade keine Zeit.'); return; }
+    if (!r.ok) { this._sfx('error', 0.6); if (r.reason) this.notify(r.reason, 'warn'); }
+    this._dTrade = true; this._heavyT = 0;
   }
 
   // ── tavern: services at the hearth, the last rumour, food & drink of the innkeeper (trader id 'inn') ────────────
@@ -3301,7 +3872,7 @@ class UIManager {
     if (act === 'summon') {
       const rec = cid !== undefined ? this._boundById(cid) : null;
       if (!rec) return;
-      res = typeof cs.summonElemental === 'function' ? cs.summonElemental(rec.id) : null;
+      res = typeof cs.summonElemental === 'function' ? cs.summonElemental(rec.id, { mount: true }) : null;   // v6: auto-mount
     } else {
       let c = from === 'tame' && cid === undefined ? this.creature : null;
       if (!c) {
@@ -3340,7 +3911,7 @@ class UIManager {
         if (!r) continue;
         const f = UI_form(r.species), id = UI_esc(r.id), rest = UI_num(r.rest), fname = f ? f.name : (UI_FORM_FALLBACK[r.species] || 'Elementar');
         h += '<div class="summon-card' + (r.summoned ? ' on' : (rest > 0 ? ' rest' : '')) + '" data-cid="' + id + '" style="--ec:' + (f && f.css ? f.css : '#b48cff') + '">' +
-          '<span class="sc-num">' + (i < 4 ? '<kbd>' + (i + 1) + '</kbd>' : '') + '</span><span class="sc-ico">' + UI_icon(f && f.icon ? f.icon : r.species) + '</span>' +
+          '<span class="sc-num">' + (i < 10 ? '<kbd>' + ((i + 1) % 10) + '</kbd>' : '') + '</span><span class="sc-ico">' + UI_icon(f && f.icon ? f.icon : r.species) + '</span>' +
           '<div class="sc-main"><div class="sc-name">' + UI_esc(r.name || fname) + '</div><div class="sc-sub">' + UI_esc(fname) + ' · Stufe ' + (r.level | 0) +
           (f && f.ability ? ' · ' + UI_esc(f.ability) : '') + '</div>' + UI_barHTML('bar-hp', UI_frac(r.hp, r.maxHp), Math.ceil(UI_num(r.hp)) + ' / ' + Math.round(UI_num(r.maxHp, 1))) +
           '</div><div class="sc-side"><span class="sc-state">' + (r.summoned ? 'gerufen' : (rest > 0 ? 'erholt sich ' + UI_clock(rest) : 'bereit')) + '</span>' +
@@ -3425,7 +3996,7 @@ class UIManager {
     }
     if (cards) h += '<div class="rt-list">' + cards + '</div>';
     else {
-      h += '<div class="rt-empty"><p>Führe ein gezähmtes Pferd, einen Wolf, Bären oder ein Mammut an den Altar (höchstens 12 m).</p><div class="rt-forms">';
+      h += '<div class="rt-empty"><p>Führe ein gezähmtes Pferd, Wolf, Bär, Mammut, Urzeit-Elch, Säbelzahntiger, Schatten-Panther, Frost-Greif, Eis-Keiler oder einen Fels-Troll zum Altar.</p><div class="rt-forms">';
       for (let i = 0; i < UI_ELEM_SPECIES.length; i++) {
         const sp = UI_ELEM_SPECIES[i], f = UI_form(sp), def = CREATURE_DEFS[sp];
         if (!f) continue;
@@ -4120,10 +4691,11 @@ class UIManager {
     const d = this._d;
     if (this.modal === null) return;
     if (t === d.modal) {                                   // click on the dark backdrop closes the panel
-      if (this._backdropDown) this.closeMenus();
+      if (this._backdropDown && !this._drop) this.closeMenus();
       this._backdropDown = false;
       return;
     }
+    if (t === d.drop) { this._dropClose(); return; }       // v6: click beside the drop dialog cancels it
     const act = t.closest('[data-act]');
     if (act) {
       if (act.disabled) return;
@@ -4171,11 +4743,36 @@ class UIManager {
         if (G.craft && !G.craft.spendStat(el.dataset.stat)) this._footNote(G.craft.lastReason || 'Nicht möglich', 'warn');
         this._dChar = true; this._dTabs = true; this._dEquip = true;
         break;
-      case 'sort':
-        G.inv.sort(UI_HOTBAR);
+      case 'sort': case 'sort-rarity':
+        G.inv.sort(UI_HOTBAR, name === 'sort' ? 'type' : 'rarity');
         this._setPicked(null);
         this._sfx('ui', 0.6);
         break;
+      case 'sort-other': {                                  // v6: chest / bag / saddlebag
+        const o = this._otherInv();
+        if (o && typeof o.sort === 'function') { o.sort(0, 'type'); this._setPicked(null); this._sfx('ui', 0.6); }
+        break;
+      }
+      case 'drop': {                                        // v6: a picked player slot → drop dialog
+        const pk = this._picked;
+        if (pk && pk.key === 'p') { this._setPicked(null); this._dropOpen(pk.idx); }
+        else this._footNote('Wähle zuerst einen Stapel aus deinem Inventar – oder ziehe ihn auf „Abwerfen“.', 'info');
+        break;
+      }
+      case 'drop-all': this._dropAll(); break;
+      case 'drop-ok': this._dropOk(); break;
+      case 'drop-cancel': this._dropClose(); this._sfx('ui', 0.4); break;
+      case 'stance': {
+        const c = el.dataset.cid !== undefined ? this._creatureById(el.dataset.cid) : this.creature;
+        if (c && cs && typeof cs.setStance === 'function' && cs.setStance(c, el.dataset.stance)) { this._sfx('ui', 0.6); this._dComp = true; this._dTame = true; }
+        break;
+      }
+      // v6: smith services (tabs „Handel · Aufwerten · Sockeln“)
+      case 'smith-tab': this._smithTabSet(el.dataset.stab); break;
+      case 'smith-pick': this._smithRef = el.dataset.ref || null; this._dTrade = true; this._heavyT = 0; this._sfx('ui', 0.4); break;
+      case 'smith-upgrade': this._smithDo('upgrade'); break;
+      case 'smith-socket': this._smithDo('socket', el.dataset.gem); break;
+      case 'smith-unsocket': this._smithDo('unsocket'); break;
       case 'take-all': this._moveAll(this._otherInv(), G.inv, 0); break;
       case 'put-all': this._moveAll(G.inv, this._otherInv(), UI_HOTBAR); break;
       case 'mode': {
@@ -4250,6 +4847,12 @@ class UIManager {
 
   _onModalKey(e) {
     const t = e.target;
+    if (this._drop && t instanceof Element && this._d.drop.contains(t)) {         // v6: drop dialog — Enter ok, Escape cancel
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); this._dropOk(); }
+      else if (e.code === 'Escape') { e.preventDefault(); this._dropClose(); }
+      e.stopPropagation();
+      return;
+    }
     if (!(t instanceof Element) || !t.classList.contains('t-input')) return;
     if (e.code === 'Enter' || e.code === 'NumpadEnter') { t.blur(); e.preventDefault(); }
     else if (e.code === 'Escape') {
@@ -4263,24 +4866,35 @@ class UIManager {
   _otherInv() {
     if (this.modal === 'chest') return this.chest ? this.chest.inv : null;
     if (this.modal === 'tame') return this.creature ? this.creature.inv : null;
+    if (this.modal === 'bag') return this.bag ? this.bag.inv : null;          // v6: loot bag
     return null;
   }
 
+  // v6: views with two slot panes (chest, companion, loot bag): a click moves the stack across
+  _twoPane() { return this.modal === 'chest' || this.modal === 'tame' || this.modal === 'bag'; }
+
   _invOf(key) { return key === 'p' ? G.inv : (key === 'o' ? this._otherInv() : null); }
 
-  // What a slot reference currently holds: {id, count} or null. Keys: p player, o other pane, e equipment, s saddle.
+  // What a slot reference currently holds: the slot object (instance data included) or null.
+  // Keys: p player, o other pane, e equipment, s saddle, a mount armour (v6).
   _slotItem(key, idx) {
     if (key === 'p' || key === 'o') {
       const inv = this._invOf(key);
       return inv ? (inv.slots[idx] || null) : null;
     }
     if (key === 'e') {
-      const p = G.player, id = p && p.equip ? p.equip[idx] : null;
+      const p = G.player;
+      if (p && typeof p.equipItem === 'function') return p.equipItem(idx);
+      const id = p && p.equip ? p.equip[idx] : null;
       return id ? { id, count: 1 } : null;
     }
     if (key === 's') {
       const c = this.creature;
       return c && c.saddled && c.def && c.def.saddle ? { id: c.def.saddle, count: 1 } : null;
+    }
+    if (key === 'a') {
+      const c = this.creature;
+      return c && c.armor && ITEMS[c.armor] ? { id: c.armor, count: 1 } : null;
     }
     return null;
   }
@@ -4333,8 +4947,8 @@ class UIManager {
       }
       if (p.drag) {
         this._d.drag.style.transform = 'translate3d(' + e.clientX + 'px,' + e.clientY + 'px,0)';
-        const over = e.target instanceof Element ? e.target.closest('.slot') : null;
-        const tgt = over && over !== p.el && over.dataset.inv && this._d.modal.contains(over) ? over : null;
+        const over = e.target instanceof Element ? e.target.closest('.slot, [data-act="drop"]') : null;
+        const tgt = over && over !== p.el && (over.dataset.inv || (over.dataset.act === 'drop' && p.key === 'p')) && this._d.modal.contains(over) ? over : null;
         if (tgt !== this._dropEl) {
           if (this._dropEl) this._dropEl.classList.remove('drop');
           this._dropEl = tgt;
@@ -4354,7 +4968,10 @@ class UIManager {
       const tgt = this._dropEl;
       this._cancelDrag();
       p.el.classList.remove('dragging');
-      if (tgt && this.modal !== null) this._move(p.key, p.idx, tgt.dataset.inv, this._slotIdx(tgt.dataset.inv, tgt));
+      if (tgt && this.modal !== null) {
+        if (tgt.dataset.act === 'drop') { if (p.key === 'p') this._dropDo(p.idx, Infinity); else this._deny('Abwerfen kannst du nur aus deinem Inventar.'); }
+        else this._move(p.key, p.idx, tgt.dataset.inv, this._slotIdx(tgt.dataset.inv, tgt));
+      }
       return;
     }
     const t = e.target instanceof Element ? e.target.closest('.slot') : null;
@@ -4375,6 +4992,9 @@ class UIManager {
     if (ref && ref.el) ref.el.classList.add('picked');
   }
 
+  // v6 (§23.17) Shift+click rules: (1) a picked slot → move; (2) e unequip · s bound saddle · a armour off; (3) two-pane views:
+  // matching barding → onto the creature, else the whole stack across; (4) inventory + Shift: gear → equip, barding → hint,
+  // staff → equip, else hotbar ⇄ backpack; (5) plain click as before.
   _slotClick(key, idx, shift, el) {
     const pk = this._picked;
     if (pk) {                                              // second click of a click-to-move
@@ -4383,16 +5003,29 @@ class UIManager {
       return;
     }
     const st = this._slotItem(key, idx);
+    if (key === 'a' && !st) { this._footNote('Ziehe eine passende Panzerung hierher oder klicke sie im Inventar an.', 'info'); return; }
     if (!st) return;
-    const p = G.player, cs = G.creatures;
+    const p = G.player, cs = G.creatures, c = this.creature;
     if (key === 'e') { if (p && p.unequip(idx)) this._sfx('pickup', 0.6); else this._sfx('error', 0.5); return; }
-    if (key === 's') { if (cs && this.creature) cs.unequipSaddle(this.creature); this._dTame = true; return; }
-    if (this.modal === 'chest' || this.modal === 'tame') { this._quick(key, idx, Infinity); return; }
-    // character inventory
-    if (shift) { this._quickHotbar(idx); return; }
+    if (key === 's') { if (cs && c) cs.unequipSaddle(c); this._dTame = true; return; }
+    if (key === 'a') { this._armorOff(); return; }
     const it = ITEMS[st.id];
+    if (this._twoPane()) {
+      if (key === 'p' && this.modal === 'tame' && it && it.type === 'barding' && c && c.tamed && it.species === c.species) { this._armorOn(idx); return; }
+      this._quick(key, idx, Infinity);
+      return;
+    }
+    if (key !== 'p') return;
     if (!it || !p) return;
-    if (it.type === 'armor' || it.type === 'shield') {
+    const gearSlot = GEAR.slotOf(st.id);
+    if (shift) {
+      if (gearSlot) { if (p.equipFromInventory(idx)) this._sfx('pickup', 0.7); else this._sfx('error', 0.5); return; }
+      if (it.type === 'barding') { this._deny(); this.notify('Panzerungen legst du im Reittier-Menü an.', 'info'); return; }
+      if (it.type === 'staff') { this._magicRes(UI_mfn('equipStaff') ? G.magic.equipStaff(idx) : null); return; }
+      this._quickHotbar(idx);
+      return;
+    }
+    if (gearSlot) {
       if (p.equipFromInventory(idx)) this._sfx('pickup', 0.7); else this._sfx('error', 0.5);
       return;
     }
@@ -4408,12 +5041,32 @@ class UIManager {
     this._sfx('ui', 0.4);
   }
 
-  // Moves (part of) a stack to the other pane (chest / companion views).
+  // v6: mount armour on / off through 50-creatures (refusals play the error sound there; the reason goes to the panel foot)
+  _armorOn(invIdx) {
+    const cs = G.creatures, c = this.creature;
+    if (!cs || !c || typeof cs.equipArmor !== 'function') return;
+    const r = cs.equipArmor(c, invIdx);
+    if (r && r.ok) this._sfx('pickup', 0.7);
+    else if (r && r.reason) this._footNote(r.reason, 'warn');
+    this._dTame = true; this._dSlots = true;
+  }
+
+  _armorOff() {
+    const cs = G.creatures, c = this.creature;
+    if (!cs || !c || typeof cs.unequipArmor !== 'function') return;
+    const r = cs.unequipArmor(c);
+    if (r && r.ok) this._sfx('pickup', 0.6);
+    else if (r && r.reason) this._footNote(r.reason, 'warn');
+    this._dTame = true; this._dSlots = true;
+  }
+
+  // Moves (part of) a stack to the other pane (chest / companion / bag views).
   _quick(key, idx, count) {
     const from = this._invOf(key), to = key === 'p' ? this._otherInv() : G.inv;
     if (!from || !to || from === to) return;
     const s = from.slots[idx];
     if (!s) return;
+    if (key === 'p' && this.modal === 'bag') { this._deny('In einen Beutebeutel legst du nichts hinein – wirf es ab.'); return; }
     if (key === 'p' && !this._allowInto('o', s.id)) { this._deny('Das frisst es nicht – nur Futter und Narkosebeeren.'); return; }
     const n = from.transferTo(to, idx, count);
     if (n > 0) this._sfx('pickup', 0.6);
@@ -4427,8 +5080,8 @@ class UIManager {
     const toHot = idx >= UI_HOTBAR;
     const a = toHot ? 0 : UI_HOTBAR, b = toHot ? UI_HOTBAR : inv.size, max = UI_stackMax(s.id);
     let target = -1;
-    if (max > 1) {
-      for (let i = a; i < b; i++) { const o = inv.slots[i]; if (o && o.id === s.id && o.count < max) { target = i; break; } }
+    if (max > 1 && !GEAR.hasInst(s)) {
+      for (let i = a; i < b; i++) { const o = inv.slots[i]; if (o && GEAR.sameStack(o, s) && !GEAR.hasInst(o) && o.count < max) { target = i; break; } }
     }
     if (target < 0) for (let i = a; i < b; i++) if (!inv.slots[i]) { target = i; break; }
     if (target < 0) { this._deny(toHot ? 'Schnellleiste voll' : 'Rucksack voll'); return; }
@@ -4436,21 +5089,22 @@ class UIManager {
     this._sfx('ui', 0.5);
   }
 
-  // Generic move between two slot references (drag & drop / click-to-move).
+  // Generic move between two slot references (drag & drop / click-to-move). v6: instance data travels with the slot
+  // (putAt / object swap), stacks merge only when GEAR.sameStack and plain.
   _move(ka, ia, kb, ib) {
     const p = G.player, cs = G.creatures, c = this.creature;
     if (ka === kb && ia === ib) return;
     const src = this._slotItem(ka, ia);
     if (!src) return;
-    // equipment / saddle as source
+    // equipment / saddle / armour as source
     if (ka === 'e') { if (kb === 'p' && p) { if (p.unequip(ia)) this._sfx('pickup', 0.6); else this._sfx('error', 0.5); } return; }
     if (ka === 's') { if (kb === 'p' && cs && c) { cs.unequipSaddle(c); this._dTame = true; } return; }
-    // equipment / saddle as target
+    if (ka === 'a') { if (kb === 'p') this._armorOff(); return; }
+    // equipment / saddle / armour as target
     if (kb === 'e') {
-      const it = ITEMS[src.id];
-      const fits = it && ((it.type === 'shield' && ib === 'shield') || (it.type === 'armor' && it.slot === ib));
+      const fits = GEAR.slotOf(src.id) === ib;
       if (ka === 'p' && fits && p) { if (p.equipFromInventory(ia)) this._sfx('pickup', 0.7); else this._sfx('error', 0.5); }
-      else this._deny('Das passt nicht in diesen Platz.');
+      else this._deny(fits ? 'Lege es zuerst in dein Inventar.' : 'Das passt nicht in diesen Platz.');
       return;
     }
     if (kb === 's') {
@@ -4458,23 +5112,33 @@ class UIManager {
       else this._deny(c && c.saddled ? 'Es trägt bereits einen Sattel.' : 'Das ist nicht der passende Sattel.');
       return;
     }
+    if (kb === 'a') {
+      const it = ITEMS[src.id];
+      if (!it || it.type !== 'barding') this._deny('Hier passt nur eine Reittier-Panzerung.');
+      else if (ka !== 'p') this._deny('Lege die Panzerung zuerst in dein Inventar.');
+      else this._armorOn(ia);
+      return;
+    }
     const A = this._invOf(ka), B = this._invOf(kb);
     if (!A || !B) return;
     if (A === B) { if (A.move(ia, ib)) this._sfx('ui', 0.5); return; }
+    if (kb === 'o' && this.modal === 'bag') { this._deny('In einen Beutebeutel legst du nichts hinein – wirf es ab.'); return; }
     if (!this._allowInto(kb, src.id)) { this._deny('Das frisst es nicht – nur Futter und Narkosebeeren.'); return; }
     const a = A.slots[ia], b = B.slots[ib];
     if (!a) return;
     const max = UI_stackMax(a.id);
     if (!b) {
-      B.slots[ib] = { id: a.id, count: a.count };
+      if (typeof B.putAt === 'function') { if (!B.putAt(ib, a)) return; }
+      else B.slots[ib] = GEAR.slotCopy(a);
       A.slots[ia] = null;
-    } else if (b.id === a.id && max > 1) {
+    } else if (GEAR.sameStack(a, b) && !GEAR.hasInst(a) && max > 1) {
       const n = Math.min(a.count, max - b.count);
       if (n <= 0) return;
       b.count += n; a.count -= n;
       if (a.count <= 0) A.slots[ia] = null;
     } else {
       if (!this._allowInto(ka, b.id)) { this._deny('Das frisst es nicht – nur Futter und Narkosebeeren.'); return; }
+      if (ka === 'o' && this.modal === 'bag') { this._deny('In einen Beutebeutel legst du nichts hinein – wirf es ab.'); return; }
       A.slots[ia] = b; B.slots[ib] = a;
     }
     G.events.emit('invChanged', A);
@@ -4482,7 +5146,8 @@ class UIManager {
     this._sfx('pickup', 0.6);
   }
 
-  // Right click: split a stack (single pane) or send half of it across (two panes).
+  // Right click: split a stack (single pane) or send half of it across (two panes). v6: Shift + right click on a player
+  // slot → drop dialog (a single piece drops at once); only plain stacks split.
   _onModalContext(e) {
     e.preventDefault();
     const t = e.target;
@@ -4494,8 +5159,9 @@ class UIManager {
     const idx = this._slotIdx(key, el), st = this._slotItem(key, idx);
     if (!st) return;
     this._setPicked(null);
-    if (this.modal === 'chest' || this.modal === 'tame') { this._quick(key, idx, Math.ceil(st.count / 2)); return; }
-    if (st.count < 2) return;
+    if (e.shiftKey && key === 'p') { this._dropOpen(idx); return; }
+    if (this._twoPane()) { this._quick(key, idx, Math.ceil(st.count / 2)); return; }
+    if (st.count < 2 || GEAR.hasInst(st)) return;
     const inv = G.inv;
     let target = -1;
     for (let i = UI_HOTBAR; i < inv.size; i++) if (!inv.slots[i]) { target = i; break; }
@@ -4506,6 +5172,90 @@ class UIManager {
     inv.slots[target] = { id: st.id, count: half };
     G.events.emit('invChanged', inv);
     this._sfx('ui', 0.5);
+  }
+
+  // ── v6: drop dialog (#ui-drop) ─────────────────────────────────────────────────────────────
+  _dropOpen(idx) {
+    const d = this._d, s = G.inv.slots[idx];
+    if (!s || !ITEMS[s.id]) return;
+    if (s.count <= 1) { this._dropDo(idx, 1); return; }
+    this._drop = { idx, id: s.id, max: s.count };
+    this._hideTip();
+    d.dropIco.innerHTML = UI_icon(s.id);
+    d.dropIco.className = 'ico ' + (UI_RARITY_CLS[UI_rarity(s.id)] || '');
+    d.dropName.innerHTML = UI_instName(s.id, s.up) + ' <em>· ' + s.count + ' Stück</em>';
+    d.dropRange.max = d.dropN.max = String(s.count);
+    d.dropRange.value = d.dropN.value = String(s.count);
+    d.dropN.classList.remove('bad');
+    this._dropFill();
+    d.drop.classList.remove('ui-hidden');
+    this._sfx('ui', 0.4);
+    d.dropN.focus();
+    d.dropN.select();
+  }
+
+  _dropClose() {
+    if (!this._drop) return;
+    this._drop = null;
+    const d = this._d;
+    d.drop.classList.add('ui-hidden');
+    const a = document.activeElement;
+    if (a && d.drop.contains(a)) a.blur();
+  }
+
+  _dropAll() {
+    const dr = this._drop;
+    if (!dr) return;
+    this._dropClose();
+    this._dropDo(dr.idx, Infinity, dr.id);
+  }
+
+  _dropOk() {
+    const dr = this._drop;
+    if (!dr) return;
+    // v6 final fix: 0 / empty / negative is refused (red field, dialog stays open) instead of silently dropping 1;
+    // decimals round to the nearest whole number
+    const fld = this._d.dropN;
+    let n = Math.round(parseFloat(fld.value));
+    if (!(n >= 1)) {
+      fld.classList.remove('bad'); void fld.offsetWidth; fld.classList.add('bad');
+      if (typeof fld.focus === 'function') { fld.focus(); if (typeof fld.select === 'function') fld.select(); }
+      this._sfx('error', 0.5);
+      return;
+    }
+    fld.classList.remove('bad');
+    if (n > dr.max) n = dr.max;
+    this._dropClose();
+    this._dropDo(dr.idx, n, dr.id);
+  }
+
+  // range ↔ number field
+  _dropSync(fromRange) {
+    const d = this._d, dr = this._drop;
+    if (!dr) return;
+    if (fromRange) d.dropN.value = d.dropRange.value;
+    else {
+      let n = parseInt(d.dropN.value, 10);
+      if (n >= 1) { d.dropN.classList.remove('bad'); if (n > dr.max) n = dr.max; d.dropRange.value = String(n); }
+    }
+    this._dropFill();
+  }
+
+  // filled part of the range track (shared range look: --v)
+  _dropFill() {
+    const d = this._d, dr = this._drop;
+    if (!dr) return;
+    const n = parseInt(d.dropRange.value, 10) || 1;
+    d.dropRange.style.setProperty('--v', (dr.max > 1 ? ((n - 1) / (dr.max - 1)) * 100 : 100).toFixed(1) + '%');
+  }
+
+  _dropDo(idx, n, id) {
+    const p = G.player, s = G.inv.slots[idx];
+    if (!s || (id && s.id !== id)) { this._deny('Der Stapel hat sich verändert.'); return; }
+    if (!p || typeof p.dropItem !== 'function') { this._deny('Abwerfen ist gerade nicht möglich.'); return; }
+    const r = p.dropItem(idx, n);
+    if (r && !r.ok && r.reason) this.notify(r.reason, 'warn');
+    if (this._picked) this._setPicked(null);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -4559,19 +5309,31 @@ class UIManager {
     if (kind === 'item' || kind === 'recipe') {
       const it = ITEMS[kind === 'recipe' ? (RECIPES[id] ? RECIPES[id].out : id) : id];
       if (!it) return '';
-      let h = '<div class="tt-name">' + UI_esc(it.name) + '</div><div class="tt-type">' + UI_typeLabel(it) + '</div>';
-      if (it.desc) h += '<div class="tt-desc">' + UI_esc(it.desc) + '</div>';
-      const rows = UI_itemRows(it);
-      // weight (+ stack weight when hovering a slot)
-      let count = 1;
+      // v6: the hovered slot's instance (up / gem) — p / o / h / e / s / a
+      let count = 1, inst = null, skey = '';
       const slot = el.classList.contains('slot') ? el : null;
       if (slot && slot.dataset.inv) {
-        const st = this._slotItem(slot.dataset.inv === 'h' ? 'p' : slot.dataset.inv, this._slotIdx(slot.dataset.inv, slot));
-        if (st) count = st.count;
+        skey = slot.dataset.inv === 'h' ? 'p' : slot.dataset.inv;
+        const st = this._slotItem(skey, this._slotIdx(slot.dataset.inv, slot));
+        if (st && st.id === it.id) { count = st.count; inst = st; }
+      } else if (slot && slot.dataset.ref) {
+        // final fix: the smith's detail icon names its piece by crafting ref ('equip:head' | 'inv:12') — the tooltip
+        // shows that instance (+N, gem); a worn piece is not compared with itself
+        const ref = slot.dataset.ref, wornRef = ref.indexOf('equip:') === 0;
+        const st = wornRef ? this._slotItem('e', ref.slice(6)) : this._slotItem('p', parseInt(ref.slice(4), 10) || 0);
+        if (st && st.id === it.id) { count = st.count; inst = st; skey = wornRef ? 'e' : 'r'; }
       }
+      const up = inst ? inst.up | 0 : 0, gem = inst && inst.gem ? inst.gem : null;
+      let h = '<div class="tt-name ' + (UI_RARITY_CLS[UI_rarity(it.id)] || '') + '">' + UI_esc(it.name) + (up > 0 ? ' +' + up : '') +
+        '</div><div class="tt-type">' + UI_typeLine(it) + '</div>';
+      if (it.desc) h += '<div class="tt-desc">' + UI_esc(it.desc) + '</div>';
+      const rows = UI_itemRows(it, up, gem);
+      // weight (+ stack weight when hovering a slot)
       if (it.type === 'currency') rows.push(['Im Geldbeutel', UI_moneyText(UI_silver()), 'good']);     // coins weigh nothing and never fill a slot
       else rows.push(['Gewicht', UI_dec(it.weight, 2) + ' kg' + (count > 1 ? ' (Stapel ' + UI_dec(it.weight * count) + ' kg)' : ''), '']);
       h += UI_rowsHTML(rows);
+      h += this._setTipHTML(it);
+      if (skey !== 'e' && skey !== 's' && skey !== 'a') h += this._cmpTipHTML(it, up, gem, inst);
       if (kind === 'recipe') {
         const r = RECIPES[id];
         if (r && cr) {
@@ -4640,16 +5402,139 @@ class UIManager {
     return '';
   }
 
+  // v6: set block „Runen-Set (2/5 angelegt)“ with the tier lines (.on gold / .off grey)
+  _setTipHTML(it) {
+    const S = it.set && GEAR.SETS[it.set] ? GEAR.SETS[it.set] : null;
+    if (!S) return '';
+    const eq = G.player && G.player.equip ? G.player.equip : null;
+    let n = 0;
+    if (eq) for (let i = 0; i < S.members.length; i++) for (const k in eq) if (eq[k] === S.members[i]) { n++; break; }
+    let h = '<div class="tt-set"><div class="ts-head">' + UI_esc(S.name) + ' (' + n + '/' + S.members.length + ' angelegt)</div>';
+    for (let i = 0; i < S.tiers.length; i++) {
+      const t = S.tiers[i];
+      h += '<div class="' + (n >= t.need ? 'on' : 'off') + '">' + t.need + ' Teile: ' + UI_esc(t.text) + '</div>';
+    }
+    return h + '</div>';
+  }
+
+  // v6: compare block against the worn piece of the same slot / the held weapon / the open creature's armour
+  _cmpTipHTML(it, up, gem, inst) {
+    const p = G.player;
+    if (!p) return '';
+    const slot = GEAR.slotOf(it.id);
+    if (slot) {
+      const worn = typeof p.equipItem === 'function' ? p.equipItem(slot) : null;
+      const A = GEAR.itemStats(it.id, up, gem, UI_ST_A), B = GEAR.itemStats(worn ? worn.id : '', worn ? worn.up | 0 : 0, worn ? worn.gem || null : null, UI_ST_B);
+      let rows = '';
+      const keys = GEAR.STAT_KEYS;
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i], a = UI_num(A[k]), b = UI_num(B[k]);
+        if (!a && !b) continue;
+        rows += '<span>' + UI_esc(GEAR.STAT_LABEL[k] || k) + '</span><b>' + (a ? UI_statVal(k, a) : '—') + UI_deltaHTML(k, a - b) + '</b>';
+      }
+      return '<div class="tt-cmp"><div class="tc-head">' + (worn ? 'Verglichen mit: ' + UI_instName(worn.id, worn.up) : 'Nichts angelegt') + '</div>' +
+        (rows ? '<div class="tt-rows">' + rows + '</div>' : '') + '</div>' + this._loadoutCmpHTML(p, slot, it.id, up, gem);
+    }
+    if (it.tool === 'pick' && it.pickTier > 0) {
+      // v6 fix: a pick compares against the pick in hand — or, with none in hand, the best pick in the bag (tier + damage)
+      const held = typeof p.heldSlot === 'function' ? p.heldSlot() : null;
+      if (held && held === inst) return '';
+      let ref = held && ITEMS[held.id] && ITEMS[held.id].tool === 'pick' ? held : null;
+      const sl = G.inv && G.inv.slots;
+      if (!ref && sl) {
+        let bt = 0;
+        for (let i = 0; i < sl.length; i++) {
+          const s2 = sl[i], d2 = s2 ? ITEMS[s2.id] : null;
+          if (s2 && s2 !== inst && d2 && d2.tool === 'pick' && UI_num(d2.pickTier) > bt) { bt = UI_num(d2.pickTier); ref = s2; }
+        }
+      }
+      const rd = ref ? ITEMS[ref.id] : null;
+      const ta = UI_num(it.pickTier), tb = rd ? UI_num(rd.pickTier) : 0;
+      const a = UI_weaponDmg(it.id, up), b = rd ? UI_weaponDmg(ref.id, ref.up | 0) : 0;
+      const rows = '<span>Abbaustufe</span><b>Stufe ' + ta + (rd ? UI_deltaNum(ta - tb, 1, '', 0) : '') + '</b>' +
+        '<span>Schaden</span><b>' + a + (rd ? UI_deltaNum(a - b, 1, '', 0) : '') + '</b>';
+      return '<div class="tt-cmp"><div class="tc-head">' + (rd ? 'Verglichen mit: ' + UI_instName(ref.id, ref.up) : 'Keine andere Spitzhacke dabei') + '</div><div class="tt-rows">' + rows + '</div></div>';
+    }
+    if ((it.type === 'weapon' || (it.type === 'tool' && it.dmg > 0)) && it.tool !== 'bow' && it.tool !== 'torch') {
+      const held = typeof p.heldSlot === 'function' ? p.heldSlot() : null;
+      if (held && held === inst) return '';                 // hovering the weapon in hand
+      const hit = held ? ITEMS[held.id] : null;
+      const ok = hit && (hit.type === 'weapon' || hit.type === 'tool') && hit.tool !== 'bow' && hit.dmg > 0;
+      // (final fix: a socketed ruby's +10 % counts on both sides)
+      const a = UI_weaponDmgGem(it.id, up, gem), b = ok ? UI_weaponDmgGem(held.id, held.up | 0, held.gem || null) : 0;
+      const ca = UI_num(it.cooldown), cb = ok ? UI_num(hit.cooldown) : 0;
+      let rows = '<span>Schaden</span><b>' + a + UI_deltaNum(a - b, 1, '', 0) + '</b>';
+      if (ca > 0) rows += '<span>Abklingzeit</span><b>' + UI_dec(ca, 2) + ' s' + (ok && cb > 0 ? UI_deltaNum(ca - cb, -1, ' s', 2) : '') + '</b>';
+      return '<div class="tt-cmp"><div class="tc-head">' + (ok ? 'Verglichen mit: ' + UI_instName(held.id, held.up) : 'Nichts angelegt') + '</div><div class="tt-rows">' + rows + '</div></div>';
+    }
+    if (it.type === 'barding' && this.modal === 'tame' && this.creature && this.creature.species === it.species) {
+      const cur = this.creature.armor && ITEMS[this.creature.armor] ? this.creature.armor : null;
+      const a = UI_num(it.armor), b = cur ? UI_num(ITEMS[cur].armor) : 0;
+      return '<div class="tt-cmp"><div class="tc-head">' + (cur ? 'Verglichen mit: ' + UI_esc(itemName(cur)) : 'Nichts angelegt') + '</div><div class="tt-rows"><span>Schadensminderung</span><b>' +
+        Math.round(a * 100) + ' %' + UI_deltaNum(Math.round(a * 100) - Math.round(b * 100), 1, ' %', 0) + '</b></div></div>';
+    }
+    return '';
+  }
+
+  // final fix (§23 mapping note 1): „what if“ of the whole loadout — GEAR.compute of the current gear and of the gear
+  // with the hovered piece in its slot (set bonuses gained / lost, armour after the cap / armorMod). Tooltip only.
+  _loadoutCmpHTML(p, slot, id, up, gem) {
+    if (typeof GEAR.compute !== 'function' || !p.equip || typeof p.equip !== 'object') return '';
+    const eq = UI_WI_EQ, me = UI_WI_META, slots = GEAR.SLOTS, pm = p.equipMeta && typeof p.equipMeta === 'object' ? p.equipMeta : null;
+    for (let i = 0; i < slots.length; i++) {
+      const sl = slots[i], m = pm && pm[sl] ? pm[sl] : null, o = me[sl] || (me[sl] = { up: 0, gem: null });
+      eq[sl] = p.equip[sl] || null; o.up = m ? m.up | 0 : 0; o.gem = m && m.gem ? m.gem : null;
+    }
+    const held = typeof p.heldSlot === 'function' ? p.heldSlot() : null;
+    let cur, nxt;
+    try {
+      cur = GEAR.compute(p.equip, pm, held, UI_WI_A);
+      eq[slot] = id; me[slot].up = up | 0; me[slot].gem = gem || null;
+      nxt = GEAR.compute(eq, me, held, UI_WI_B);
+    } catch (err) { return ''; }
+    const mg = G.magic;
+    const cap = (a) => { const v = UI_num(a); return mg && typeof mg.armorMod === 'function' ? UI_num(mg.armorMod(v), Math.min(v, 0.75)) : Math.min(v, 0.75); };
+    let rows = '';
+    const keys = GEAR.STAT_KEYS;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      let a = UI_num(nxt[k]), b = UI_num(cur[k]);
+      if (k === 'armor') { a = cap(a); b = cap(b); }
+      if (Math.abs(a - b) < 1e-6) continue;
+      rows += '<span>' + UI_esc(GEAR.STAT_LABEL[k] || k) + '</span><b>' + (a ? UI_statVal(k, a) : '—') + UI_deltaHTML(k, a - b) + '</b>';
+    }
+    // set tiers that switch on / off
+    let sets = '';
+    const on = (list, set, need) => { for (let i = 0; i < list.length; i++) if (list[i].set === set && list[i].need === need) return !!list[i].on; return false; };
+    const tierLine = (b, gain) => {
+      const S = GEAR.SETS[b.set];
+      sets += '<div class="tc-set ' + (gain ? 'tt-up' : 'tt-down') + '">' + (gain ? 'Set-Bonus aktiv: ' : 'Set-Bonus entfällt: ') + UI_esc(S ? S.name : b.set) +
+        ' (' + b.need + ' Teile) – ' + UI_esc(b.text || '') + '</div>';
+    };
+    const cb = Array.isArray(cur.bonuses) ? cur.bonuses : UI_NONE, nb = Array.isArray(nxt.bonuses) ? nxt.bonuses : UI_NONE;
+    for (let i = 0; i < cb.length; i++) if (cb[i].on && !on(nb, cb[i].set, cb[i].need)) tierLine(cb[i], false);
+    for (let i = 0; i < nb.length; i++) if (nb[i].on && !on(cb, nb[i].set, nb[i].need)) tierLine(nb[i], true);
+    if (!rows && !sets) return '';
+    return '<div class="tt-cmp tt-loadout"><div class="tc-head">Gesamtwerte nach dem Anlegen</div>' + (rows ? '<div class="tt-rows">' + rows + '</div>' : '') + sets + '</div>';
+  }
+
   _slotHint(key, it) {
     if (key === 'e') return '<kbd>Klick</kbd> Ablegen';
-    if (key === 's') return '<kbd>Klick</kbd> Sattel abnehmen';
+    if (key === 's') return 'Fest an das Tier gebunden';
+    if (key === 'a') return '<kbd>Klick</kbd> Panzerung abnehmen';
     if (key !== 'p' && key !== 'o') return '';
-    if (this.modal === 'chest' || this.modal === 'tame') return '<kbd>Klick</kbd> Übertragen · <kbd>Rechtsklick</kbd> Hälfte';
-    if (it.type === 'armor' || it.type === 'shield') return '<kbd>Klick</kbd> Anlegen';
-    if (it.type === 'staff') return '<kbd>Klick</kbd> Als Runenstab anlegen';
-    if (it.type === 'food') return '<kbd>Klick</kbd> ' + (!(it.hunger > 0) && it.thirst > 0 ? 'Trinken' : 'Essen');
-    if (it.type === 'drink' && it.drinkable !== false && it.thirst > 0) return '<kbd>Klick</kbd> Trinken';
-    return '<kbd>Klick</kbd> Aufnehmen · <kbd>Shift</kbd>+<kbd>Klick</kbd> Schnellleiste ⇄ Rucksack';
+    if (this.modal === 'bag') return key === 'o' ? '<kbd>Klick</kbd> Aufnehmen · <kbd>Rechtsklick</kbd> Hälfte' : '';
+    const c = this.creature;
+    if (this.modal === 'tame' && key === 'p' && it.type === 'barding' && c && c.tamed && it.species === c.species) return '<kbd>Klick</kbd> Dem Tier anlegen';
+    if (this._twoPane()) return '<kbd>Klick</kbd> Übertragen · <kbd>Rechtsklick</kbd> Hälfte';
+    if (key !== 'p') return '';
+    const drop = '<br><kbd>Shift</kbd>+<kbd>Rechtsklick</kbd> Abwerfen';
+    if (GEAR.slotOf(it.id)) return '<kbd>Klick</kbd> Anlegen' + drop;
+    if (it.type === 'barding') return 'Anlegen im Reittier-Menü' + drop;
+    if (it.type === 'staff') return '<kbd>Klick</kbd> Als Runenstab anlegen' + drop;
+    if (it.type === 'food') return '<kbd>Klick</kbd> ' + (!(it.hunger > 0) && it.thirst > 0 ? 'Trinken' : 'Essen') + drop;
+    if (it.type === 'drink' && it.drinkable !== false && it.thirst > 0) return '<kbd>Klick</kbd> Trinken' + drop;
+    return '<kbd>Klick</kbd> Aufnehmen · <kbd>Shift</kbd>+<kbd>Klick</kbd> Schnellleiste ⇄ Rucksack' + drop;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════

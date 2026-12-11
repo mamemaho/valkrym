@@ -177,3 +177,21 @@ size (≈ 40 ms at DPR 2 / 1920×1080, rebuilding the under/over layers) is left
   <path d="M12 8.6a3.4 3.4 0 1 1-3.2 2.3" fill="none" stroke="#7fd0ff" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="1.1"
   fill="#7fd0ff"/><path d="M10.8 4.4h2.4v2.4h-2.4zM10.8 17.2h2.4v2.4h-2.4zM4.4 10.8h2.4v2.4H4.4zM17.2 10.8h2.4v2.4h-2.4z" fill="#e2c8ff"/></svg>`
   (or `iconSVG('portal')`).
+
+## v6 – Ausrüstung, Bergbau, Reittiere (CONTRACT §23.18)
+- **Loot bags** (`G.world.bags`, entries `{ id, x, z, … }`; guarded — no world / no array → nothing):
+  - corner minimap: `_drawBags` (after the places, before the village emblem) draws every bag inside the visible radius as a ≈ 3 px brown
+    dot (`MAP_dot` r 1.55, fill `#c48a4c`, ink edge), fading out at the lip; no rim arrows, no fog test (the corner map has none). No allocation.
+  - world map: POI kind `bag`, id `'bag:<bag.id>'` (index fallback when a bag has no id), label „Beutebeutel“, `travel: null`, drawn as a
+    small leather sack glyph (`MAP_sack`: brown belly, light flank, gathered neck, bronze tie; colours `MAP_COL_BAG*`) **only where the fog
+    is lifted** (`isRevealed`), with the v4 nudge rule (bags under the player arrow move to the ring around it). Drawn after the boats,
+    before the altars / companions.
+  - `'bagsChanged'` marks the corner map dirty (immediate redraw).
+- **Elemental colours**: tamed creatures with a form (`c.elem` + `ELEMENTALS[c.species].css`) get a dot in the form colour with a thin ring
+  of the same colour on the corner minimap (rim arrows use the colour too) — `nature` (#7dff9a) and `rune` (#ffc85a) and every new species
+  follow automatically; the world map already used `ELEMENTALS[sp].css` (v4). Plain companions stay green (saddle pip unchanged).
+- New species need nothing else: wild dots use `def.temperament` / the aggressive rule as before.
+- **Needs from others**: the world-map legend lives in 90-ui (`UI_WM_LEGEND`): a row „Beutebeutel“ (kind `bag`), e.g. `iconSVG('bag')` or
+  `<svg viewBox="0 0 24 24" class="vk-icon"><path d="M10.2 7.6C5.6 9.4 5.2 19 12 19s6.4-9.6 1.8-11.4z" fill="#9a6634" stroke="#24140a"
+  stroke-width="1.6"/><path d="M10.4 7.6 8.6 4.4 12 5.6l3.4-1.2-1.8 3.2z" fill="#c48a4c" stroke="#24140a" stroke-width="1.2"/><path d="M9.6 7.5h4.8"
+  stroke="#e2bd62" stroke-width="1.4"/></svg>`.

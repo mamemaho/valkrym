@@ -422,3 +422,108 @@ of `_kill` (`_addDrop(…, false)`; min/max default 1), in the one aggregated lo
   `serialize` writes the raw hp while `_loadHp` is pending and never the field itself; `summonElemental` uses it too; the realm tick resolves a
   leftover `_loadHp` (magic missing). Before: a level-5 wolf elemental with Seelenstärke 5 lost 262 → 202 hp on every session start.
 - Supraleiter immunity uses a field `_magSuperT` on wild creatures (written by 65-magic only; not saved).
+
+## v6 – Reittiere & Bestien (CONTRACT §23.14) — AS BUILT
+
+**Species** (`elk, sabretooth, panther, griffin, iceboar, troll`): `CRT_AI`, `CRT_RIDE` (5 rideables; cd/cost only as fallback),
+`CRT_NAMES`, `CRT_ALPHA` (eye values from notes/32-beasts.js.md) exactly per §23.14.1. `CRT_BAR_POOL` 14. Pack size
+`new Inventory(def.bags || (mammoth ? 24 : 12))`. Wild level from `def.levels` (alpha: + 2, ≤ 40; species without `levels` keep the
+old roll). `_findSpawnPoint`: `G.world.regionInfo(x, z, CRT_ri)` must satisfy `def.spawn`; after 10 failed rule checks the biome alone
+suffices (the 14 normal tries come on top). Typical wild count 74.
+- **AI**: `def.irritable || boar` → the boar's warn/irritation branch *and* the boar charge (`_boarCharge`, voice = species voice ×
+  pitch). `def.nocturnal`: `_acquire` range × 1.5 at night (`nightFactor > 0.5`) / × 0.6 by day; by day an idle panther rests again
+  (70 %, 6–14 s) instead of wandering. Sabretooth: plain solo chaser (packSize 1). `def.glider` (wild only): in `_actChase`, target
+  > 8 m, free line, `glideCd ≤ 0` → `_startFlight` (airV 9.5, glide fall 2.5; forward speed chosen so it lands ≈ 2 m before the target;
+  next one in 6–10 s). `def.biped` (troll, wild and tamed): `smash` when the target's body is within `A.r` (4 m) and `smashCd ≤ 0`
+  (8 s, first after 2–4 s) → `play('smash')`, blow 0.6 s later (`_smashImpact`: wild → `damagePlayer` (mount via combat) + companions;
+  tamed → hostile wild creatures; knock 10; Runen-Titan `stunT = max(stunT, rune.stun)`). Troll footsteps also while walking (+ small
+  shake within 16 m); a bear's roar does not scare a troll.
+- **Rumour** `_spawnAlpha`: weights `CRT_RUMOR_W` (wolf 70/45/30, bear 30/40/40, mammoth 0/15/30, sabretooth 15 from level 12, troll
+  10 from level 18).
+
+**Stances** (`c.stance`, default neutral; tame completion / release → neutral; spirit wolves always aggressive): `setStance(c, s)`,
+`commandStance(s) -> n` (tamed non-transient within 40 m + summoned elemental + mount; „Gefährten: Neutral (Beschützen)“, sound
+`command`, `'stanceChanged' { stance, n }`; n = 0 → „Keine Gefährten in der Nähe.“), `cycleStance()` on **KeyJ** (gameplay gate, next
+to KeyF), `activeCompanion()` (4 Hz cache, no allocation). `cycleMode()` toggles Folgen ⇄ Bleiben. `setMode(c, 'aggressive')` = follow +
+stance aggressive. `_companionTarget`: passive → none (and `_thinkTamed` drops a target), neutral → threats to player / mount /
+companions (26 m, stay 11 m) + the player's last struck target (24 m, now 12 s), aggressive → + predators + fair neutral fighters
+(old rule). Passive never retaliates in `damage`; a passive companion below 30 % hp leaves its stay post and comes to heel. Legacy
+`mode === 'aggressive'` reads in `_threat` / `_playerTeleported` replaced by stance / mode follow.
+
+**Auto-mount** `summonElemental(id, opts)`: `opts.mount && canRide() && !boat && !swimming && !dead && !G.building.active` → full scale
+at once (`_appearT = 0`, fx + sound still play), yaw = player yaw, `mount(c)`. Result object gets `mounted: true|false` (extension).
+**Bound saddles**: `equipSaddle` notify „<Sattel> angelegt – fest an <Name> gebunden.“; `unequipSaddle` → false + info „Der Sattel ist
+fest an <Name> gebunden.“; `release`, `_kill`, `performRitual` never return the saddle (ritual keeps `saddled`; the corpse keeps it on).
+
+**XP**: rider share — `_kill` with `src === 'player'` while riding → mount `_gainXP(xp × 0.5)`; escort share — summoned elemental (≤ 30 m
+from the player, not the mount, not already an assist on this kill) `xp × 0.25`, **for every player kill** (riding or not — the
+contract's „it“ read as the companion kill XP). Ability hits use `source = mount` (full companion XP as killer). Ride speed × (1 +
+0.004 (L−1)) in `drive`; `carry()` × (1 + 0.02 (L−1)) for the overload rule.
+
+**Saddlebags / armour**: release → pack (+ armour) into `G.inv` (instance data kept), overflow → `dropBag` at the animal (warn „Inventar
+voll – der Rest liegt im Beutebeutel bei <Name>.“). Death of a tamed animal → whole pack **+ its armour** → `dropBag` at the corpse (any
+distance) + warn „Die Satteltaschen von <Name> liegen bei seinem Leichnam.“ (without world bags: the old < 45 m rule). `_giveLoot`
+copies slots with `GEAR.slotCopy` and adds via `inv.add(id, n, inst)`; leftovers → `dropBag` at the player (warn „Inventar voll – der Rest
+liegt im Beutebeutel zu deinen Füßen.“) — for a far companion's silent loot (`tell = false`, `who`) at that companion. `equipArmor(c,
+invIdx)` / `unequipArmor(c)` → `{ ok, reason }` as §23.14.6 (extra refusals „Kein Gegenstand.“, „Keine Panzerung angelegt.“); `damage()`
+× (1 − ITEMS[armor].armor) after `dmgTakenMult` for tamed animals; `model.setArmor` on equip / spawn / restore.
+
+**Abilities** (`mountAbility` validates kind before paying; `'mountAbility' { creature, kind }`): jump / roar / stomp as before;
+`leap` (Fenrir, sabretooth, panther), `charge` (elk, iceboar; harvest → `G.inv` → pack → bag, one aggregated notify + XP at the end),
+`glide` (griffin takeoff; `mountAbilityHeld(c, held)` from 40-player), Sturm-Greif lightning on landing after ≥ 1.5 s glide; `smash` AI
+only; Waldgeist-Elch aura in the 1 Hz tick (`_natureAura`: player `heal(2)` + companions within 8 m, no floats). Helper
+`abilityLabel(c)` (form ability name, else `MOUNT_ABILITIES[sp].name`, '' for none / AI-only) for the UI (extension).
+
+**Nameplates**: `_barScore(c, extra)` classes taming/KO/drugged 6 > hunting player/companion 5 > hurt 4 > alpha 3 > tamed 2 > plain 1
+(wild, awake, 4–30 m) minus distance (+3 for the current owner); `_assignBars` every 0.2 s sorts the reused `_barCand` and keeps the
+best 14 (stamp marking, no allocation). Plain plates fade 26 → 30 m (`bar.plain`). Wild plates: temperament symbol (canvas paths),
+name in the level colour (alpha keeps its gold name + crown); tamed plates show the stance gem. Signature += stance, level colour,
+temperament.
+
+**Save**: record += `stance`, `armor`; `_restore` passes them to `spawn` (legacy mode, unknown stance → neutral, armour validated by
+type + species); `_restoreSpirit` normalizes `stance` (legacy aggressive mode) and `armor`; spirit packs serialize via `GEAR.slotCopy`
+(old `[id, n]` entries pass through).
+
+**Deviations / notes**
+- Tamed death also bags the **mount armour** (not only the pack) and release returns it — an expensive item should never vanish.
+- Escort share on every player kill (see XP).
+- `_boarCharge` also for `def.irritable` (the iceboar is a boar; §23.7 calls it „warn → charge“).
+- `c.natureT` is unused (the aura runs in the system's 1 Hz tick).
+- Balance observation (numbers kept as contracted): a griffin glide from flat ground lasts ≈ 0.75 s (takeoff airV 9.5 → apex 1.9 m,
+  then 2.5 m/s) — total air time ≈ 1.1 s vs ≈ 0.8 s for a plain jump. The Sturm-Greif lightning needs ≥ 1.5 s of *gliding*, so it
+  only fires after gliding down from a height (hill, cliff); a g14 check should start the glide from a slope / raised spot.
+- Old tests that encode v5 rules (not owned here): g6.js:620/623 expect the ritual to take the saddle off and return it (v6: it stays
+  bound) — 99-loop should update them; s4b „bear swipe“ / „mammoth tusk sweep“ click with the bow in hand, which v6 turns into a shot
+  from the saddle (40-player rule), not a creature regression.
+
+**Verification** (private build): scratch scenarios 40/40 + 12/12 — population of all 6 species (74 wild), spawn rules, levels; tame +
+saddle + ride + Space ability of the 5 rideables (`'mountAbility'` ×5), griffin glide fall ≥ −2.5 m/s, troll `canRide() === false`;
+bound saddle refusal; commandStance / KeyJ texts; horse_armor −25 %; save → load (stance, armour), legacy `mode 'aggressive'`; tamed
+death → bag + text; plate at 20 m / none at 34 m, ≤ 14 plates with 20 deer; summon with `{ mount: true }` → mounted, full scale;
+Waldgeist-Elch heals; sabretooth leap bites a boar at the landing point; rider XP share; iceboar charge slows; elk charge harvests
+wood; passive / neutral / aggressive wolf; wild troll smash hurts the player; wild griffin glide-leap; release with pack; alpha gem +
+legendary (pinned random). Regressions: smoke, g2, g4, g8, 4a, r12, r13 pass; g5, g7, g9 fail only on a 90-ui frame error
+(`_updHud` classList, UI work in progress); g6 / 4b as described above; r16 the known flaky torch case.
+
+**Cross-module needs** (as of this pass): 90-ui — N key / HUD panel / tame view call `activeCompanion`, `commandStance`, `setStance`,
+`equipArmor`, `unequipArmor`, `summonElemental(id, { mount: true })`, `abilityLabel`; at the time of writing the private build's UI
+init aborts with „ui.html is missing the element for "mount"“ (90-ui still caches `#hud-mount`, §23.17 removes it), so the full
+in-game scenario could only run after that is fixed.
+
+## v6 fix pass
+- `_advance`: while `gliding || flight` the absolute altitude is kept (`air += g0 − h`, |Δ| < 4 m per step), so a glide down a slope
+  lasts longer and the Sturm-Greif's ≥ 1.5 s thunder landing is reachable (g14 „glide down the slope“ passes).
+
+## v6 final fix
+- **XP shares**: one share per companion and kill — the rider share (50 %) and the escort share (25 %) are skipped for a companion
+  that gets the kill-assist share (60 %, `_isAssist`: bit it within `CRT_ASSIST_TIME`). Before, bite + rider kill paid 110 %.
+- **Airborne movement** (`_advance`): while gliding (`air > 0` and `gliding`/`flight`; plain jumps and leaps keep the ground rules) the blocking test uses the body height (`p.y`) and no deep-water rule — a
+  griffin glides off a sea cliff instead of hanging at the shoreline; only terrain rising steeply above the body blocks, and a fully
+  blocked glide ends. Landing in deep water → the usual forced dismount / swimming.
+- **Wild glide-leap**: `_flightStep` sets the forward speed every step to (distance to 2 m before the target's body edge) / remaining
+  air time (`CRT_airTime`: altitude above the touch-down ground, airV, gravity 24, fall cap), max `runSpeed × 1.4` → lands ≈ 2 m
+  before the target (was 1–2.8 m over / short by terrain).
+- **Nameplates**: canvas 512 × 128 (sprite aspect 4 : 1), name font 30 px (min 13), outline `max(2.5, size × 0.2)`; constant
+  apparent size from ≈ 4.4 m to `CRT_BAR_KMAX × 11` ≈ 24 m (was 11 m); bipeds' plates at `hgt × 1.3 + 0.35` (the troll's raised club).
+  `bar.fs / tx0 / tx1` are read-only metrics for tests.
+- `_mergeSpiritPack` keeps instance data of object entries (`CRT_slot` / `CRT_invAdd`). `CRT_SPAWN_RULE_TRIES` 40 (was 10).

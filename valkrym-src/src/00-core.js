@@ -178,8 +178,9 @@ function CORE_noop() {}
 // 4.4 Inventory
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // v5 (§22.7): staff right after the weapons, runes and tomes between the resources and the currency
-const CORE_TYPE_ORDER = { tool: 0, weapon: 1, staff: 1.5, ammo: 2, shield: 3, armor: 4, saddle: 5, food: 6, drink: 7, resource: 8,
-  rune: 8.4, tome: 8.6, currency: 9 };
+// v6 (§23.3): barding right after the saddles, gems between the resources and the runes
+const CORE_TYPE_ORDER = { tool: 0, weapon: 1, staff: 1.5, ammo: 2, shield: 3, armor: 4, saddle: 5, barding: 5.5, food: 6, drink: 7,
+  resource: 8, gem: 8.2, rune: 8.4, tome: 8.6, currency: 9 };
 
 // Sort rank of an item id: known types by CORE_TYPE_ORDER, known items of an unlisted type after them, unknown ids last.
 function CORE_typeRank(id) {
@@ -196,11 +197,23 @@ function CORE_wallet() {
   return w && typeof w.addCurrency === 'function' ? w : null;
 }
 
+// v6 (§23.3): a fresh slot object { id, count } + `up` / `gem` only when set (defaults are never stored)
+function CORE_makeSlot(id, count, up, gem) {
+  const s = { id, count };
+  if (up > 0) s.up = up;
+  if (gem) s.gem = gem;
+  return s;
+}
+
+// v6 (§23.3): sort key of a slot for the "remove by id" pass over instance slots (lowest `up` first, socketed last)
+function CORE_instWeight(s) { return (s.up | 0) * 2 + (s.gem ? 1 : 0); }
+
 class Inventory {
   constructor(size, owner = null) {
     this.size = Math.max(1, Math.floor(size) || 1);
     this.owner = owner;
-    this.slots = new Array(this.size).fill(null);     // Array<{id, count} | null>
+    // Array<{ id, count, up?, gem? } | null> — v6 (§23.3): stack-1 gear may carry instance data (upgrade level, socketed gem)
+    this.slots = new Array(this.size).fill(null);
     // If > 0, the first `hotbarSize` slots are a hotbar: new stacks of non-hand items (resources, ammo, armor …)
     // prefer the backpack slots behind it, hand items / food prefer the hotbar. Purely a placement preference.
     this.hotbarSize = 0;
@@ -208,12 +221,17 @@ class Inventory {
 
   _changed() { if (G.events) G.events.emit('invChanged', this); }
 
+  // v6 (§23.3): emits 'invChanged' after an in-place mutation of a slot object (upgrade / socket service)
+  touch() { this._changed(); }
+
   _valid(i) { return Number.isInteger(i) && i >= 0 && i < this.size; }
 
   get(index) { return this._valid(index) ? this.slots[index] : null; }
 
   // Adds items; returns the leftover that did not fit (0 = everything added).
-  add(id, count = 1) {
+  // v6 (§23.3): `inst` (a slot-like object): when it carries valid instance data (up / gem) every new slot gets a copy
+  // of it and existing stacks are never topped up; plain adds only ever top up stacks WITHOUT instance data.
+  add(id, count = 1, inst = null) {
     const def = ITEMS[id];
     count = Math.floor(count);
     if (!(count > 0)) return 0;
@@ -223,14 +241,17 @@ class Inventory {
       const wallet = CORE_wallet();
       if (wallet) { wallet.addCurrency(id, count); return 0; }
     }
+    let up = 0, gem = null;
+    if (inst && GEAR.hasInst(inst)) { const c = GEAR.cleanInst(id, inst.up, inst.gem); up = c.up; gem = c.gem; }
+    const instMode = up > 0 || !!gem;
     const max = def.stack > 0 ? def.stack : 1;
     const slots = this.slots;
     let left = count;
-    // 1) top up existing stacks
-    if (max > 1) {
+    // 1) top up existing plain stacks
+    if (max > 1 && !instMode) {
       for (let i = 0; i < this.size && left > 0; i++) {
         const s = slots[i];
-        if (s && s.id === id && s.count < max) {
+        if (s && s.id === id && s.count < max && !GEAR.hasInst(s)) {
           const n = Math.min(max - s.count, left);
           s.count += n; left -= n;
         }
@@ -247,13 +268,34 @@ class Inventory {
         for (let i = from; i < to && left > 0; i++) {
           if (!slots[i]) {
             const n = Math.min(max, left);
-            slots[i] = { id, count: n }; left -= n;
+            slots[i] = CORE_makeSlot(id, n, up, gem); left -= n;
           }
         }
       }
     }
     if (left !== count) this._changed();
     return left;
+  }
+
+  // v6 (§23.3): adds a whole slot object (instance data preserved); returns the leftover.
+  addSlot(s) {
+    if (!s || typeof s !== 'object') return 0;
+    return this.add(s.id, s.count, s);
+  }
+
+  // v6 (§23.3): stores a validated copy of slot `s` in the EMPTY slot i (false when occupied / invalid).
+  putAt(i, s) {
+    if (!this._valid(i) || this.slots[i] || !s || typeof s !== 'object') return false;
+    const def = ITEMS[s.id];
+    const n = Math.floor(s.count);
+    if (!def || !(n > 0)) return false;
+    if (def.type === 'currency') {
+      const wallet = CORE_wallet();
+      if (wallet) { wallet.addCurrency(s.id, n); return true; }
+    }
+    this.slots[i] = GEAR.slotCopy(s, n);
+    this._changed();
+    return true;
   }
 
   // How many items of this id would still fit (currency: unlimited – the wallet takes it).
@@ -266,7 +308,7 @@ class Inventory {
     for (let i = 0; i < this.size; i++) {
       const s = this.slots[i];
       if (!s) space += max;
-      else if (s.id === id && max > 1) space += Math.max(0, max - s.count);
+      else if (s.id === id && max > 1 && !GEAR.hasInst(s)) space += Math.max(0, max - s.count);
     }
     return space;
   }
@@ -279,15 +321,28 @@ class Inventory {
     return n;
   }
 
+  // v6 (§23.3): pass 1 takes plain slots (back first, so hotbar stacks survive longest); pass 2 instance slots,
+  // lowest `up` first (unsocketed before socketed) — remove()/consume()/sell/quests never eat an upgraded piece first.
   _removeRaw(id, count) {
-    // take from the back first so hotbar stacks survive longest
     for (let i = this.size - 1; i >= 0 && count > 0; i--) {
       const s = this.slots[i];
-      if (s && s.id === id) {
+      if (s && s.id === id && !GEAR.hasInst(s)) {
         const n = Math.min(s.count, count);
         s.count -= n; count -= n;
         if (s.count <= 0) this.slots[i] = null;
       }
+    }
+    while (count > 0) {
+      let best = -1, bw = Infinity;
+      for (let i = this.size - 1; i >= 0; i--) {
+        const s = this.slots[i];
+        if (s && s.id === id) { const w = CORE_instWeight(s); if (w < bw) { bw = w; best = i; } }
+      }
+      if (best < 0) break;
+      const s = this.slots[best];
+      const n = Math.min(s.count, count);
+      s.count -= n; count -= n;
+      if (s.count <= 0) this.slots[best] = null;
     }
   }
 
@@ -329,27 +384,28 @@ class Inventory {
     return true;
   }
 
-  // Takes `count` items (default: the whole stack) out of a slot.
+  // Takes `count` items (default: the whole stack) out of a slot. v6: the result carries the slot's up / gem.
   removeAt(index, count = Infinity) {
     if (!this._valid(index)) return null;
     const s = this.slots[index];
     if (!s) return null;
     const n = Math.min(s.count, Math.floor(count));
     if (!(n > 0)) return null;
+    const out = GEAR.slotCopy(s, n);
     s.count -= n;
     if (s.count <= 0) this.slots[index] = null;
     this._changed();
-    return { id: s.id, count: n };
+    return out;
   }
 
-  // Swap / merge two slots inside this inventory.
+  // Swap / merge two slots inside this inventory. v6: merges only equal plain stacks (GEAR.sameStack, no instance data).
   move(from, to) {
     if (!this._valid(from) || !this._valid(to) || from === to) return false;
     const a = this.slots[from], b = this.slots[to];
     if (!a) return false;
     const def = ITEMS[a.id];
     const max = def && def.stack > 0 ? def.stack : 1;
-    if (b && b.id === a.id && max > 1 && b.count < max) {
+    if (b && max > 1 && b.count < max && GEAR.sameStack(a, b) && !GEAR.hasInst(a)) {
       const n = Math.min(a.count, max - b.count);
       b.count += n; a.count -= n;
       if (a.count <= 0) this.slots[from] = null;
@@ -360,14 +416,14 @@ class Inventory {
     return true;
   }
 
-  // Moves items from slot `index` into another inventory; returns the number moved.
+  // Moves items from slot `index` into another inventory; returns the number moved. v6: instance data travels along.
   transferTo(other, index, count = Infinity) {
-    if (!other || other === this || !this._valid(index)) return 0;
+    if (!other || other === this || !this._valid(index) || typeof other.add !== 'function') return 0;
     const s = this.slots[index];
     if (!s) return 0;
     const n = Math.min(s.count, Math.floor(count));
     if (!(n > 0)) return 0;
-    const moved = n - other.add(s.id, n);
+    const moved = n - other.add(s.id, n, s);
     if (moved > 0) {
       s.count -= moved;
       if (s.count <= 0) this.slots[index] = null;
@@ -404,27 +460,35 @@ class Inventory {
     if (any) this._changed();
   }
 
-  // Merges equal stacks and sorts slots [from, size) by item type, then name (used by "Sortieren" buttons).
-  sort(from = 0) {
+  // Merges equal plain stacks and sorts slots [from, size) (used by the "Sortieren" buttons). v6 (§23.3): instance slots stay
+  // separate objects. mode 'type': type ↑, rarity ↓, name ↑, up ↓ · 'rarity': rarity ↓, type ↑, name ↑, up ↓.
+  sort(from = 0, mode = 'type') {
     from = clamp(Math.floor(from) || 0, 0, this.size);
     const totals = new Map();
+    const entries = [];
     for (let i = from; i < this.size; i++) {
       const s = this.slots[i];
-      if (s) { totals.set(s.id, (totals.get(s.id) || 0) + s.count); this.slots[i] = null; }
+      if (!s) continue;
+      this.slots[i] = null;
+      if (!ITEMS[s.id] || GEAR.hasInst(s)) entries.push(s);            // kept as they are (unknown ids: never split)
+      else totals.set(s.id, (totals.get(s.id) || 0) + s.count);
     }
-    const ids = Array.from(totals.keys()).sort((p, q) => {
-      const ta = CORE_typeRank(p), tb = CORE_typeRank(q);
-      return ta !== tb ? ta - tb : itemName(p).localeCompare(itemName(q), 'de');
+    for (const [id, total] of totals) {
+      const max = ITEMS[id].stack > 0 ? ITEMS[id].stack : 1;
+      let left = total;
+      while (left > 0) { const n = Math.min(max, left); entries.push({ id, count: n }); left -= n; }
+    }
+    const byRarity = mode === 'rarity';
+    entries.sort((p, q) => {
+      const ta = CORE_typeRank(p.id), tb = CORE_typeRank(q.id);
+      const ra = GEAR.RARITY_RANK[GEAR.rarity(p.id)] || 0, rb = GEAR.RARITY_RANK[GEAR.rarity(q.id)] || 0;
+      if (byRarity) { if (ra !== rb) return rb - ra; if (ta !== tb) return ta - tb; }
+      else { if (ta !== tb) return ta - tb; if (ra !== rb) return rb - ra; }
+      if (p.id !== q.id) { const c = itemName(p.id).localeCompare(itemName(q.id), 'de'); if (c) return c; }
+      return (q.up | 0) - (p.up | 0);
     });
     let i = from;
-    for (const id of ids) {
-      const max = ITEMS[id] && ITEMS[id].stack > 0 ? ITEMS[id].stack : 1;
-      let left = totals.get(id);
-      while (left > 0 && i < this.size) {
-        const n = Math.min(max, left);
-        this.slots[i++] = { id, count: n }; left -= n;
-      }
-    }
+    for (let k = 0; k < entries.length && i < this.size; k++) this.slots[i++] = entries[k];
     this._changed();
   }
 
@@ -432,13 +496,14 @@ class Inventory {
     const out = new Array(this.size);
     for (let i = 0; i < this.size; i++) {
       const s = this.slots[i];
-      out[i] = s ? { id: s.id, count: s.count } : null;
+      out[i] = s ? GEAR.slotCopy(s) : null;
     }
     return out;
   }
 
   // Tolerates missing/partial data, unknown item ids, oversized stacks and a different slot count.
   // Saved currency stacks (only possible from a session without a wallet) are paid into the wallet instead of a slot.
+  // v6 (§23.3): entries { id, count, up?, gem? } or [id, count]; up / gem validated through GEAR.cleanInst.
   deserialize(data) {
     for (let i = 0; i < this.size; i++) this.slots[i] = null;
     if (Array.isArray(data)) {
@@ -446,27 +511,32 @@ class Inventory {
       const wallet = CORE_wallet();
       for (let i = 0; i < data.length; i++) {
         const e = data[i];
-        if (!e) continue;
-        const id = Array.isArray(e) ? e[0] : e.id;
-        let n = Math.floor(Array.isArray(e) ? e[1] : e.count);
-        const def = ITEMS[id];
+        if (!e || typeof e !== 'object') continue;
+        const arr = Array.isArray(e);
+        const id = arr ? e[0] : e.id;
+        let n = Math.floor(arr ? e[1] : e.count);
+        const def = typeof id === 'string' ? ITEMS[id] : null;
         if (!def || !(n > 0)) continue;
         if (wallet && def.type === 'currency') { if (Number.isFinite(n)) wallet.addCurrency(id, n); continue; }
+        const c = arr ? null : GEAR.cleanInst(id, e.up, e.gem);
+        const up = c ? c.up : 0, gem = c ? c.gem : null;
         const max = def.stack > 0 ? def.stack : 1;
         if (i < this.size) {
           const put = Math.min(n, max);
-          this.slots[i] = { id, count: put };
+          this.slots[i] = CORE_makeSlot(id, put, up, gem);
           n -= put;
         }
-        if (n > 0) overflow.push(id, n);
+        if (n > 0) overflow.push({ id, n, up, gem });
       }
-      for (let i = 0; i < overflow.length; i += 2) {
-        const def = ITEMS[overflow[i]], max = def.stack > 0 ? def.stack : 1;
-        let left = overflow[i + 1];
+      for (let i = 0; i < overflow.length; i++) {
+        const o = overflow[i];
+        const def = ITEMS[o.id], max = def.stack > 0 ? def.stack : 1;
+        const inst = o.up > 0 || !!o.gem;
+        let left = Number.isFinite(o.n) ? o.n : 0;
         for (let k = 0; k < this.size && left > 0; k++) {
           const s = this.slots[k];
-          if (!s) { const n = Math.min(max, left); this.slots[k] = { id: overflow[i], count: n }; left -= n; }
-          else if (s.id === overflow[i] && s.count < max) { const n = Math.min(max - s.count, left); s.count += n; left -= n; }
+          if (!s) { const n = Math.min(max, left); this.slots[k] = CORE_makeSlot(o.id, n, o.up, o.gem); left -= n; }
+          else if (!inst && s.id === o.id && s.count < max && !GEAR.hasInst(s)) { const n = Math.min(max - s.count, left); s.count += n; left -= n; }
         }
       }
     }
@@ -522,11 +592,31 @@ function CORE_keyChar(e) {
 const CORE_PREVENT_PLAIN = new Set(['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Quote', 'Slash',
   'Backspace', 'PageUp', 'PageDown', 'Home', 'End', 'AltLeft', 'AltRight', 'ContextMenu']);
 
+const CORE_MOUSE_CODES = ['Mouse0', 'Mouse1', 'Mouse2'];
+// v6 final fix: target inside the in-game HUD (free cursor over a HUD widget) — for wheel routing only
+function CORE_inHud(t) {
+  try { return !!(t && typeof t.closest === 'function' && t.closest('#hud, #hud-tr')); }
+  catch (err) { return false; }
+}
+
 class InputManager {
   constructor() {
     this.mouseDX = 0;                 // accumulated this frame (px)
     this.mouseDY = 0;
-    this.wheel = 0;                   // accumulated sign this frame (+ = wheel down / towards the user)
+    this.wheel = 0;                   // accumulated sign this frame (+ = wheel down / towards the user); plain events only
+    // v6 final fix: the same, normalised — one per notch, pixel (trackpad) streams once at the gesture start and then
+    // per 100 px. The hotbar reads this; build mode keeps the raw `wheel` (it throttles on its own, tests s5 / r15).
+    this.wheelStep = 0;
+    // v6 (§23.8): Ctrl / Cmd + wheel and trackpad pinch (arrives as ctrl-wheel) accumulate here instead of `wheel`
+    this.wheelZoom = 0;
+    // v6 final fix: set by a Ctrl-wheel while Ctrl is held, cleared by the next Ctrl keydown. The player's Ctrl roll
+    // fires on the release of a Ctrl tap only when this is false (Ctrl + wheel = zoom, never a dodge roll).
+    this.ctrlWheelUsed = false;
+    this._wheelPx = 0;                // v6 final fix: pixel-delta accumulator of small (trackpad) wheel events
+    this._wheelT = -1e9;              // performance.now() of the last plain pixel-delta wheel event
+    // v6 (§23.8): Alt held during gameplay = free mouse cursor (pointer unlocked, no mouse look, no button recording).
+    // Read-only for everybody else.
+    this.cursorFree = false;
     this.locked = false;              // pointer lock active
     this.lockRefused = false;         // the last lock request was refused (pointerlockerror / unsupported)
     this.mouseX = 0;                  // last client position (not updated while locked)
@@ -587,7 +677,8 @@ class InputManager {
   // Releases everything that is held (focus loss etc.).
   reset() {
     this._down.clear(); this._pressed.clear(); this._released.clear(); this._pressedChar.clear();
-    this.mouseDX = 0; this.mouseDY = 0; this.wheel = 0;
+    this.mouseDX = 0; this.mouseDY = 0; this.wheel = 0; this.wheelStep = 0; this.wheelZoom = 0;
+    this.cursorFree = false;
   }
 
   // Called by the loop at the very end of each frame.
@@ -595,7 +686,25 @@ class InputManager {
     if (this._pressed.size) this._pressed.clear();
     if (this._released.size) this._released.clear();
     if (this._pressedChar.size) this._pressedChar.clear();
-    this.mouseDX = 0; this.mouseDY = 0; this.wheel = 0;
+    this.mouseDX = 0; this.mouseDY = 0; this.wheel = 0; this.wheelStep = 0; this.wheelZoom = 0;
+    this._syncCursorFree(true);
+  }
+
+  // v6 (§23.8): free cursor while Alt is held during gameplay. Turning on gives the pointer back (self-unlock without
+  // re-lock and without pause); turning off (Alt released, gameplay over) takes it back when the game is still running.
+  // `relock = false` (focus loss) only drops the state.
+  _syncCursorFree(relock) {
+    const want = (this._down.has('AltLeft') || this._down.has('AltRight')) && this.gameplay();
+    if (want === this.cursorFree) return;
+    this.cursorFree = want;
+    // v6 final fix: mouse buttons held across the switch are released (no swing / bow shot continues under the
+    // free cursor, and a button held while Alt goes up does not resume either)
+    this._releaseMouse();
+    if (want) {
+      this.exitLock();
+    } else if (relock && this.gameplay() && !this.locked && (typeof document === 'undefined' || !document.hidden)) {
+      this.requestLock();
+    }
   }
 
   // ── pointer lock ───────────────────────────────────────────────────────────────────────────
@@ -713,6 +822,8 @@ class InputManager {
         if (ch && CORE_SPELL_CHARS.indexOf(ch) < 0) { const cc = CORE_codeChar(code); if (cc && CORE_SPELL_CHARS.indexOf(cc) >= 0) ch = cc; }
         if (ch) { this._codeChar.set(code, ch); this._pressedChar.add(ch); }
       }
+      if (code === 'ControlLeft' || code === 'ControlRight') this.ctrlWheelUsed = false;
+      if (code === 'AltLeft' || code === 'AltRight') this._syncCursorFree(true);
     });
 
     window.addEventListener('keyup', (e) => {
@@ -721,6 +832,7 @@ class InputManager {
       if (this._down.delete(code)) this._released.add(code);
       // macOS swallows keyup events of other keys while Cmd is held → release the keyboard when Cmd goes up
       if (code === 'MetaLeft' || code === 'MetaRight') this._releaseKeys();
+      if (this.cursorFree) this._syncCursorFree(true);
     });
 
     window.addEventListener('blur', () => this._releaseAll());
@@ -731,6 +843,8 @@ class InputManager {
       const code = 'Mouse' + e.button;
       // no middle-click auto-scroll, no history navigation with the thumb buttons
       if (e.button !== 0 && e.button !== 2 && G.state.started) e.preventDefault();
+      // v6 (§23.8): free cursor (Alt held) — clicks on the game surface neither play nor capture the pointer
+      if (this.cursorFree) return;
       if (!this.locked && this.gameplay()) {
         // The click that takes the mouse back (after a menu / Alt-Tab) only captures the pointer: it must not
         // swing the axe, eat the held food or place a build piece as well. Where pointer lock does not work at all
@@ -752,15 +866,46 @@ class InputManager {
     window.addEventListener('mousemove', (e) => {
       const dx = e.movementX || 0, dy = e.movementY || 0;
       if (!this.locked) { this.mouseX = e.clientX; this.mouseY = e.clientY; }
-      if (this.locked || this._mouseHeld()) {
+      if (!this.cursorFree && (this.locked || this._mouseHeld())) {
         // some browsers report a huge bogus delta right after (re)locking → drop spikes
         if (dx > -600 && dx < 600 && dy > -600 && dy < 600) { this.mouseDX += dx; this.mouseDY += dy; }
       }
     });
 
     window.addEventListener('wheel', (e) => {
-      if (!this._onGameSurface(e.target)) return;      // scrolling inside UI panels stays native
-      if (e.deltaY !== 0) this.wheel += e.deltaY > 0 ? 1 : -1;
+      const zoom = e.ctrlKey || e.metaKey;
+      // v6 final fix: a Ctrl / Cmd wheel (pinch) never zooms the browser page once the game runs, also over a panel;
+      // it counts as camera zoom only during gameplay (over the game surface or the HUD with the free cursor)
+      const onGame = this._onGameSurface(e.target) || (this.gameplay() && CORE_inHud(e.target));
+      if (zoom && G.state.started && e.cancelable) e.preventDefault();
+      if (!onGame) return;                              // scrolling inside UI panels stays native
+      // v6 (§23.8): Ctrl / Cmd + wheel (and trackpad pinch, which arrives as ctrl-wheel) = zoom, plain wheel = `wheel`.
+      // final fix: Shift + wheel arrives as horizontal scroll (deltaX) in most browsers → used when deltaY is 0
+      let d = e.deltaY || 0;
+      if (d === 0 && e.shiftKey) d = e.deltaX || 0;
+      if (d !== 0) {
+        const sgn = d > 0 ? 1 : -1;
+        const notch = (e.deltaMode | 0) >= 1 || d >= 50 || d <= -50;
+        if (zoom) {
+          // notch = ±1 (0.1 zoom); pixel deltas (pinch) scale with their size
+          this.wheelZoom += notch ? sgn : clamp(d / 40, -1, 1);
+          if (this._down.has('ControlLeft') || this._down.has('ControlRight')) this.ctrlWheelUsed = true;
+        } else {
+          // one step per notch; small pixel deltas (trackpad, momentum) step at once at the start of a gesture,
+          // then once per 100 px (a 2 s momentum swipe is a step or two, not a full wrap of the hotbar)
+          // (`wheelStep`; the raw `wheel` keeps the sum of signs)
+          const now = performance.now();
+          this.wheel += sgn;
+          if (notch) { this.wheelStep += sgn; this._wheelPx = 0; this._wheelT = -1e9; }
+          else if (now - this._wheelT > 200 || (this._wheelPx !== 0 && (this._wheelPx > 0) !== (sgn > 0))) {
+            this.wheelStep += sgn; this._wheelPx = 0;
+          } else {
+            this._wheelPx += d;
+            if (this._wheelPx >= 100 || this._wheelPx <= -100) { this.wheelStep += sgn; this._wheelPx -= sgn * 100; }
+          }
+          if (!notch) this._wheelT = now;
+        }
+      }
       if (G.state.started && e.cancelable) e.preventDefault();
     }, { passive: false });
 
@@ -780,13 +925,15 @@ class InputManager {
         this._selfUnlock = false;
         // A lock that was requested just before a menu / the pause screen opened arrives late: hand it back,
         // otherwise the panel could not be clicked.
-        if (G.state.started && !this.gameplay()) this.exitLock();
+        // v6 (§23.8): the same while the cursor is free (Alt held).
+        if (G.state.started && (!this.gameplay() || this.cursorFree)) this.exitLock();
         return;
       }
       if (this._selfUnlock) {
         // our own exitLock(): never a reason to pause. If the panel is already closed again, take the pointer back.
+        // v6 (§23.8): never while the cursor is free on purpose (Alt held).
         this._selfUnlock = false;
-        if (was && this.gameplay()) this.requestLock();
+        if (was && this.gameplay() && !this.cursorFree) this.requestLock();
         return;
       }
       if (was && this.gameplay()) {
@@ -816,10 +963,28 @@ class InputManager {
     }
   }
 
+  _releaseMouse() {
+    const d = this._down;
+    if (d.size === 0) return;
+    for (let b = 0; b < 3; b++) { const c = CORE_MOUSE_CODES[b]; if (d.delete(c)) this._released.add(c); }
+  }
+
   _releaseAll() {
+    // v6 final fix: losing focus while the cursor is free (Alt held → Alt-Tab, click on another window) pauses like
+    // the lock loss of v1–v5 did; the free cursor had already given the pointer back, so no lock event comes
+    const freePause = this.cursorFree && this.gameplay();
     for (const code of this._down) this._released.add(code);
     this._down.clear();
     this._pressedChar.clear();
+    this._syncCursorFree(false);                 // v6 (§23.8): focus loss ends the free cursor (no re-lock)
+    if (freePause) {
+      this._pressed.delete('Escape');
+      this._escMuteUntil = performance.now() + 300;
+      const ui = G.ui;
+      if (ui && typeof ui.openPause === 'function') {
+        try { ui.openPause(); } catch (err) { /* the pause menu is optional here */ }
+      }
+    }
   }
 }
 
@@ -1450,6 +1615,33 @@ const ITEMS = {
                   desc: 'Schwerer, zottiger Pelz eines Nordischen Bären. Begehrte Handelsware – und der Beweis eines mutigen Jägers.' },
   mammoth_tusk: { name: 'Mammut-Stoßzahn', type: 'resource', stack: 10, weight: 6.0, color: '#e4d9bd',
                   desc: 'Mannslanges, geschwungenes Elfenbein aus der Tundra. Eine schwere Last, doch in Kattegat wiegt man es mit Silber auf.' },
+  // v6 (§23.4): ores of the new veins, smelted ingots, gems (type gem, socketed at the smith) and beast trophies
+  copper_ore:      { name: 'Kupfererz', type: 'resource', stack: 100, weight: 1.0, rarity: 'common', color: '#c8733a',
+                     desc: 'Grünlich angelaufenes Erz von Küste und Hügeln. Mit Zinn im Schmelzofen wird daraus Bronze.' },
+  tin_ore:         { name: 'Zinnerz', type: 'resource', stack: 100, weight: 1.0, rarity: 'common', color: '#b9c0c4',
+                     desc: 'Mattgraues Erz aus Küstenfelsen und Hügeln – die zweite Hälfte der Bronze.' },
+  silver_ore:      { name: 'Silbererz', type: 'resource', stack: 100, weight: 1.1, rarity: 'common', color: '#dfe7f2',
+                     desc: 'Glitzerndes Erz aus dem felsigen Hochland. Silber bindet Runenkraft.' },
+  rune_ore:        { name: 'Runenerz', type: 'resource', stack: 100, weight: 1.2, rarity: 'rare', color: '#5a8cff',
+                     desc: 'Mithril aus der tiefen Tundra, von blauen Adern durchzogen. Nur Eisen- oder Stahlspitzhacken brechen es.' },
+  bronze_ingot:    { name: 'Bronzebarren', type: 'resource', stack: 100, weight: 0.8, rarity: 'common', color: '#c9893f',
+                     desc: 'Kupfer und Zinn, im Feuer vereint. Härter als Kupfer, leichter als Eisen.' },
+  steel_ingot:     { name: 'Stahlbarren', type: 'resource', stack: 100, weight: 0.8, rarity: 'rare', color: '#cfd6e0',
+                     desc: 'Mehrfach gefaltetes, gehärtetes Eisen – das Metall der Jarle.' },
+  silver_ingot:    { name: 'Silberbarren', type: 'resource', stack: 100, weight: 0.6, rarity: 'rare', color: '#e8eef6',
+                     desc: 'Reines Silber für Runen- und Magierausrüstung.' },
+  rune_ingot:      { name: 'Runenbarren', type: 'resource', stack: 100, weight: 0.7, rarity: 'epic', color: '#6f9dff',
+                     desc: 'Geschmolzenes Mithril mit Silber. Kalt, leicht und von Runenlicht durchzogen.' },
+  gem_ruby:        { name: 'Roher Rubin', type: 'gem', stack: 20, weight: 0.1, rarity: 'rare', color: '#e0324a',
+                     desc: 'Ein blutroter Edelstein. Gesockelt: +10 % Waffenschaden.' },
+  gem_sapphire:    { name: 'Roher Saphir', type: 'gem', stack: 20, weight: 0.1, rarity: 'rare', color: '#3f7bff',
+                     desc: 'Ein tiefblauer Edelstein. Gesockelt: +30 maximales Mana, +5 % Zauberschaden.' },
+  gem_emerald:     { name: 'Roher Smaragd', type: 'gem', stack: 20, weight: 0.1, rarity: 'rare', color: '#2fcf6a',
+                     desc: 'Ein grüner Edelstein voller Lebenskraft. Gesockelt: +0,5 Leben/s, +10 % Ausdauer-Regeneration.' },
+  sabre_fang:      { name: 'Säbelzahn-Fangzahn', type: 'resource', stack: 20, weight: 0.8, rarity: 'rare', color: '#efe6cf',
+                     desc: 'Ein handlanger Reißzahn. Händler und Runenpriester zahlen gut dafür.' },
+  griffin_feather: { name: 'Greifenfeder', type: 'resource', stack: 50, weight: 0.2, rarity: 'rare', color: '#dfe8f2',
+                     desc: 'Eine armlange, sturmgraue Schwungfeder eines Frost-Greifs.' },
 
   // ── food ───────────────────────────────────────────────────────────────────────────────────
   berries:       { name: 'Beeren', type: 'food', stack: 100, weight: 0.05, color: '#b0283c', hunger: 6, thirst: 3, hp: 0,
@@ -1505,42 +1697,49 @@ const ITEMS = {
                 dmg: 12, torpor: 0, range: 2.4, cooldown: 0.65, woodMult: 1, stoneMult: 0, stamina: 5, knockback: 1.5, anim: 'chop',
                 desc: 'Ein behauener Stein an einem Holzstiel. Fällt Bäume und spaltet Schädel.' },
   stone_pick: { name: 'Spitzhacke', type: 'tool', tool: 'pick', stack: 1, weight: 2.0, color: '#7d8085',
-                dmg: 9, torpor: 0, range: 2.3, cooldown: 0.7, woodMult: 0, stoneMult: 1, stamina: 5, knockback: 1, anim: 'chop',
+                dmg: 9, torpor: 0, range: 2.3, cooldown: 0.7, woodMult: 0, stoneMult: 1, stamina: 5, knockback: 1, anim: 'chop', pickTier: 1,
                 desc: 'Bricht Stein und Feuerstein aus Felsen und Erz aus dem Berg.' },
   iron_axe:   { name: 'Eisenaxt', type: 'tool', tool: 'axe', stack: 1, weight: 3.0, color: '#9aa3ad',
                 dmg: 24, torpor: 0, range: 2.5, cooldown: 0.6, woodMult: 2, stoneMult: 0, stamina: 5, knockback: 2, anim: 'chop',
                 desc: 'Geschmiedete Bartaxt. Fällt Bäume doppelt so schnell – und beißt tief.' },
   iron_pick:  { name: 'Eisenspitzhacke', type: 'tool', tool: 'pick', stack: 1, weight: 3.0, color: '#8f98a2',
-                dmg: 16, torpor: 0, range: 2.4, cooldown: 0.65, woodMult: 0, stoneMult: 2, stamina: 5, knockback: 1.5, anim: 'chop',
+                dmg: 16, torpor: 0, range: 2.4, cooldown: 0.65, woodMult: 0, stoneMult: 2, stamina: 5, knockback: 1.5, anim: 'chop', pickTier: 3,
                 desc: 'Eiserne Hacke. Doppelter Ertrag aus Fels und Erzadern.' },
+  // v6 (§23.4): pick tiers — a vein of tier T needs pickTier ≥ T (stone 1, bronze 2, iron 3, steel 4)
+  bronze_pick: { name: 'Bronzespitzhacke', type: 'tool', tool: 'pick', stack: 1, weight: 2.6, rarity: 'common', color: '#c9893f',
+                 dmg: 12, torpor: 0, range: 2.4, cooldown: 0.68, woodMult: 0, stoneMult: 1.5, stamina: 5, knockback: 1.5, anim: 'chop', pickTier: 2,
+                 desc: 'Bronzene Hacke. Bricht Silberadern und gibt mehr Erz.' },
+  steel_pick:  { name: 'Stahlspitzhacke', type: 'tool', tool: 'pick', stack: 1, weight: 3.0, rarity: 'rare', color: '#cfd6e0',
+                 dmg: 22, torpor: 0, range: 2.4, cooldown: 0.6, woodMult: 0, stoneMult: 2.5, stamina: 5, knockback: 1.5, anim: 'chop', pickTier: 4,
+                 desc: 'Gehärtete Stahlhacke. Bricht jedes Erz, selbst Runenerz, im Nu.' },
   torch:      { name: 'Fackel', type: 'tool', tool: 'torch', stack: 1, weight: 0.8, color: '#ff9a3c',
                 dmg: 6, torpor: 0, range: 2.0, cooldown: 0.6, woodMult: 0, stoneMult: 0, stamina: 3, knockback: 1, anim: 'swing', light: true,
                 desc: 'Spendet Licht in den langen Nächten des Nordens.' },
 
   // ── weapons ────────────────────────────────────────────────────────────────────────────────
   wood_club:  { name: 'Holzkeule', type: 'weapon', tool: 'club', stack: 1, weight: 2.0, color: '#7a5632',
-                dmg: 10, torpor: 0, range: 2.3, cooldown: 0.7, woodMult: 0, stoneMult: 0, stamina: 6, knockback: 3, anim: 'swing',
+                dmg: 10, torpor: 0, range: 2.3, cooldown: 0.7, woodMult: 0, stoneMult: 0, stamina: 6, knockback: 3, anim: 'swing', mat: 'wood',
                 desc: 'Ein schwerer Knüppel. Grob, aber besser als bloße Fäuste.' },
   tranq_club: { name: 'Betäubungskeule', type: 'weapon', tool: 'club', stack: 1, weight: 2.5, color: '#6a3f8a',
                 dmg: 4, torpor: 30, range: 2.4, cooldown: 0.8, woodMult: 0, stoneMult: 0, stamina: 8, knockback: 2, anim: 'swing',
                 desc: 'Mit Narkosebeeren-Sud getränkte Keule. Schlägt Tiere bewusstlos, statt sie zu töten – der erste Schritt zum Zähmen.' },
   spear:      { name: 'Speer', type: 'weapon', tool: 'spear', stack: 1, weight: 2.0, color: '#9a8a6a',
-                dmg: 18, torpor: 0, range: 3.2, cooldown: 0.75, woodMult: 0, stoneMult: 0, stamina: 7, knockback: 2.5, anim: 'stab',
+                dmg: 18, torpor: 0, range: 3.2, cooldown: 0.75, woodMult: 0, stoneMult: 0, stamina: 7, knockback: 2.5, anim: 'stab', mat: 'wood',
                 desc: 'Langer Jagdspeer mit Feuersteinspitze. Hält Zähne und Hauer auf Abstand.' },
   iron_sword: { name: 'Wikinger-Schwert', type: 'weapon', tool: 'sword', stack: 1, weight: 3.0, color: '#c0c8d0',
-                dmg: 34, torpor: 0, range: 2.7, cooldown: 0.55, woodMult: 0, stoneMult: 0, stamina: 8, knockback: 3, anim: 'swing',
+                dmg: 34, torpor: 0, range: 2.7, cooldown: 0.55, woodMult: 0, stoneMult: 0, stamina: 8, knockback: 3, anim: 'swing', mat: 'iron_ingot',
                 desc: 'Zweischneidige Klinge aus gefaltetem Eisen. Schnell, tödlich, eines Jarls würdig.' },
   bow:        { name: 'Jagdbogen', type: 'weapon', tool: 'bow', stack: 1, weight: 1.5, color: '#8a5a30',
                 dmg: 0, torpor: 0, range: 60, cooldown: 0.9, woodMult: 0, stoneMult: 0, stamina: 6, knockback: 0, anim: 'shoot',
-                ammo: ['arrow', 'tranq_arrow'], projectileSpeed: 45,
+                ammo: ['arrow', 'tranq_arrow'], projectileSpeed: 45, mat: 'wood',
                 desc: 'Eibenbogen für die Jagd aus der Ferne. Verschießt Pfeile und Betäubungspfeile ([Q] wechselt).' },
   // battle axes (v2, §19.2): forged by the smith of the Kattegat outpost; poor at felling trees (woodMult 0.5).
   // `frost` = flat bonus frost damage against creatures (combat).
   war_axe:       { name: 'Kriegsaxt', type: 'weapon', tool: 'axe', stack: 1, weight: 4.0, color: '#8f98a2',
-                   dmg: 30, torpor: 0, range: 2.6, cooldown: 0.66, woodMult: 0.5, stoneMult: 0, stamina: 9, knockback: 4.5, anim: 'chop',
+                   dmg: 30, torpor: 0, range: 2.6, cooldown: 0.66, woodMult: 0.5, stoneMult: 0, stamina: 9, knockback: 4.5, anim: 'chop', mat: 'iron_ingot',
                    desc: 'Langstielige Bartaxt, für die Schlacht geschmiedet statt für den Wald. Wuchtige Hiebe, die selbst einen Bären zurückwerfen.' },
   frostbite_axe: { name: 'Frostbiss-Axt', type: 'weapon', tool: 'axe', stack: 1, weight: 3.6, color: '#7cc6f2',
-                   dmg: 36, torpor: 0, range: 2.7, cooldown: 0.62, woodMult: 0.5, stoneMult: 0, stamina: 9, knockback: 4, anim: 'chop', frost: 10,
+                   dmg: 36, torpor: 0, range: 2.7, cooldown: 0.62, woodMult: 0.5, stoneMult: 0, stamina: 9, knockback: 4, anim: 'chop', frost: 10, mat: 'iron_ingot',
                    desc: 'Runenaxt, im Gletscherwasser des Nordens gehärtet. Ihre eisblaue Schneide beißt mit der Kälte Niflheims: Jeder Treffer fügt Tieren zusätzlichen Frostschaden zu.' },
 
   // ── ammo ───────────────────────────────────────────────────────────────────────────────────
@@ -1550,24 +1749,119 @@ const ITEMS = {
                  desc: 'In Narkosesud getauchter Pfeil. Kaum Schaden, aber starke Betäubung – ideal für scheue und gefährliche Tiere.' },
 
   // ── shield / armor ─────────────────────────────────────────────────────────────────────────
-  round_shield:  { name: 'Rundschild', type: 'shield', stack: 1, weight: 5.0, color: '#8a2a22', block: 0.7, stamina: 8,
+  // v6 (§23.2 / §23.4): 7 gear slots (GEAR.SLOTS). Optional fields: rarity, set (GEAR.SETS key), mat (upgrade material →
+  // upgradable), gearTier (model look), cold (Kälteschutz, 1 = 100 %), mana, speed, staminaRegen. Armour rebalanced for 7 slots.
+  round_shield:  { name: 'Rundschild', type: 'shield', stack: 1, weight: 5.0, color: '#8a2a22', block: 0.7, stamina: 8, mat: 'wood', gearTier: 'wood',
                    desc: 'Bemalter Lindenholzschild mit Lederrand. Rechte Maustaste halten: blockt 70 % des Schadens von vorn.' },
+  iron_shield:      { name: 'Eisenbeschlagener Schild', type: 'shield', stack: 1, weight: 7.0, rarity: 'common', color: '#8f98a2',
+                      block: 0.78, stamina: 8, armor: 0.02, mat: 'iron_ingot', gearTier: 'iron',
+                      desc: 'Rundschild mit eisernem Rand und Buckel (blockt 78 %).' },
+  steel_shield:     { name: 'Stahlschild', type: 'shield', stack: 1, weight: 8.0, rarity: 'rare', color: '#cfd6e0',
+                      block: 0.82, stamina: 7, armor: 0.03, mat: 'steel_ingot', gearTier: 'steel',
+                      desc: 'Ein Schild aus Stahlplatten (blockt 82 %).' },
+  rune_shield:      { name: 'Runenschild', type: 'shield', stack: 1, weight: 6.0, rarity: 'epic', color: '#5a8cff',
+                      block: 0.84, stamina: 6, armor: 0.03, mana: 15, mat: 'rune_ingot', gearTier: 'rune',
+                      desc: 'Leichter Mithrilschild mit leuchtenden Runen (blockt 84 %, +15 Mana).' },
+  shield_yggdrasil: { name: 'Yggdrasil-Schild', type: 'shield', stack: 1, weight: 6.0, rarity: 'legendary', color: '#7fae5a',
+                      block: 0.90, stamina: 5, armor: 0.05, staminaRegen: 0.10, mat: 'rune_ingot', gearTier: 'legend',
+                      desc: 'Aus dem Holz des Weltenbaums geschnitzt (blockt 90 %). Legendär.' },
   leather_armor: { name: 'Lederrüstung', type: 'armor', slot: 'body', stack: 1, weight: 6.0, color: '#7b5030', armor: 0.15, warm: false,
+                   set: 'leather', mat: 'hide', gearTier: 'leather', cold: 0.1,
                    desc: 'Wams aus gehärtetem Leder. Leichter Schutz (15 %).' },
   fur_armor:     { name: 'Fellrüstung', type: 'armor', slot: 'body', stack: 1, weight: 8.0, color: '#6a4a2f', armor: 0.25, warm: true,
+                   mat: 'fur', gearTier: 'fur', cold: 1.0,
                    desc: 'Dicker Pelzmantel mit Schulterfellen. Schützt (25 %) und hält in Tundra und Nacht warm.' },
-  iron_armor:    { name: 'Eisenrüstung (Kettenhemd)', type: 'armor', slot: 'body', stack: 1, weight: 14.0, color: '#7d8690', armor: 0.42, warm: false,
-                   desc: 'Genietetes Kettenhemd. Schwer, aber kaum zu durchdringen (42 %).' },
-  iron_helmet:   { name: 'Eisenhelm', type: 'armor', slot: 'head', stack: 1, weight: 4.0, color: '#8f98a2', armor: 0.14, warm: false,
-                   desc: 'Nasalhelm aus Eisen. Zusätzlicher Schutz für den Kopf (14 %).' },
+  iron_armor:    { name: 'Eisenrüstung (Kettenhemd)', type: 'armor', slot: 'body', stack: 1, weight: 14.0, color: '#7d8690', armor: 0.24, warm: false,
+                   speed: -0.03, set: 'iron', mat: 'iron_ingot', gearTier: 'iron',
+                   desc: 'Genietetes Kettenhemd. Schwer, aber kaum zu durchdringen (24 %).' },
+  iron_helmet:   { name: 'Eisenhelm', type: 'armor', slot: 'head', stack: 1, weight: 4.0, color: '#8f98a2', armor: 0.09, warm: false,
+                   set: 'iron', mat: 'iron_ingot', gearTier: 'iron',
+                   desc: 'Nasalhelm aus Eisen. Schützt den Kopf (9 %).' },
+  leather_helm: { name: 'Lederkappe', type: 'armor', slot: 'head', stack: 1, weight: 1.5, rarity: 'common', color: '#7b5030', armor: 0.04, cold: 0.1, staminaRegen: 0.02, set: 'leather', mat: 'hide', gearTier: 'leather',
+                  desc: 'Weiche Lederkappe mit Fellfutter (4 %).' },
+  leather_legs: { name: 'Lederbeinlinge', type: 'armor', slot: 'legs', stack: 1, weight: 3.0, rarity: 'common', color: '#6f4a2c', armor: 0.06, cold: 0.1, set: 'leather', mat: 'hide', gearTier: 'leather',
+                  desc: 'Beinlinge aus gehärtetem Leder (6 %).' },
+  leather_boots: { name: 'Lederstiefel', type: 'armor', slot: 'feet', stack: 1, weight: 1.5, rarity: 'common', color: '#5e3d24', armor: 0.03, cold: 0.1, speed: 0.03, set: 'leather', mat: 'hide', gearTier: 'leather',
+                   desc: 'Leichte Stiefel für schnelle Jäger (3 %, +3 % Laufgeschwindigkeit).' },
+  cloak_fur: { name: 'Fellumhang', type: 'armor', slot: 'cloak', stack: 1, weight: 2.5, rarity: 'common', color: '#6b4a2e', armor: 0.02, cold: 0.5, mat: 'fur', gearTier: 'fur',
+               desc: 'Schwerer Fellumhang gegen Wind und Schnee (+50 % Kälteschutz).' },
+  bronze_helm: { name: 'Bronzehelm', type: 'armor', slot: 'head', stack: 1, weight: 3.0, rarity: 'common', color: '#c9893f', armor: 0.07, set: 'bronze', mat: 'bronze_ingot', gearTier: 'bronze',
+                 desc: 'Bronzener Spangenhelm (7 %).' },
+  bronze_armor: { name: 'Bronze-Schuppenpanzer', type: 'armor', slot: 'body', stack: 1, weight: 10.0, rarity: 'common', color: '#b97c38', armor: 0.2, speed: -0.02, set: 'bronze', mat: 'bronze_ingot', gearTier: 'bronze',
+                  desc: 'Panzer aus überlappenden Bronzeschuppen (20 %).' },
+  bronze_legs: { name: 'Bronze-Beinschienen', type: 'armor', slot: 'legs', stack: 1, weight: 5.0, rarity: 'common', color: '#b3783a', armor: 0.08, set: 'bronze', mat: 'bronze_ingot', gearTier: 'bronze',
+                 desc: 'Bronzene Beinschienen über Lederhosen (8 %).' },
+  bronze_boots: { name: 'Bronzestiefel', type: 'armor', slot: 'feet', stack: 1, weight: 2.5, rarity: 'common', color: '#a96f34', armor: 0.04, staminaRegen: 0.03, set: 'bronze', mat: 'bronze_ingot', gearTier: 'bronze',
+                  desc: 'Bronzebeschlagene Stiefel (4 %).' },
+  iron_legs: { name: 'Eisen-Beinschienen', type: 'armor', slot: 'legs', stack: 1, weight: 6.0, rarity: 'common', color: '#87909a', armor: 0.1, speed: -0.01, set: 'iron', mat: 'iron_ingot', gearTier: 'iron',
+               desc: 'Genietete Eisen-Beinschienen (10 %).' },
+  iron_boots: { name: 'Eisenstiefel', type: 'armor', slot: 'feet', stack: 1, weight: 3.0, rarity: 'common', color: '#7d8690', armor: 0.05, set: 'iron', mat: 'iron_ingot', gearTier: 'iron',
+                desc: 'Schwere Stiefel mit Eisenkappen (5 %).' },
+  steel_helm: { name: 'Stahlhelm', type: 'armor', slot: 'head', stack: 1, weight: 4.0, rarity: 'rare', color: '#cfd6e0', armor: 0.1, set: 'steel', mat: 'steel_ingot', gearTier: 'steel',
+                desc: 'Geschlossener Stahlhelm mit Wangenklappen (10 %).' },
+  steel_armor: { name: 'Stahl-Plattenpanzer', type: 'armor', slot: 'body', stack: 1, weight: 15.0, rarity: 'rare', color: '#c3cbd6', armor: 0.28, speed: -0.03, set: 'steel', mat: 'steel_ingot', gearTier: 'steel',
+                 desc: 'Plattenpanzer aus gefaltetem Stahl (28 %).' },
+  steel_legs: { name: 'Stahl-Beinschienen', type: 'armor', slot: 'legs', stack: 1, weight: 7.0, rarity: 'rare', color: '#bcc4cf', armor: 0.12, speed: -0.01, set: 'steel', mat: 'steel_ingot', gearTier: 'steel',
+                desc: 'Stählerne Beinschienen (12 %).' },
+  steel_boots: { name: 'Stahlstiefel', type: 'armor', slot: 'feet', stack: 1, weight: 3.5, rarity: 'rare', color: '#b2bac6', armor: 0.06, set: 'steel', mat: 'steel_ingot', gearTier: 'steel',
+                 desc: 'Stahlstiefel mit Gelenkplatten (6 %).' },
+  rune_helm: { name: 'Runenhelm', type: 'armor', slot: 'head', stack: 1, weight: 3.0, rarity: 'epic', color: '#5a8cff', armor: 0.1, mana: 15, cold: 0.15, set: 'rune', mat: 'rune_ingot', gearTier: 'rune',
+               desc: 'Runenhelm aus Mithril; die Gravuren nähren dein Mana (10 %, +15 Mana).' },
+  rune_armor: { name: 'Runen-Kettenpanzer', type: 'armor', slot: 'body', stack: 1, weight: 11.0, rarity: 'epic', color: '#4f7fe8', armor: 0.27, mana: 25, cold: 0.2, set: 'rune', mat: 'rune_ingot', gearTier: 'rune',
+                desc: 'Leichter Mithril-Kettenpanzer voller Runen (27 %, +25 Mana).' },
+  rune_legs: { name: 'Runen-Beinschienen', type: 'armor', slot: 'legs', stack: 1, weight: 5.0, rarity: 'epic', color: '#4a76d8', armor: 0.11, mana: 10, cold: 0.15, set: 'rune', mat: 'rune_ingot', gearTier: 'rune',
+               desc: 'Runen-Beinschienen aus Mithril (11 %, +10 Mana).' },
+  rune_boots: { name: 'Runenstiefel', type: 'armor', slot: 'feet', stack: 1, weight: 2.5, rarity: 'epic', color: '#436cc8', armor: 0.06, mana: 10, cold: 0.15, speed: 0.03, set: 'rune', mat: 'rune_ingot', gearTier: 'rune',
+                desc: 'Leichte Runenstiefel (6 %, +10 Mana).' },
+  rune_cloak: { name: 'Runenumhang', type: 'armor', slot: 'cloak', stack: 1, weight: 2.0, rarity: 'epic', color: '#2e3f78', armor: 0.03, mana: 20, cold: 0.4, set: 'rune', mat: 'silver_ingot', gearTier: 'rune',
+                desc: 'Umhang mit eingewebten Silberrunen (+20 Mana, +40 % Kälteschutz).' },
+  talisman_wolf: { name: 'Wolfszahn-Amulett', type: 'armor', slot: 'talisman', stack: 1, weight: 0.2, rarity: 'common', color: '#e8dcc0', armor: 0, staminaRegen: 0.05, speed: 0.02, gearTier: 'leather',
+                   desc: 'Ein Wolfszahn an einer Lederschnur. Hat einen Sockel.' },
+  silver_ring: { name: 'Silberring', type: 'armor', slot: 'talisman', stack: 1, weight: 0.1, rarity: 'rare', color: '#e8eef6', armor: 0, mana: 20, gearTier: 'steel',
+                 desc: 'Ein schlichter Silberring (+20 Mana). Hat einen Sockel.' },
+  talisman_silver: { name: 'Silberamulett', type: 'armor', slot: 'talisman', stack: 1, weight: 0.3, rarity: 'rare', color: '#dfe7f2', armor: 0, mana: 15, staminaRegen: 0.05, cold: 0.1, gearTier: 'steel',
+                     desc: 'Silberamulett mit Runenknoten (+15 Mana). Hat einen Sockel.' },
+  rune_amulet: { name: 'Runenamulett', type: 'armor', slot: 'talisman', stack: 1, weight: 0.3, rarity: 'epic', color: '#6f9dff', armor: 0, mana: 30, staminaRegen: 0.05, gearTier: 'rune',
+                 desc: 'Mithril-Amulett, in dem Runen pulsieren (+30 Mana). Hat einen Sockel.' },
+  helm_jarl: { name: 'Jarlshelm', type: 'armor', slot: 'head', stack: 1, weight: 4.0, rarity: 'legendary', color: '#e9b93c', armor: 0.12, staminaRegen: 0.1, cold: 0.25, mana: 10, mat: 'rune_ingot', gearTier: 'legend',
+               desc: 'Der Helm eines vergessenen Jarls, goldbeschlagen. Legendär.' },
+  cloak_valkyrie: { name: 'Walkürenumhang', type: 'armor', slot: 'cloak', stack: 1, weight: 2.0, rarity: 'legendary', color: '#f2f0e6', armor: 0.04, cold: 0.6, speed: 0.06, staminaRegen: 0.15, mat: 'rune_ingot', gearTier: 'legend',
+                    desc: 'Federleichter Umhang der Walküren – du läufst schneller und frierst nie. Legendär.' },
+  talisman_odin: { name: 'Odins Auge', type: 'armor', slot: 'talisman', stack: 1, weight: 0.3, rarity: 'legendary', color: '#f0a830', armor: 0, mana: 40, staminaRegen: 0.1, speed: 0.03, cold: 0.2, gearTier: 'legend',
+                   desc: 'Ein Bernsteinauge in Gold gefasst – Odins Blick schärft deinen Geist. Legendär. Hat einen Sockel.' },
 
   // ── saddles ────────────────────────────────────────────────────────────────────────────────
   horse_saddle:   { name: 'Pferdesattel', type: 'saddle', species: 'horse', stack: 1, weight: 8.0, color: '#7a4a28',
-                    desc: 'Ledersattel mit Steigbügeln. Macht ein gezähmtes Wildpferd reitbar.' },
+                    desc: 'Ledersattel mit Steigbügeln. Macht ein gezähmtes Wildpferd reitbar. Wird beim Anlegen dauerhaft an das Tier gebunden.' },
   bear_saddle:    { name: 'Bärensattel', type: 'saddle', species: 'bear', stack: 1, weight: 14.0, color: '#5a3a22',
-                    desc: 'Breiter, fellgepolsterter Sattel für den Rücken eines Nordischen Bären.' },
+                    desc: 'Breiter, fellgepolsterter Sattel für den Rücken eines Nordischen Bären. Wird beim Anlegen dauerhaft an das Tier gebunden.' },
   mammoth_saddle: { name: 'Mammut-Kriegssattel', type: 'saddle', species: 'mammoth', stack: 1, weight: 25.0, color: '#8a2a22',
-                    desc: 'Kriegsplattform mit Bannern für ein Wollmammut. Wer hier oben reitet, dem gehört der Norden.' },
+                    desc: 'Kriegsplattform mit Bannern für ein Wollmammut. Wer hier oben reitet, dem gehört der Norden. Wird beim Anlegen dauerhaft an das Tier gebunden.' },
+  // v6 (§23.4): saddles of the new beasts (the troll is never ridden)
+  elk_saddle:        { name: 'Elchsattel', type: 'saddle', species: 'elk', stack: 1, weight: 12, rarity: 'common', color: '#7a4a28',
+                       desc: 'Breiter Ledersattel mit Geweihgriffen. Wird beim Anlegen dauerhaft an den Elch gebunden.' },
+  sabretooth_saddle: { name: 'Säbelzahnsattel', type: 'saddle', species: 'sabretooth', stack: 1, weight: 12, rarity: 'rare', color: '#8a5a2a',
+                       desc: 'Fellgepolsterter Sattel mit Bronzebeschlägen. Wird beim Anlegen dauerhaft gebunden.' },
+  panther_saddle:    { name: 'Panthersattel', type: 'saddle', species: 'panther', stack: 1, weight: 10, rarity: 'rare', color: '#2a2430',
+                       desc: 'Schlanker, lautloser Sattel aus dunklem Leder. Wird beim Anlegen dauerhaft gebunden.' },
+  griffin_saddle:    { name: 'Greifensattel', type: 'saddle', species: 'griffin', stack: 1, weight: 16, rarity: 'epic', color: '#c8b07a',
+                       desc: 'Sattel mit Steigbügeln und Haltegurten für den Flug. Wird beim Anlegen dauerhaft gebunden.' },
+  iceboar_saddle:    { name: 'Keilersattel', type: 'saddle', species: 'iceboar', stack: 1, weight: 12, rarity: 'common', color: '#6a5a4a',
+                       desc: 'Kurzer, fester Sattel für den Rücken eines Eis-Keilers. Wird beim Anlegen dauerhaft gebunden.' },
+
+  // ── mount armour (v6, §23.4) — type barding: `armor` = damage reduction of the creature; not upgradable ──────────
+  horse_armor:   { name: 'Eisen-Pferdepanzer', type: 'barding', species: 'horse', stack: 1, weight: 30, rarity: 'rare', color: '#8f98a2',
+                   armor: 0.25, gearTier: 'iron',
+                   desc: 'Kettenbehang und Rossstirn aus Eisen. Dein Pferd erleidet 25 % weniger Schaden.' },
+  bear_armor:    { name: 'Runen-Bärenrüstung', type: 'barding', species: 'bear', stack: 1, weight: 40, rarity: 'epic', color: '#5a7cff',
+                   armor: 0.30, gearTier: 'rune',
+                   desc: 'Mithrilplatten mit Runen für einen Kriegsbären (−30 % Schaden).' },
+  mammoth_armor: { name: 'Mammut-Kriegspanzer', type: 'barding', species: 'mammoth', stack: 1, weight: 80, rarity: 'epic', color: '#7d8690',
+                   armor: 0.30, gearTier: 'steel',
+                   desc: 'Stahlplatten, Kettenvorhänge und Stoßzahnkappen für ein Kriegsmammut (−30 % Schaden).' },
+  griffin_armor: { name: 'Greifen-Brustplatte', type: 'barding', species: 'griffin', stack: 1, weight: 24, rarity: 'epic', color: '#cfd6e0',
+                   armor: 0.25, gearTier: 'steel',
+                   desc: 'Eine leichte Brustplatte aus Stahl und Silber für einen Greif (−25 % Schaden).' },
 
   // ── currency (v2, §19.2) ───────────────────────────────────────────────────────────────────
   // Never sits in an inventory slot in normal play: Inventory.add() pays it into the wallet (G.craft). `value` is in Hacksilber.
@@ -1607,8 +1901,51 @@ const RECIPES = {
   // v5 (§22.7): rune staffs
   rune_staff_wood: { count: 1, cost: { wood: 12, fiber: 6, flint: 4, hide: 2 }, station: 'workbench', engram: 'e_rune_staff', xp: 20 },
   rune_staff_iron: { count: 1, cost: { iron_ingot: 6, wood: 8, hide: 3, wolf_pelt: 1 }, station: 'workbench', engram: 'e_rune_staff_iron', xp: 45 },
+  // v6 (§23.5): picks, armour sets, shields, talismans, saddles of the new beasts, mount armour
+  bronze_pick:      { count: 1, cost: { bronze_ingot: 4, wood: 4, hide: 1 }, station: 'workbench', engram: 'e_bronze_tools', xp: 16 },
+  steel_pick:       { count: 1, cost: { steel_ingot: 4, wood: 4, hide: 2 }, station: 'workbench', engram: 'e_steel', xp: 36 },
+  leather_helm:     { count: 1, cost: { hide: 5, fiber: 4 }, station: 'workbench', engram: 'e_leather', xp: 10 },
+  leather_legs:     { count: 1, cost: { hide: 8, fiber: 6 }, station: 'workbench', engram: 'e_leather', xp: 12 },
+  leather_boots:    { count: 1, cost: { hide: 5, fiber: 4 }, station: 'workbench', engram: 'e_leather', xp: 10 },
+  talisman_wolf:    { count: 1, cost: { wolf_pelt: 1, hide: 1, fiber: 4 }, station: 'workbench', engram: 'e_leather', xp: 10 },
+  cloak_fur:        { count: 1, cost: { fur: 8, hide: 2, fiber: 6 }, station: 'workbench', engram: 'e_fur', xp: 14 },
+  bronze_helm:      { count: 1, cost: { bronze_ingot: 4, hide: 2 }, station: 'workbench', engram: 'e_bronze_armor', xp: 16 },
+  bronze_armor:     { count: 1, cost: { bronze_ingot: 10, hide: 4, fiber: 6 }, station: 'workbench', engram: 'e_bronze_armor', xp: 30 },
+  bronze_legs:      { count: 1, cost: { bronze_ingot: 6, hide: 2 }, station: 'workbench', engram: 'e_bronze_armor', xp: 20 },
+  bronze_boots:     { count: 1, cost: { bronze_ingot: 3, hide: 3 }, station: 'workbench', engram: 'e_bronze_armor', xp: 14 },
+  iron_legs:        { count: 1, cost: { iron_ingot: 8, hide: 2 }, station: 'workbench', engram: 'e_iron_armor', xp: 26 },
+  iron_boots:       { count: 1, cost: { iron_ingot: 4, hide: 3 }, station: 'workbench', engram: 'e_iron_armor', xp: 18 },
+  iron_shield:      { count: 1, cost: { iron_ingot: 6, wood: 10, hide: 4 }, station: 'workbench', engram: 'e_iron_armor', xp: 24 },
+  silver_ring:      { count: 1, cost: { silver_ingot: 3 }, station: 'workbench', engram: 'e_silver', xp: 20 },
+  talisman_silver:  { count: 1, cost: { silver_ingot: 4, hide: 1, fiber: 2 }, station: 'workbench', engram: 'e_silver', xp: 24 },
+  steel_helm:       { count: 1, cost: { steel_ingot: 6, hide: 2 }, station: 'workbench', engram: 'e_steel_armor', xp: 30 },
+  steel_armor:      { count: 1, cost: { steel_ingot: 14, hide: 6, fiber: 8 }, station: 'workbench', engram: 'e_steel_armor', xp: 60 },
+  steel_legs:       { count: 1, cost: { steel_ingot: 9, hide: 3 }, station: 'workbench', engram: 'e_steel_armor', xp: 40 },
+  steel_boots:      { count: 1, cost: { steel_ingot: 5, hide: 3 }, station: 'workbench', engram: 'e_steel_armor', xp: 26 },
+  steel_shield:     { count: 1, cost: { steel_ingot: 8, wood: 8, hide: 4 }, station: 'workbench', engram: 'e_steel_armor', xp: 34 },
+  rune_helm:        { count: 1, cost: { rune_ingot: 5, silver_ingot: 2, hide: 2 }, station: 'workbench', engram: 'e_rune_armor', xp: 40 },
+  rune_armor:       { count: 1, cost: { rune_ingot: 12, silver_ingot: 4, hide: 6 }, station: 'workbench', engram: 'e_rune_armor', xp: 80 },
+  rune_legs:        { count: 1, cost: { rune_ingot: 7, silver_ingot: 2, hide: 3 }, station: 'workbench', engram: 'e_rune_armor', xp: 50 },
+  rune_boots:       { count: 1, cost: { rune_ingot: 4, silver_ingot: 2, hide: 3 }, station: 'workbench', engram: 'e_rune_armor', xp: 36 },
+  rune_cloak:       { count: 1, cost: { silver_ingot: 4, rune_ingot: 2, fur: 10, hide: 4 }, station: 'workbench', engram: 'e_rune_armor', xp: 40 },
+  rune_shield:      { count: 1, cost: { rune_ingot: 6, silver_ingot: 2, wood: 10 }, station: 'workbench', engram: 'e_rune_armor', xp: 44 },
+  rune_amulet:      { count: 1, cost: { rune_ingot: 2, silver_ingot: 2 }, station: 'workbench', engram: 'e_rune_armor', xp: 30 },
+  elk_saddle:       { count: 1, cost: { hide: 14, fiber: 16, wood: 6 }, station: 'workbench', engram: 'e_beast_saddles', xp: 40 },
+  iceboar_saddle:   { count: 1, cost: { hide: 12, fur: 8, iron_ingot: 4 }, station: 'workbench', engram: 'e_beast_saddles', xp: 40 },
+  sabretooth_saddle: { count: 1, cost: { hide: 16, fur: 10, bronze_ingot: 6, sabre_fang: 1 }, station: 'workbench', engram: 'e_predator_saddles', xp: 55 },
+  panther_saddle:   { count: 1, cost: { hide: 14, fur: 8, silver_ingot: 2 }, station: 'workbench', engram: 'e_predator_saddles', xp: 55 },
+  griffin_saddle:   { count: 1, cost: { hide: 20, fur: 12, steel_ingot: 6, silver_ingot: 4, griffin_feather: 4 }, station: 'workbench', engram: 'e_griffin_saddle', xp: 80 },
+  horse_armor:      { count: 1, cost: { iron_ingot: 18, hide: 10, fiber: 10 }, station: 'workbench', engram: 'e_horse_barding', xp: 60 },
+  bear_armor:       { count: 1, cost: { rune_ingot: 10, steel_ingot: 6, fur: 12 }, station: 'workbench', engram: 'e_war_barding', xp: 90 },
+  mammoth_armor:    { count: 1, cost: { steel_ingot: 20, rune_ingot: 6, hide: 20, wood: 20 }, station: 'workbench', engram: 'e_war_barding', xp: 120 },
+  griffin_armor:    { count: 1, cost: { steel_ingot: 10, silver_ingot: 6, rune_ingot: 4 }, station: 'workbench', engram: 'e_war_barding', xp: 90 },
   // ── furnace ────────────────────────────────────────────────────────────────────────────────
-  iron_ingot:      { count: 1, cost: { iron_ore: 2, wood: 1 }, station: 'furnace', engram: 'e_furnace', xp: 3 }
+  iron_ingot:      { count: 1, cost: { iron_ore: 2, wood: 1 }, station: 'furnace', engram: 'e_furnace', xp: 3 },
+  // v6 (§23.5): bronze, steel, silver and rune ingots
+  bronze_ingot:     { count: 1, cost: { copper_ore: 2, tin_ore: 1, wood: 1 }, station: 'furnace', engram: 'e_furnace', xp: 3 },
+  steel_ingot:      { count: 1, cost: { iron_ingot: 2, wood: 2, flint: 1 }, station: 'furnace', engram: 'e_steel', xp: 5 },
+  silver_ingot:     { count: 1, cost: { silver_ore: 2, wood: 1 }, station: 'furnace', engram: 'e_silver', xp: 4 },
+  rune_ingot:       { count: 1, cost: { rune_ore: 2, silver_ingot: 1, wood: 2 }, station: 'furnace', engram: 'e_rune_forge', xp: 8 }
 };
 
 const BUILD_PIECES = {
@@ -1646,8 +1983,10 @@ const BUILD_PIECES = {
 const ERAS = [
   { id: 1, name: 'Stein-Ära', key: 'era1', desc: 'Stein, Holz und Feuer – das nackte Überleben.' },
   { id: 2, name: 'Fell- & Leder-Ära', key: 'era2', desc: 'Jagd, Bogen und warme Kleidung.' },
-  { id: 3, name: 'Bronze- & Eisen-Ära', key: 'era3', desc: 'Schmelzofen, Eisenwerkzeug und Kettenhemd.' },
-  { id: 4, name: 'Sättel & Bootsbau', key: 'era4', desc: 'Reittiere und die Karve – der Norden liegt dir zu Füßen.' }
+  { id: 3, name: 'Bronze- & Eisen-Ära', key: 'era3', desc: 'Bronze, Eisen und Silber: Schmelzofen, Erzadern und die ersten Rüstungssets.' },
+  { id: 4, name: 'Sättel & Bootsbau', key: 'era4', desc: 'Reittiere und die Karve – der Norden liegt dir zu Füßen.' },
+  // v6 (§23.5)
+  { id: 5, name: 'Stahl- & Runen-Ära', key: 'era5', desc: 'Stahl, Runenerz und Kriegspanzer – die Ausrüstung der Jarle.' }
 ];
 
 const ENGRAMS = {
@@ -1675,7 +2014,7 @@ const ENGRAMS = {
                       desc: 'Schlägt Tiere bewusstlos – der Beginn jeder Zähmung.' },
   // ── era 2 ──────────────────────────────────────────────────────────────────────────────────
   e_leather:        { name: 'Lederverarbeitung', era: 2, level: 4, cost: 4, starter: false, requires: ['e_workbench'],
-                      recipes: ['leather_armor'], pieces: [],
+                      recipes: ['leather_armor', 'leather_helm', 'leather_legs', 'leather_boots', 'talisman_wolf'], pieces: [],
                       desc: 'Gehärtetes Leder wird zur ersten Rüstung.' },
   e_bed:            { name: 'Schlafstatt', era: 2, level: 4, cost: 3, starter: false, requires: ['e_shelter'],
                       recipes: [], pieces: ['bed'],
@@ -1690,7 +2029,7 @@ const ENGRAMS = {
                       recipes: [], pieces: ['palisade', 'torch_stand'],
                       desc: 'Palisadenwälle und Fackelständer sichern dein Lager.' },
   e_fur:            { name: 'Kürschnerei', era: 2, level: 6, cost: 5, starter: false, requires: ['e_leather'],
-                      recipes: ['fur_armor'], pieces: [],
+                      recipes: ['fur_armor', 'cloak_fur'], pieces: [],
                       desc: 'Warme Fellrüstung für Tundra und eisige Nächte.' },
   e_tranq_arrow:    { name: 'Betäubungspfeile', era: 2, level: 5, cost: 5, starter: false, requires: ['e_bow', 'e_tranq_club'],
                       recipes: ['tranq_arrow'], pieces: [],
@@ -1705,7 +2044,7 @@ const ENGRAMS = {
                       desc: 'Ein Eschenstab mit Runensockel – der Schlüssel zur Runenmagie.' },
   // ── era 3 ──────────────────────────────────────────────────────────────────────────────────
   e_furnace:        { name: 'Eisenverhüttung', era: 3, level: 7, cost: 6, starter: false, requires: ['e_workbench'],
-                      recipes: ['iron_ingot'], pieces: ['furnace'],
+                      recipes: ['iron_ingot', 'bronze_ingot'], pieces: ['furnace'],
                       desc: 'Der Schmelzofen verwandelt Erz und Holz in Eisenbarren.' },
   e_iron_tools:     { name: 'Eisenwerkzeug', era: 3, level: 8, cost: 6, starter: false, requires: ['e_furnace'],
                       recipes: ['iron_axe', 'iron_pick'], pieces: [],
@@ -1714,16 +2053,26 @@ const ENGRAMS = {
                       recipes: ['iron_sword'], pieces: [],
                       desc: 'Das Wikinger-Schwert: die tödlichste Klinge des Nordens.' },
   e_iron_armor:     { name: 'Plattnerei', era: 3, level: 10, cost: 8, starter: false, requires: ['e_furnace', 'e_leather'],
-                      recipes: ['iron_armor', 'iron_helmet'], pieces: [],
+                      recipes: ['iron_armor', 'iron_helmet', 'iron_legs', 'iron_boots', 'iron_shield'], pieces: [],
                       desc: 'Kettenhemd und Eisenhelm – der beste Schutz, den Eisen bieten kann.' },
   // v4 (§21.5): the buildable rune altar (the village altar in Kattegat needs no engram)
   e_rune_altar:     { name: 'Runenritual', era: 3, level: 9, cost: 6, starter: false, requires: ['e_furnace'],
                       recipes: [], pieces: ['rune_altar'],
-                      desc: 'Erbaue einen Runen-Opferaltar: das Seelen-Ritual verwandelt Pferd, Wolf, Bär und Mammut in Elementar-Gefährten.' },
+                      desc: 'Erbaue einen Runen-Opferaltar: das Seelen-Ritual verwandelt deine gezähmten Tiere in Elementar-Gefährten.' },
   // v5 (§22.7)
   e_rune_staff_iron: { name: 'Eisen-Runenstab', era: 3, level: 9, cost: 5, starter: false, requires: ['e_furnace', 'e_rune_staff'],
                       recipes: ['rune_staff_iron'], pieces: [],
                       desc: 'Ein eisenbeschlagener Runenstab mit zwei Sockeln für mächtigere Runen.' },
+  // v6 (§23.5): bronze & silver
+  e_bronze_tools:   { name: 'Bronzewerkzeug', era: 3, level: 7, cost: 3, starter: false, requires: ['e_furnace'],
+                      recipes: ['bronze_pick'], pieces: [],
+                      desc: 'Die Bronzespitzhacke bricht Silberadern.' },
+  e_bronze_armor:   { name: 'Bronzerüstung', era: 3, level: 8, cost: 5, starter: false, requires: ['e_furnace', 'e_leather'],
+                      recipes: ['bronze_helm', 'bronze_armor', 'bronze_legs', 'bronze_boots'], pieces: [],
+                      desc: 'Das Bronze-Set: Helm, Schuppenpanzer, Beinschienen und Stiefel.' },
+  e_silver:         { name: 'Silberschmelze', era: 3, level: 11, cost: 5, starter: false, requires: ['e_furnace'],
+                      recipes: ['silver_ingot', 'silver_ring', 'talisman_silver'], pieces: [],
+                      desc: 'Silberbarren, Ringe und Amulette für Runenkundige.' },
   // ── era 4 ──────────────────────────────────────────────────────────────────────────────────
   e_karve:          { name: 'Bootsbau', era: 4, level: 10, cost: 8, starter: false, requires: ['e_furnace'],
                       recipes: [], pieces: ['karve'],
@@ -1733,7 +2082,36 @@ const ENGRAMS = {
                       desc: 'Reite einen Nordischen Bären in die Schlacht.' },
   e_mammoth_saddle: { name: 'Mammut-Kriegssattel', era: 4, level: 12, cost: 12, starter: false, requires: ['e_bear_saddle'],
                       recipes: ['mammoth_saddle'], pieces: [],
-                      desc: 'Die Krönung: ein Wollmammut als Reittier, das Wälder niederstampft.' }
+                      desc: 'Die Krönung: ein Wollmammut als Reittier, das Wälder niederstampft.' },
+  // v6 (§23.5): mount armour and the saddles of the new beasts
+  e_horse_barding:  { name: 'Rossharnisch', era: 4, level: 12, cost: 5, starter: false, requires: ['e_iron_armor', 'e_horse_saddle'],
+                      recipes: ['horse_armor'], pieces: [],
+                      desc: 'Ein eiserner Panzer für dein Pferd.' },
+  e_beast_saddles:  { name: 'Bestiensättel', era: 4, level: 13, cost: 6, starter: false, requires: ['e_bear_saddle'],
+                      recipes: ['elk_saddle', 'iceboar_saddle'], pieces: [],
+                      desc: 'Sättel für Urzeit-Elch und Eis-Keiler.' },
+  e_predator_saddles: { name: 'Raubtiersättel', era: 4, level: 15, cost: 6, starter: false, requires: ['e_bear_saddle'],
+                      recipes: ['sabretooth_saddle', 'panther_saddle'], pieces: [],
+                      desc: 'Sättel für Säbelzahntiger und Schatten-Panther.' },
+  e_griffin_saddle: { name: 'Greifensattel', era: 4, level: 18, cost: 8, starter: false, requires: ['e_predator_saddles'],
+                      recipes: ['griffin_saddle'], pieces: [],
+                      desc: 'Reite einen Frost-Greif und gleite über die Gipfel.' },
+  // ── era 5 (v6, §23.5) ──────────────────────────────────────────────────────────────────────
+  e_steel:          { name: 'Stahlschmiede', era: 5, level: 14, cost: 6, starter: false, requires: ['e_iron_armor'],
+                      recipes: ['steel_ingot', 'steel_pick'], pieces: [],
+                      desc: 'Stahlbarren und die Stahlspitzhacke, die jedes Erz bricht.' },
+  e_steel_armor:    { name: 'Stahlrüstung', era: 5, level: 15, cost: 8, starter: false, requires: ['e_steel'],
+                      recipes: ['steel_helm', 'steel_armor', 'steel_legs', 'steel_boots', 'steel_shield'], pieces: [],
+                      desc: 'Das Stahl-Set und der Stahlschild.' },
+  e_rune_forge:     { name: 'Runenschmiede', era: 5, level: 18, cost: 8, starter: false, requires: ['e_steel', 'e_silver'],
+                      recipes: ['rune_ingot'], pieces: [],
+                      desc: 'Schmilz Runenerz mit Silber zu Runenbarren.' },
+  e_rune_armor:     { name: 'Runenrüstung', era: 5, level: 20, cost: 10, starter: false, requires: ['e_rune_forge'],
+                      recipes: ['rune_helm', 'rune_armor', 'rune_legs', 'rune_boots', 'rune_cloak', 'rune_shield', 'rune_amulet'], pieces: [],
+                      desc: 'Das Runen-Set für Runenmagier, Runenumhang, Runenschild und Runenamulett.' },
+  e_war_barding:    { name: 'Kriegspanzer', era: 5, level: 20, cost: 8, starter: false, requires: ['e_rune_forge', 'e_bear_saddle'],
+                      recipes: ['bear_armor', 'mammoth_armor', 'griffin_armor'], pieces: [],
+                      desc: 'Runen-Bärenrüstung, Mammut-Kriegspanzer und Greifen-Brustplatte.' }
 };
 
 const SKILLS = {
@@ -1754,7 +2132,7 @@ const CREATURE_DEFS = {
     torporMax: 60, torporDecay: 1.0, tameNeed: 40,
     drops: [{ id: 'raw_meat', min: 2, max: 4 }, { id: 'hide', min: 2, max: 4 }],
     xp: 18, radius: 0.55, height: 1.55, carry: 0, biomes: ['meadow', 'forest'], count: 12, packSize: 3, knockback: 0,
-    ability: null, color: '#9a7248'
+    ability: null, color: '#9a7248', bags: 12
   },
   boar: {
     name: 'Wildschwein', desc: 'Friedlich, bis man es reizt – dann stürmt es los. Gezähmt sammelt es Beeren.',
@@ -1765,7 +2143,7 @@ const CREATURE_DEFS = {
     drops: [{ id: 'raw_meat', min: 3, max: 5 }, { id: 'hide', min: 2, max: 3 },
             { id: 'hacksilver', min: 1, max: 4, chance: 0.5 }],
     xp: 30, radius: 0.6, height: 1.0, carry: 60, biomes: ['forest', 'meadow'], count: 9, packSize: 1, knockback: 3,
-    ability: null, color: '#5a4636'
+    ability: null, color: '#5a4636', bags: 12
   },
   wolf: {
     name: 'Schattenwolf', desc: 'Jagt im Rudel, nachts besonders angriffslustig. Gezähmt ein treuer Kampfgefährte.',
@@ -1776,7 +2154,7 @@ const CREATURE_DEFS = {
     drops: [{ id: 'raw_meat', min: 2, max: 4 }, { id: 'fur', min: 2, max: 4 },
             { id: 'wolf_pelt', min: 1, max: 1, chance: 0.7 }, { id: 'hacksilver', min: 3, max: 8 }],
     xp: 45, radius: 0.55, height: 1.1, carry: 50, biomes: ['forest', 'tundra'], count: 9, packSize: 3, knockback: 2.5,
-    ability: null, color: '#2b2622'
+    ability: null, color: '#2b2622', bags: 12
   },
   horse: {
     name: 'Nordisches Wildpferd', desc: 'Scheu und ausdauernd. Mit Sattel das schnellste Reittier der Insel.',
@@ -1786,7 +2164,7 @@ const CREATURE_DEFS = {
     torporMax: 160, torporDecay: 1.1, tameNeed: 100,
     drops: [{ id: 'raw_meat', min: 4, max: 6 }, { id: 'hide', min: 4, max: 6 }],
     xp: 50, radius: 0.75, height: 1.9, carry: 180, biomes: ['meadow'], count: 8, packSize: 2, knockback: 4,
-    ability: 'jump', color: '#7a5a3c'
+    ability: 'jump', color: '#7a5a3c', bags: 16
   },
   bear: {
     name: 'Nordischer Bär', desc: 'Gewaltig und reizbar, wenn man ihm zu nahe kommt. Mit Sattel ein furchterregendes Reittier.',
@@ -1797,7 +2175,7 @@ const CREATURE_DEFS = {
     drops: [{ id: 'raw_meat', min: 6, max: 9 }, { id: 'fur', min: 5, max: 8 }, { id: 'hide', min: 2, max: 4 },
             { id: 'bear_pelt', min: 1, max: 1 }, { id: 'hacksilver', min: 10, max: 20 }],
     xp: 110, radius: 1.05, height: 1.9, carry: 260, biomes: ['forest', 'mountain'], count: 5, packSize: 1, knockback: 6,
-    ability: 'roar', color: '#4e3826'
+    ability: 'roar', color: '#4e3826', bags: 20
   },
   mammoth: {
     name: 'Wollmammut', desc: 'Der sanfte Riese der Tundra – bis man ihn angreift. Trägt gewaltige Lasten und stampft Wälder nieder.',
@@ -1808,7 +2186,81 @@ const CREATURE_DEFS = {
     drops: [{ id: 'raw_meat', min: 14, max: 20 }, { id: 'fur', min: 12, max: 18 }, { id: 'hide', min: 6, max: 10 },
             { id: 'mammoth_tusk', min: 1, max: 2 }, { id: 'hacksilver', min: 25, max: 45 }],
     xp: 320, radius: 2.1, height: 4.6, carry: 700, biomes: ['tundra'], count: 5, packSize: 1, knockback: 10,
-    ability: 'stomp', color: '#5e4630'
+    ability: 'stomp', color: '#5e4630', bags: 30
+  },
+  // ── v6 (§23.7): six new tameable beasts. Optional fields: levels [min, max] (wild level), spawn (numeric terrain rule
+  // answered by G.world.regionInfo), bags (pack / saddlebag slots), irritable, nocturnal, glider, biped, trophy (alpha trophy).
+  elk: {
+    name: 'Urzeit-Elch', desc: 'Ein gewaltiger Elch aus der Urzeit. Friedlich, bis man ihn reizt – gezähmt bahnt er sich mit dem Ernte-Stoß seinen Weg.',
+    hp: 520, stamina: 320, walkSpeed: 3.0, runSpeed: 13, turnSpeed: 2.8,
+    dmg: 22, attackRange: 2.4, attackCooldown: 1.6, temperament: 'neutral', aggroRange: 14,
+    tameable: true, rideable: true, saddle: 'elk_saddle', diet: 'herb',
+    torporMax: 360, torporDecay: 0.9, tameNeed: 200,
+    drops: [{ id: 'raw_meat', min: 8, max: 12 }, { id: 'hide', min: 6, max: 9 }, { id: 'fur', min: 2, max: 4 },
+            { id: 'hacksilver', min: 8, max: 15 }],
+    xp: 140, radius: 1.0, height: 2.6, carry: 320, bags: 20, biomes: ['forest', 'meadow'], count: 6, packSize: 2, knockback: 6,
+    levels: [3, 12], ability: 'charge', color: '#6b5236',
+    spawn: { minH: 12 }
+  },
+  sabretooth: {
+    name: 'Säbelzahntiger', desc: 'Ein Einzelgänger der Hochlandfelsen mit dolchlangen Fangzähnen. Springt seine Beute aus dem Hinterhalt an.',
+    hp: 380, stamina: 260, walkSpeed: 3.2, runSpeed: 14, turnSpeed: 4.5,
+    dmg: 34, attackRange: 2.2, attackCooldown: 1.3, temperament: 'aggressive', aggroRange: 24,
+    tameable: true, rideable: true, saddle: 'sabretooth_saddle', diet: 'meat',
+    torporMax: 300, torporDecay: 1.0, tameNeed: 190,
+    drops: [{ id: 'raw_meat', min: 5, max: 8 }, { id: 'fur', min: 4, max: 6 }, { id: 'sabre_fang', min: 1, max: 1, chance: 0.6 },
+            { id: 'hacksilver', min: 12, max: 24 }],
+    xp: 160, radius: 0.85, height: 1.4, carry: 220, bags: 12, biomes: ['mountain', 'forest', 'meadow'], count: 4, packSize: 1, knockback: 5,
+    levels: [8, 18], ability: 'leap', color: '#c48a3c',
+    spawn: { minH: 22, minSlope: 0.2 }, trophy: 'sabre_fang'
+  },
+  panther: {
+    name: 'Schatten-Panther', desc: 'Ein schwarzer Jäger des dichten Waldes – bei Nacht kaum zu sehen und doppelt gefährlich.',
+    hp: 300, stamina: 280, walkSpeed: 3.4, runSpeed: 15, turnSpeed: 5.0,
+    dmg: 28, attackRange: 2.0, attackCooldown: 1.1, temperament: 'aggressive', aggroRange: 20,
+    tameable: true, rideable: true, saddle: 'panther_saddle', diet: 'meat',
+    torporMax: 260, torporDecay: 1.1, tameNeed: 170,
+    drops: [{ id: 'raw_meat', min: 4, max: 7 }, { id: 'fur', min: 4, max: 6 }, { id: 'hide', min: 2, max: 3 },
+            { id: 'hacksilver', min: 12, max: 22 }],
+    xp: 150, radius: 0.7, height: 1.2, carry: 160, bags: 12, biomes: ['forest'], count: 5, packSize: 1, knockback: 4,
+    levels: [6, 16], ability: 'leap', color: '#1d1b24',
+    spawn: { minForest: 0.75 }, nocturnal: true
+  },
+  griffin: {
+    name: 'Frost-Greif', desc: 'Halb Adler, halb Löwe: bewacht die Gipfel der Tundra und segelt in weiten Gleitsprüngen.',
+    hp: 600, stamina: 380, walkSpeed: 3.4, runSpeed: 16, turnSpeed: 3.6,
+    dmg: 36, attackRange: 2.6, attackCooldown: 1.5, temperament: 'neutral', aggroRange: 16,
+    tameable: true, rideable: true, saddle: 'griffin_saddle', diet: 'meat',
+    torporMax: 420, torporDecay: 0.8, tameNeed: 260,
+    drops: [{ id: 'raw_meat', min: 6, max: 9 }, { id: 'griffin_feather', min: 2, max: 4 }, { id: 'fur', min: 2, max: 3 },
+            { id: 'hacksilver', min: 20, max: 35 }],
+    xp: 260, radius: 1.2, height: 2.4, carry: 260, bags: 16, biomes: ['tundra', 'mountain'], count: 3, packSize: 1, knockback: 6,
+    levels: [12, 22], ability: 'glide', color: '#d9dde3',
+    spawn: { minH: 30, minNf: 0.45 }, glider: true, trophy: 'griffin_feather'
+  },
+  iceboar: {
+    name: 'Gepanzerter Eis-Keiler', desc: 'Ein Keiler mit einem Panzer aus Eis und Horn. Wer ihm zu nahe kommt, wird überrannt.',
+    hp: 640, stamina: 260, walkSpeed: 2.6, runSpeed: 10, turnSpeed: 3.2,
+    dmg: 26, attackRange: 2.0, attackCooldown: 1.5, temperament: 'neutral', aggroRange: 12,
+    tameable: true, rideable: true, saddle: 'iceboar_saddle', diet: 'herb',
+    torporMax: 380, torporDecay: 0.9, tameNeed: 210,
+    drops: [{ id: 'raw_meat', min: 8, max: 12 }, { id: 'hide', min: 5, max: 8 }, { id: 'fur', min: 4, max: 6 },
+            { id: 'hacksilver', min: 10, max: 20 }],
+    xp: 150, radius: 0.95, height: 1.6, carry: 300, bags: 18, biomes: ['tundra'], count: 6, packSize: 2, knockback: 7,
+    levels: [5, 14], ability: 'charge', color: '#9fb3c4',
+    spawn: { maxH: 25, maxSlope: 0.25 }, irritable: true
+  },
+  troll: {
+    name: 'Nordischer Fels-Troll', desc: 'Ein uralter Troll aus den Gebirgspässen, stark wie ein Bergrutsch. Gezähmt ein unaufhaltsamer Kampfgefährte.',
+    hp: 2200, stamina: 300, walkSpeed: 2.4, runSpeed: 6.5, turnSpeed: 1.8,
+    dmg: 70, attackRange: 3.2, attackCooldown: 2.4, temperament: 'aggressive', aggroRange: 16,
+    tameable: true, rideable: false, saddle: null, diet: 'meat',
+    torporMax: 900, torporDecay: 0.6, tameNeed: 400,
+    drops: [{ id: 'stone', min: 20, max: 30 }, { id: 'silver_ore', min: 4, max: 8 }, { id: 'rune_ore', min: 1, max: 3, chance: 0.5 },
+            { id: 'hacksilver', min: 40, max: 70 }],
+    xp: 450, radius: 1.1, height: 3.4, carry: 500, bags: 24, biomes: ['mountain'], count: 2, packSize: 1, knockback: 12,
+    levels: [15, 25], ability: 'smash', color: '#7d7a70',
+    spawn: { minH: 25 }, biped: true
   }
 };
 
@@ -1820,43 +2272,94 @@ const TAME_FOOD = {
 
 // v4 (§21.6): elemental forms, keyed by species. Read-only by convention (never mutate; not frozen, so a stray
 // write can never throw in strict module code). Every entry carries every field: multipliers default to 1,
-// crit to 0, the ability blocks (ember / frost / thunder) to null, freeGallop to false.
-//   species, id (form id = Creature.elem), name, hpMult, speedMult, dmgTakenMult, scale, crit, critMult,
-//   freeGallop, ember { dps, t, r, life }, frost { k, t }, thunder { radius, dmgMult, knock },
+// crit to 0, the ability blocks (ember / frost / thunder / nature / rune) to null, freeGallop to false.
+//   species, id (form id = Creature.elem), name, elemName (German element label), hpMult, speedMult, dmgTakenMult, scale,
+//   crit, critMult, freeGallop, ember { dps, t, r, life }, frost { k, t }, thunder { radius, dmgMult, knock },
+//   nature { heal (hp/s), r (m), harvest (yield mult) }, rune { stun (s) }, rideable (v6: false = never ridden, the troll),
 //   color (hex number), css ('#rrggbb'), icon (iconSVG id), desc, ability (mount ability label | null),
 //   tribute { items: { itemId: n }, silver }, xp
+// v6 (§23.7): + elk (nature), sabretooth (fire), panther (shadow), griffin (thunder), iceboar (frost), troll (rune).
 const ELEMENTALS = {
   horse: {
-    species: 'horse', id: 'fire', name: 'Feuerross',
+    species: 'horse', id: 'fire', name: 'Feuerross', elemName: 'Feuer',
     hpMult: 1.25, speedMult: 1.35, dmgTakenMult: 1, scale: 1, crit: 0, critMult: 1,
-    freeGallop: true, ember: { dps: 8, t: 3, r: 1.1, life: 2.5 }, frost: null, thunder: null,
+    freeGallop: true, ember: { dps: 8, t: 3, r: 1.1, life: 2.5 }, frost: null, thunder: null, nature: null, rune: null, rideable: true,
     color: 0xff6a1e, css: '#ff6a1e', icon: 'elem_fire', ability: 'Flammensprung',
     desc: 'Glühende Mähne und Hufe: 35 % schneller, Galopp ohne Ausdauer, die Glutspur verbrennt Feinde.',
     tribute: { items: { iron_ingot: 4, fur: 8, hide: 6 }, silver: 300 }, xp: 150
   },
   bear: {
-    species: 'bear', id: 'frost', name: 'Frost-Bär',
+    species: 'bear', id: 'frost', name: 'Frost-Bär', elemName: 'Frost',
     hpMult: 1.25, speedMult: 1, dmgTakenMult: 0.7, scale: 1, crit: 0, critMult: 1,
-    freeGallop: false, ember: null, frost: { k: 0.6, t: 4 }, thunder: null,
+    freeGallop: false, ember: null, frost: { k: 0.6, t: 4 }, thunder: null, nature: null, rune: null, rideable: true,
     color: 0x6fd0ff, css: '#6fd0ff', icon: 'elem_frost', ability: 'Frostgebrüll',
     desc: 'Eisiger Pelz: nimmt 30 % weniger Schaden, Prankenhiebe und Gebrüll verlangsamen Feinde 4 s lang um 40 %.',
     tribute: { items: { iron_ingot: 6, bear_pelt: 2, fur: 10 }, silver: 500 }, xp: 250
   },
   mammoth: {
-    species: 'mammoth', id: 'thunder', name: 'Donner-Mammut',
+    species: 'mammoth', id: 'thunder', name: 'Donner-Mammut', elemName: 'Donner',
     hpMult: 1.25, speedMult: 1, dmgTakenMult: 1, scale: 1, crit: 0, critMult: 1,
-    freeGallop: false, ember: null, frost: null, thunder: { radius: 10, dmgMult: 2.2, knock: 18 },
-    color: 0xbfe6ff, css: '#bfe6ff', icon: 'elem_thunder', ability: 'Donnerschlag',
+    freeGallop: false, ember: null, frost: null, thunder: { radius: 10, dmgMult: 2.2, knock: 18 }, nature: null, rune: null, rideable: true,
+    color: 0xbfe6ff, css: '#bfe6ff', icon: 'elem_thunder', ability: 'Blitz-Stampfer',
     desc: 'Blitzende Stoßzähne: der Donnerschlag trifft alle Feinde im Umkreis von 10 m mit gewaltigem Schaden und schleudert sie zurück.',
     tribute: { items: { iron_ingot: 10, mammoth_tusk: 2, fur: 20 }, silver: 800 }, xp: 400
   },
   wolf: {
-    species: 'wolf', id: 'shadow', name: 'Schatten-Fenrir',
+    species: 'wolf', id: 'shadow', name: 'Schatten-Fenrir', elemName: 'Schatten',
     hpMult: 1.25, speedMult: 1.5, dmgTakenMult: 1, scale: 1.35, crit: 0.35, critMult: 2.2,
-    freeGallop: false, ember: null, frost: null, thunder: null,
-    color: 0x8a5cff, css: '#8a5cff', icon: 'elem_shadow', ability: null,
+    freeGallop: false, ember: null, frost: null, thunder: null, nature: null, rune: null, rideable: true,
+    color: 0x8a5cff, css: '#8a5cff', icon: 'elem_shadow', ability: 'Schattensprung',
     desc: 'Riesiger Schattenwolf, auch ohne Sattel reitbar: 50 % schneller, 35 % Chance auf kritische Bisse mit 2,2-fachem Schaden.',
     tribute: { items: { iron_ingot: 4, wolf_pelt: 3 }, silver: 250 }, xp: 150
+  },
+  // ── v6 (§23.7) ─────────────────────────────────────────────────────────────────────────────
+  elk: {
+    species: 'elk', id: 'nature', name: 'Waldgeist-Elch', elemName: 'Natur',
+    hpMult: 1.25, speedMult: 1.15, dmgTakenMult: 1, scale: 1, crit: 0, critMult: 1,
+    freeGallop: false, ember: null, frost: null, thunder: null, nature: { heal: 2, r: 8, harvest: 1.5 }, rune: null, rideable: true,
+    color: 0x7dff9a, css: '#7dff9a', icon: 'elem_nature', ability: 'Waldgeist-Stoß',
+    desc: 'Ein Elch aus Moos und Licht: 15 % schneller, heilt dich und deine Gefährten in 8 m Umkreis um 2 Leben pro Sekunde, sein Stoß erntet anderthalbfach.',
+    tribute: { items: { silver_ingot: 2, hide: 12, fur: 6 }, silver: 600 }, xp: 250
+  },
+  sabretooth: {
+    species: 'sabretooth', id: 'fire', name: 'Flammen-Säbelzahn', elemName: 'Feuer',
+    hpMult: 1.25, speedMult: 1.2, dmgTakenMult: 1, scale: 1, crit: 0.2, critMult: 1.8,
+    freeGallop: false, ember: { dps: 8, t: 3, r: 1.1, life: 2.5 }, frost: null, thunder: null, nature: null, rune: null, rideable: true,
+    color: 0xff6a1e, css: '#ff6a1e', icon: 'elem_fire', ability: 'Flammensprung-Biss',
+    desc: 'Glühende Fänge: 20 % schneller, 20 % Chance auf kritische Bisse, die Glutspur verbrennt Feinde.',
+    tribute: { items: { bronze_ingot: 6, sabre_fang: 2, fur: 10 }, silver: 700 }, xp: 300
+  },
+  panther: {
+    species: 'panther', id: 'shadow', name: 'Nachtschatten-Panther', elemName: 'Schatten',
+    hpMult: 1.25, speedMult: 1.4, dmgTakenMult: 1, scale: 1.2, crit: 0.35, critMult: 2.2,
+    freeGallop: false, ember: null, frost: null, thunder: null, nature: null, rune: null, rideable: true,
+    color: 0x8a5cff, css: '#8a5cff', icon: 'elem_shadow', ability: 'Schattensprung-Biss',
+    desc: 'Ein Panther aus Schatten: 40 % schneller, 35 % Chance auf kritische Bisse mit 2,2-fachem Schaden.',
+    tribute: { items: { silver_ingot: 3, fur: 12 }, silver: 700 }, xp: 300
+  },
+  griffin: {
+    species: 'griffin', id: 'thunder', name: 'Sturm-Greif', elemName: 'Donner',
+    hpMult: 1.25, speedMult: 1.25, dmgTakenMult: 1, scale: 1, crit: 0, critMult: 1,
+    freeGallop: false, ember: null, frost: null, thunder: { radius: 8, dmgMult: 1.8, knock: 14 }, nature: null, rune: null, rideable: true,
+    color: 0xbfe6ff, css: '#bfe6ff', icon: 'elem_thunder', ability: 'Sturmflug',
+    desc: 'Sturmgefieder: 25 % schneller, jede Landung nach einem Gleitflug entlädt einen Blitzschlag im Umkreis von 8 m.',
+    tribute: { items: { steel_ingot: 6, griffin_feather: 4 }, silver: 1000 }, xp: 450
+  },
+  iceboar: {
+    species: 'iceboar', id: 'frost', name: 'Gletscher-Keiler', elemName: 'Frost',
+    hpMult: 1.25, speedMult: 1, dmgTakenMult: 0.7, scale: 1, crit: 0, critMult: 1,
+    freeGallop: false, ember: null, frost: { k: 0.6, t: 4 }, thunder: null, nature: null, rune: null, rideable: true,
+    color: 0x6fd0ff, css: '#6fd0ff', icon: 'elem_frost', ability: 'Gletscher-Ansturm',
+    desc: 'Ein Panzer aus Gletschereis: nimmt 30 % weniger Schaden, sein Ansturm und seine Hauer verlangsamen Feinde.',
+    tribute: { items: { iron_ingot: 8, fur: 14 }, silver: 600 }, xp: 280
+  },
+  troll: {
+    species: 'troll', id: 'rune', name: 'Runen-Titan', elemName: 'Runen',
+    hpMult: 1.4, speedMult: 1, dmgTakenMult: 0.6, scale: 1.15, crit: 0, critMult: 1,
+    freeGallop: false, ember: null, frost: null, thunder: null, nature: null, rune: { stun: 1.2 }, rideable: false,
+    color: 0xffc85a, css: '#ffc85a', icon: 'elem_rune', ability: 'Runen-Beben',
+    desc: 'Ein Titan aus Runenstein: 40 % mehr Leben, nimmt 40 % weniger Schaden, sein Runen-Beben betäubt Feinde 1,2 s lang. Nicht reitbar.',
+    tribute: { items: { rune_ingot: 4, silver_ingot: 6, stone: 60 }, silver: 1500 }, xp: 600
   }
 };
 
@@ -2182,6 +2685,270 @@ const RUNE_DUNGEONS = [
     desc: 'Eine glühende Kaverne voller Lava, in der Surtrs Flammen gegen die Runen der Asen anbranden.' }
 ];
 
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// v6 (§23.2, §23.6, §23.7): equipment rules, ore veins, mount abilities, companion stances. Shared, read-only by
+// convention (not frozen). Pure: no G access; the helpers never throw for unknown ids.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function CORE_hasOwn(o, k) { return o !== null && o !== undefined && Object.prototype.hasOwnProperty.call(o, k); }
+// ITEMS[id] for a real item id, else null (never an Object.prototype member)
+function CORE_item(id) { return typeof id === 'string' && CORE_hasOwn(ITEMS, id) ? ITEMS[id] : null; }
+// rounds to 6 decimals (keeps 0.56 × 1.2 + 0.03 at exactly 0.702)
+function CORE_r6(v) { return Math.round(v * 1e6) / 1e6; }
+// item fields that add 1:1 to the stat of the same name (armor / block / cold have their own rules; `dmg` of a weapon is
+// its base damage, not the `dmg` stat)
+const CORE_GEAR_FLAT = ['staminaRegen', 'mana', 'speed', 'hpRegen', 'spellDmg', 'manaRegen', 'maxStamina', 'carry', 'melee', 'blockStamina'];
+const CORE_GEAR_TMP = {};             // scratch of GEAR.compute (one piece)
+const CORE_GEAR_CI = { up: 0, gem: null };   // scratch of GEAR.slotCopy
+
+const GEAR = {
+  SLOTS: ['head', 'body', 'legs', 'feet', 'cloak', 'shield', 'talisman'],   // P.equip keys = UI order = data-idx of .slot[data-inv="e"]
+  SLOT_LABEL: { head: 'Helm', body: 'Brustpanzer', legs: 'Beinschienen', feet: 'Stiefel', cloak: 'Umhang', shield: 'Schild', talisman: 'Talisman' },
+  SLOT_GHOST: { head: 'leather_helm', body: 'leather_armor', legs: 'leather_legs', feet: 'leather_boots', cloak: 'cloak_fur',
+                shield: 'round_shield', talisman: 'talisman_wolf' },               // grey placeholder icon of an empty slot
+  RARITY: ['common', 'rare', 'epic', 'legendary'],
+  RARITY_NAME:  { common: 'Gewöhnlich', rare: 'Selten', epic: 'Episch', legendary: 'Legendär' },
+  RARITY_COLOR: { common: '#c9ccd1', rare: '#4aa3ff', epic: '#b06cff', legendary: '#ff9d2e' },
+  RARITY_RANK:  { common: 0, rare: 1, epic: 2, legendary: 3 },
+  RARITY_COST:  { common: 1, rare: 1.5, epic: 2, legendary: 3 },
+  UP_MAX: 5, UP_PCT: 0.08, UP_BLOCK: 0.015,       // per level: +8 % of base armour / weapon damage; shields +1.5 block points
+  UP_INGOTS: [2, 3, 5, 8, 12],                    // material for target level 1..5; non-ingot materials (hide, fur, wood) × 3
+  UP_GOLD: [1, 2, 4, 7, 12],                      // Goldmünzen × RARITY_COST, Hacksilber = round(gold × mult × 100)
+  SOCKET_FEE: 100,                                // Hacksilber per gem set (removal is free)
+  GEM_IDS: ['gem_ruby', 'gem_sapphire', 'gem_emerald'],
+  GEMS: {
+    gem_ruby:     { fx: { dmg: 0.10 },                        color: '#e0324a', text: '+10 % Waffenschaden (Nah- und Fernkampf)' },
+    gem_sapphire: { fx: { mana: 30, spellDmg: 0.05 },         color: '#3f7bff', text: '+30 maximales Mana, +5 % Zauberschaden' },
+    gem_emerald:  { fx: { hpRegen: 0.5, staminaRegen: 0.10 }, color: '#2fcf6a', text: '+0,5 Leben pro Sekunde, +10 % Ausdauer-Regeneration' } },
+  // §23.2.2 — members = item ids with `set: <key>`; bonuses cumulative (4 pieces = 2-piece + 4-piece). `armorPct` multiplies
+  // the armour of the worn armour pieces (not a stat field of its own).
+  SETS: {
+    leather: { key: 'leather', name: 'Leder-Set', members: ['leather_helm', 'leather_armor', 'leather_legs', 'leather_boots'],
+      tiers: [{ need: 2, fx: { staminaRegen: 0.10 }, text: '+10 % Ausdauer-Regeneration' },
+              { need: 4, fx: { speed: 0.05, cold: 0.2 }, text: '+5 % Laufgeschwindigkeit, +20 % Kälteschutz' }] },
+    bronze:  { key: 'bronze', name: 'Bronze-Set', members: ['bronze_helm', 'bronze_armor', 'bronze_legs', 'bronze_boots'],
+      tiers: [{ need: 2, fx: { carry: 15 }, text: '+15 kg Tragkraft' },
+              { need: 4, fx: { maxStamina: 0.15 }, text: '+15 % Ausdauer' }] },
+    iron:    { key: 'iron', name: 'Eisen-Set', members: ['iron_helmet', 'iron_armor', 'iron_legs', 'iron_boots'],
+      tiers: [{ need: 2, fx: { melee: 0.05 }, text: '+5 % Nahkampfschaden' },
+              { need: 4, fx: { armorPct: 0.10, blockStamina: -0.2 }, text: '+10 % Rüstung, Blocken kostet 20 % weniger Ausdauer' }] },
+    steel:   { key: 'steel', name: 'Stahl-Set', members: ['steel_helm', 'steel_armor', 'steel_legs', 'steel_boots'],
+      tiers: [{ need: 2, fx: { staminaRegen: 0.10 }, text: '+10 % Ausdauer-Regeneration' },
+              { need: 4, fx: { melee: 0.20, armorPct: 0.20 }, text: '+20 % Nahkampfschaden & Rüstung' }] },
+    rune:    { key: 'rune', name: 'Runen-Set', members: ['rune_helm', 'rune_armor', 'rune_legs', 'rune_boots', 'rune_cloak'],
+      tiers: [{ need: 2, fx: { mana: 20 }, text: '+20 maximales Mana' },
+              { need: 4, fx: { spellDmg: 0.25, manaRegen: 0.25 }, text: '+25 % Zauberschaden & Mana-Regeneration' }] }
+  },
+  PICK_NAMES: { 1: 'Spitzhacke', 2: 'Bronzespitzhacke', 3: 'Eisenspitzhacke', 4: 'Stahlspitzhacke' },
+  LEGENDARY: ['helm_jarl', 'cloak_valkyrie', 'shield_yggdrasil', 'talisman_odin'],
+  STAT_KEYS: ['armor', 'block', 'staminaRegen', 'cold', 'mana', 'speed', 'melee', 'dmg', 'spellDmg', 'manaRegen', 'maxStamina', 'carry',
+              'hpRegen', 'blockStamina'],
+  STAT_LABEL: { armor: 'Rüstung', block: 'Blocken', staminaRegen: 'Ausdauer-Regeneration', cold: 'Kälteschutz', mana: 'Mana',
+    speed: 'Laufgeschwindigkeit', melee: 'Nahkampfschaden', dmg: 'Waffenschaden', spellDmg: 'Zauberschaden', manaRegen: 'Mana-Regeneration',
+    maxStamina: 'Ausdauer', carry: 'Tragkraft', hpRegen: 'Lebensregeneration', blockStamina: 'Block-Ausdauerkosten' },
+  STAT_UNIT: { armor: '%', block: '%', staminaRegen: '%', cold: '%', mana: '', speed: '%', melee: '%', dmg: '%', spellDmg: '%',
+    manaRegen: '%', maxStamina: '%', carry: ' kg', hpRegen: '/s', blockStamina: '%' },      // '%' → value × 100, German comma
+  STAT_BETTER: { blockStamina: -1 },              // −1 = lower is better (compare colours); everything else +1
+  CHECK: [],                                      // self-check of the v6 tables (developer strings; [] = all fine), see below
+
+  // ── pure helpers (no G access) ──
+  // ITEMS[id].rarity || 'common' ('common' for unknown ids)
+  rarity(id) {
+    const d = CORE_item(id);
+    return d && typeof d.rarity === 'string' && CORE_hasOwn(GEAR.RARITY_RANK, d.rarity) ? d.rarity : 'common';
+  },
+  // 'shield' for type 'shield'; ITEMS[id].slot for type 'armor' when it is one of SLOTS; else null
+  slotOf(id) {
+    const d = CORE_item(id);
+    if (!d) return null;
+    if (d.type === 'shield') return 'shield';
+    if (d.type === 'armor' && d.slot !== 'shield' && GEAR.SLOTS.indexOf(d.slot) >= 0) return d.slot;
+    return null;
+  },
+  upgradable(id) {
+    const d = CORE_item(id);
+    return !!(d && d.mat && ((d.type === 'armor' && d.slot !== 'talisman') || d.type === 'shield' || d.type === 'weapon'));
+  },
+  socketable(id) {
+    const d = CORE_item(id);
+    return !!(d && (d.type === 'weapon' || (d.type === 'armor' && d.slot === 'talisman')));
+  },
+  upMult(up) { return 1 + GEAR.UP_PCT * clamp(up | 0, 0, GEAR.UP_MAX); },
+  // → { mat, n, silver } | null (not upgradable, or toLevel ∉ 1..5)
+  upCost(id, toLevel) {
+    if (!GEAR.upgradable(id) || !Number.isInteger(toLevel) || toLevel < 1 || toLevel > GEAR.UP_MAX) return null;
+    const mat = ITEMS[id].mat;
+    const n = GEAR.UP_INGOTS[toLevel - 1] * (/_ingot$/.test(mat) ? 1 : 3);
+    const silver = Math.round(GEAR.UP_GOLD[toLevel - 1] * GEAR.RARITY_COST[GEAR.rarity(id)] * 100);
+    return { mat, n, silver };
+  },
+  // → { up, gem } validated: up int 1..5 only if upgradable (else 0; larger values clamp to 5); gem ∈ GEM_IDS only if
+  // socketable (else null). Optional `out` is filled instead of a new object.
+  cleanInst(id, up, gem, out) {
+    let u = 0;
+    if (up && GEAR.upgradable(id)) {
+      u = Math.floor(Number(up));
+      if (!(u > 0)) u = 0; else if (u > GEAR.UP_MAX) u = GEAR.UP_MAX;
+    }
+    const g = typeof gem === 'string' && GEAR.GEM_IDS.indexOf(gem) >= 0 && GEAR.socketable(id) ? gem : null;
+    if (out && typeof out === 'object') { out.up = u; out.gem = g; return out; }
+    return { up: u, gem: g };
+  },
+  // → null | { id, count } + up (only if > 0) + gem (only if set), validated; count defaults to s.count
+  slotCopy(s, count) {
+    if (!s || typeof s !== 'object') return null;
+    const n = count === undefined || count === null ? s.count : count;
+    if (!GEAR.hasInst(s)) return { id: s.id, count: n };
+    const c = GEAR.cleanInst(s.id, s.up, s.gem, CORE_GEAR_CI);
+    return CORE_makeSlot(s.id, n, c.up, c.gem);
+  },
+  hasInst(s) { return !!s && ((s.up | 0) > 0 || !!s.gem); },
+  sameStack(a, b) { return !!(a && b && a.id === b.id && (a.up | 0) === (b.up | 0) && (a.gem || null) === (b.gem || null)); },
+  // '' for null, else `${id}:${count}:${up|0}:${gem||''}` (UI diff signature)
+  instKey(s) { return s ? s.id + ':' + s.count + ':' + (s.up | 0) + ':' + (s.gem || '') : ''; },
+  // ORES[type] || null (every "is this a stone / ore node" check uses it)
+  mineNode(type) { return typeof type === 'string' && CORE_hasOwn(ORES, type) ? ORES[type] : null; },
+  pickTier(id) {
+    const d = CORE_item(id);
+    return d && d.tool === 'pick' ? (d.pickTier || 1) : 0;
+  },
+  // One piece: fills out[k] for every STAT_KEYS k (0 default) + out.weaponDmg (weapons: dmg × upMult(up), else 0). Returns out.
+  itemStats(id, up, gem, out) {
+    if (!out || typeof out !== 'object') out = {};
+    const keys = GEAR.STAT_KEYS;
+    for (let i = 0; i < keys.length; i++) out[keys[i]] = 0;
+    out.weaponDmg = 0;
+    const d = CORE_item(id);
+    if (!d) return out;
+    let u = 0;
+    if (up && GEAR.upgradable(id)) { u = Math.floor(Number(up)) || 0; u = clamp(u, 0, GEAR.UP_MAX); }
+    const m = GEAR.upMult(u);
+    if (typeof d.armor === 'number') out.armor = CORE_r6(d.armor * m);
+    if (d.type === 'shield') out.block = CORE_r6(Math.min(0.95, (d.block || 0) + GEAR.UP_BLOCK * u));
+    if (typeof d.cold === 'number') out.cold = d.cold; else if (d.warm === true) out.cold = 1;
+    for (let i = 0; i < CORE_GEAR_FLAT.length; i++) {
+      const k = CORE_GEAR_FLAT[i];
+      if (typeof d[k] === 'number') out[k] += d[k];
+    }
+    if (d.type === 'weapon') out.weaponDmg = CORE_r6((d.dmg || 0) * m);
+    if (typeof gem === 'string' && CORE_hasOwn(GEAR.GEMS, gem) && GEAR.socketable(id)) {
+      const fx = GEAR.GEMS[gem].fx;
+      for (const k in fx) if (typeof out[k] === 'number') out[k] = CORE_r6(out[k] + fx[k]);
+    }
+    return out;
+  },
+  // §23.2.1 — the whole loadout → out (every STAT_KEYS field + sets { key: count } + bonuses [{ set, need, on, text }]).
+  // Never called per frame. Set `armorPct` multiplies the armour of the armour slots; the shield's own armour is added
+  // afterwards (steel set + steel_shield: 0.56 × 1.2 + 0.03 = 0.702, §23.21). The armour cap is the consumer's job.
+  compute(equip, meta, held, out) {
+    if (!out || typeof out !== 'object') out = {};
+    const keys = GEAR.STAT_KEYS;
+    for (let i = 0; i < keys.length; i++) out[keys[i]] = 0;
+    const sets = out.sets && typeof out.sets === 'object' ? out.sets : (out.sets = {});
+    for (const key in GEAR.SETS) sets[key] = 0;
+    const bonuses = [];
+    out.bonuses = bonuses;
+    const t = CORE_GEAR_TMP;
+    let armorBody = 0, armorShield = 0, armorPct = 0;
+    // 1) worn pieces
+    for (let i = 0; i < GEAR.SLOTS.length; i++) {
+      const slot = GEAR.SLOTS[i];
+      const id = equip && typeof equip === 'object' ? equip[slot] : null;
+      if (!id || GEAR.slotOf(id) !== slot) continue;
+      const m = meta && typeof meta === 'object' ? meta[slot] : null;
+      GEAR.itemStats(id, m ? m.up : 0, slot === 'talisman' && m ? m.gem : null, t);
+      if (slot === 'shield') { armorShield += t.armor; out.block = t.block; } else armorBody += t.armor;
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k];
+        if (key !== 'armor' && key !== 'block') out[key] += t[key];
+      }
+      const st = ITEMS[id].set;
+      if (typeof st === 'string' && CORE_hasOwn(sets, st)) sets[st]++;
+    }
+    // 2) the gem of the held weapon (active only while held; its `up` is applied by combat)
+    if (held && typeof held === 'object' && typeof held.gem === 'string') {
+      const d = CORE_item(held.id);
+      if (d && d.type === 'weapon' && CORE_hasOwn(GEAR.GEMS, held.gem)) {
+        const fx = GEAR.GEMS[held.gem].fx;
+        for (const k in fx) if (typeof out[k] === 'number') out[k] += fx[k];
+      }
+    }
+    // 3) set bonuses (cumulative)
+    for (const key in GEAR.SETS) {
+      const n = sets[key];
+      if (!(n >= 1)) continue;
+      const tiers = GEAR.SETS[key].tiers;
+      for (let i = 0; i < tiers.length; i++) {
+        const tier = tiers[i], on = n >= tier.need;
+        bonuses.push({ set: key, need: tier.need, on, text: tier.text });
+        if (!on) continue;
+        for (const k in tier.fx) {
+          if (k === 'armorPct') armorPct += tier.fx[k];
+          else if (typeof out[k] === 'number') out[k] += tier.fx[k];
+        }
+      }
+    }
+    // 4) armour and clamps
+    out.armor = armorBody * (1 + armorPct) + armorShield;
+    out.speed = clamp(out.speed, -0.15, 0.25);
+    if (out.staminaRegen < -0.5) out.staminaRegen = -0.5;
+    if (out.cold < 0) out.cold = 0;
+    if (out.blockStamina < -0.5) out.blockStamina = -0.5;
+    for (let i = 0; i < keys.length; i++) out[keys[i]] = CORE_r6(out[keys[i]]);
+    return out;
+  },
+  // Extra (UI helper): a stat value as German text with sign and unit: '+10 %', '−3 %', '+30', '+15 kg', '+0,5/s'
+  fmtStat(k, v) {
+    let n = Number(v) || 0;
+    const unit = CORE_hasOwn(GEAR.STAT_UNIT, k) ? GEAR.STAT_UNIT[k] : '';
+    if (unit === '%') n *= 100;
+    n = Math.round(n * 10) / 10;
+    const txt = String(Math.abs(n)).replace('.', ',');
+    return (n > 0 ? '+' : n < 0 ? '−' : '') + txt + (unit === '%' ? ' %' : unit);
+  }
+};
+
+// §23.6 — keyed by node type (20-world node.type); `rock` and `iron` are listed so every stone / ore check can use
+// GEAR.mineNode(type). A node of tier T is mined only with GEAR.pickTier(held) ≥ T.
+const ORES = {
+  rock:       { tier: 1, name: 'Felsen',        ore: null },
+  iron:       { tier: 1, name: 'Eisenader',     ore: 'iron_ore' },          // stays tier 1: the starter pick mines iron (tests/s1.js)
+  ore_copper: { tier: 1, name: 'Kupferader',    ore: 'copper_ore', hp: 100, rate: 0.10, kill: 3, stone: 0.04, gem: null,
+                count: 45, s: [0.9, 1.4], band: 0xc8733a, patina: 0x4f9a7a, xp: [2, 8], skill: [3, 10] },
+  ore_tin:    { tier: 1, name: 'Zinnader',      ore: 'tin_ore',    hp: 100, rate: 0.10, kill: 3, stone: 0.04, gem: null,
+                count: 35, s: [0.9, 1.4], band: 0xb9c0c4, patina: 0x8a8f94, xp: [2, 8], skill: [3, 10] },
+  ore_silver: { tier: 2, name: 'Silberader',    ore: 'silver_ore', hp: 150, rate: 0.07, kill: 2, stone: 0.03, gem: { hit: 0.03, kill: 0.25 },
+                count: 30, s: [0.95, 1.5], band: 0xe8f0ff, patina: 0x9aa6b8, xp: [3, 12], skill: [3, 14], respawn: 660 },
+  ore_rune:   { tier: 3, name: 'Runenerzader',  ore: 'rune_ore',   hp: 220, rate: 0.05, kill: 2, stone: 0.02, gem: { hit: 0.05, kill: 0.40 },
+                count: 18, s: [1.0, 1.6], band: 0x5a8cff, patina: 0x1d2a55, glow: 0x6fa8ff, xp: [4, 16], skill: [4, 18], respawn: 1320 }
+};
+// final fix (§23.23): `respawn` (s, optional) — a mined-out silver vein grows back after half an in-game day, a rune vein
+// after a whole one (every other node: 240 s); `gem.hit` is per 15 points of damage applied (CORE_GEM_REF_DMG), so
+// every pick finds the same number of gems per vein on average.
+const CORE_GEM_REF_DMG = 15;
+
+// §23.7 — one Space ability per rideable species (`cd` / `cost` replace CRT_RIDE[sp].cd / cost; damage factors × dmgValue()).
+// Label shown = ELEMENTALS[sp].ability while the creature is in its form, else MOUNT_ABILITIES[sp].name.
+const MOUNT_ABILITIES = {
+  horse:      { kind: 'jump',   name: 'Sprung',         cd: 0.9, cost: 18, airV: 8.4 },
+  bear:       { kind: 'roar',   name: 'Gebrüll',        cd: 8,   cost: 35 },
+  mammoth:    { kind: 'stomp',  name: 'Stampfen',       cd: 6,   cost: 60 },
+  wolf:       { kind: 'leap',   name: 'Schattensprung', cd: 4,   cost: 20, airV: 6.0, push: 13, dmg: 1.2, r: 2.2, knock: 5 },   // Fenrir only (rideable as elemental)
+  elk:        { kind: 'charge', name: 'Ernte-Stoß',     cd: 7,   cost: 40, t: 1.2, speed: 1.6, dmg: 0.8, r: 3.0, knock: 8, harvest: true, frost: null },
+  sabretooth: { kind: 'leap',   name: 'Sprung-Biss',    cd: 5,   cost: 30, airV: 6.5, push: 14, dmg: 1.4, r: 2.4, knock: 6 },
+  panther:    { kind: 'leap',   name: 'Sprung-Biss',    cd: 4,   cost: 25, airV: 7.0, push: 15, dmg: 1.2, r: 2.2, knock: 5 },
+  griffin:    { kind: 'glide',  name: 'Gleitflug',      cd: 1.0, cost: 20, airV: 9.5, fall: 2.5, drain: 8 },
+  iceboar:    { kind: 'charge', name: 'Eis-Ansturm',    cd: 6,   cost: 35, t: 1.0, speed: 1.5, dmg: 1.0, r: 2.6, knock: 10, harvest: false, frost: { k: 0.6, t: 3 } },
+  troll:      { kind: 'smash',  name: 'Felsschlag',     cd: 8,   cost: 0,  dmg: 1.5, r: 4.0, knock: 10, ai: true }      // AI only, never on Space
+};
+
+// §23.7 — companion stances (orthogonal to the movement mode follow / stay)
+const STANCES = {
+  ORDER: ['aggressive', 'neutral', 'passive'],
+  aggressive: { name: 'Aggressiv', sub: 'Angreifen',    color: '#e2574a', icon: 'stance_aggressive', desc: 'Greift jedes feindliche Tier in der Nähe an.' },
+  neutral:    { name: 'Neutral',   sub: 'Beschützen',   color: '#e8c547', icon: 'stance_neutral',    desc: 'Verteidigt dich, deine Gefährten und sich selbst.' },
+  passive:    { name: 'Passiv',    sub: 'Zurückhalten', color: '#7ecb6b', icon: 'stance_passive',    desc: 'Greift nie an und bleibt bei dir.' }
+};
+
 // Stamp ids into every table entry (key = id) and complete derived fields.
 (function CORE_finalizeTables() {
   for (const id in ITEMS) ITEMS[id].id = id;
@@ -2302,6 +3069,100 @@ const RUNE_DUNGEONS = [
     if (!d || !d.id || !d.name || !d.keyName || !d.desc) errs.push('dungeon ' + i + ': fields missing');
   }
   MAGIC.CHECK = errs;
+})();
+
+// v6 (§23.2–§23.7): console-free self-check of the equipment / crafting / creature tables. Every problem is an (English)
+// developer string in GEAR.CHECK ([] = all fine; read it in tests).
+(function CORE_finalizeGear() {
+  const errs = [];
+  const names = new Map();
+  for (const id in ITEMS) {
+    const d = ITEMS[id];
+    if (names.has(d.name)) errs.push('item ' + id + ': name "' + d.name + '" also used by ' + names.get(d.name));
+    else names.set(d.name, id);
+    if (d.rarity !== undefined && !CORE_hasOwn(GEAR.RARITY_RANK, d.rarity)) errs.push('item ' + id + ': unknown rarity ' + d.rarity);
+    if (d.set !== undefined && (!CORE_hasOwn(GEAR.SETS, d.set) || GEAR.SETS[d.set].members.indexOf(id) < 0)) errs.push('item ' + id + ': set ' + d.set + ' does not list it');
+    if (d.mat !== undefined && !CORE_item(d.mat)) errs.push('item ' + id + ': unknown mat ' + d.mat);
+    if ((d.type === 'armor' || d.type === 'shield') && !GEAR.slotOf(id)) errs.push('item ' + id + ': no gear slot');
+    if ((d.type === 'armor' || d.type === 'shield' || d.type === 'barding' || d.type === 'saddle') && d.stack !== 1) errs.push('item ' + id + ': gear must be stack 1');
+    if ((d.type === 'saddle' || d.type === 'barding') && !CORE_hasOwn(CREATURE_DEFS, d.species)) errs.push('item ' + id + ': unknown species ' + d.species);
+  }
+  for (const key in GEAR.SETS) {
+    const set = GEAR.SETS[key];
+    if (set.key !== key) errs.push('set ' + key + ': key field differs');
+    for (let i = 0; i < set.members.length; i++) {
+      const m = set.members[i], d = CORE_item(m);
+      if (!d) errs.push('set ' + key + ': member ' + m + ' does not exist');
+      else if (d.set !== key) errs.push('set ' + key + ': member ' + m + ' has set ' + d.set);
+      else if (!GEAR.slotOf(m)) errs.push('set ' + key + ': member ' + m + ' has no slot');
+    }
+    for (let i = 0; i < set.tiers.length; i++) {
+      for (const k in set.tiers[i].fx) if (k !== 'armorPct' && GEAR.STAT_KEYS.indexOf(k) < 0) errs.push('set ' + key + ': unknown fx ' + k);
+    }
+  }
+  for (const slot in GEAR.SLOT_GHOST) if (GEAR.slotOf(GEAR.SLOT_GHOST[slot]) !== slot) errs.push('ghost of ' + slot + ' is no ' + slot + ' item');
+  for (let i = 0; i < GEAR.SLOTS.length; i++) if (!GEAR.SLOT_LABEL[GEAR.SLOTS[i]]) errs.push('slot ' + GEAR.SLOTS[i] + ': no label');
+  for (let i = 0; i < GEAR.GEM_IDS.length; i++) {
+    const g = GEAR.GEM_IDS[i], d = CORE_item(g);
+    if (!d || d.type !== 'gem') errs.push('gem ' + g + ': no ITEMS entry of type gem');
+    if (!CORE_hasOwn(GEAR.GEMS, g)) errs.push('gem ' + g + ': no GEMS entry');
+    else for (const k in GEAR.GEMS[g].fx) if (GEAR.STAT_KEYS.indexOf(k) < 0) errs.push('gem ' + g + ': unknown fx ' + k);
+  }
+  for (let i = 0; i < GEAR.LEGENDARY.length; i++) if (GEAR.rarity(GEAR.LEGENDARY[i]) !== 'legendary') errs.push('legendary ' + GEAR.LEGENDARY[i] + ': rarity');
+  for (const t in GEAR.PICK_NAMES) {
+    let found = false;
+    for (const id in ITEMS) if (GEAR.pickTier(id) === +t && ITEMS[id].name === GEAR.PICK_NAMES[t]) found = true;
+    if (!found) errs.push('pick tier ' + t + ': no pick named ' + GEAR.PICK_NAMES[t]);
+  }
+  // recipes ↔ engrams ↔ pieces
+  const owner = {};
+  for (const eid in ENGRAMS) {
+    const e = ENGRAMS[eid];
+    if (!ERAS.some((x) => x.id === e.era)) errs.push('engram ' + eid + ': unknown era ' + e.era);
+    for (let i = 0; i < e.requires.length; i++) if (!CORE_hasOwn(ENGRAMS, e.requires[i])) errs.push('engram ' + eid + ': requires unknown ' + e.requires[i]);
+    for (let i = 0; i < e.recipes.length; i++) {
+      const r = e.recipes[i];
+      if (!CORE_hasOwn(RECIPES, r)) errs.push('engram ' + eid + ': unknown recipe ' + r);
+      else if (RECIPES[r].engram !== eid) errs.push('engram ' + eid + ': recipe ' + r + ' points to ' + RECIPES[r].engram);
+      if (owner[r]) errs.push('recipe ' + r + ' in two engrams (' + owner[r] + ', ' + eid + ')');
+      owner[r] = eid;
+    }
+    for (let i = 0; i < e.pieces.length; i++) {
+      const p = e.pieces[i];
+      if (!CORE_hasOwn(BUILD_PIECES, p)) errs.push('engram ' + eid + ': unknown piece ' + p);
+      else if (BUILD_PIECES[p].engram !== eid) errs.push('engram ' + eid + ': piece ' + p + ' points to ' + BUILD_PIECES[p].engram);
+    }
+  }
+  for (const rid in RECIPES) {
+    const r = RECIPES[rid];
+    if (!CORE_item(rid)) errs.push('recipe ' + rid + ': output is no item');
+    if (!owner[rid]) errs.push('recipe ' + rid + ': in no engram');
+    for (const c in r.cost) if (!CORE_item(c)) errs.push('recipe ' + rid + ': unknown cost item ' + c);
+  }
+  for (const pid in BUILD_PIECES) {
+    const e = ENGRAMS[BUILD_PIECES[pid].engram];
+    if (!e || e.pieces.indexOf(pid) < 0) errs.push('piece ' + pid + ': engram does not list it');
+  }
+  // ores, creatures, elementals, mount abilities
+  for (const t in ORES) if (ORES[t].ore !== null && !CORE_item(ORES[t].ore)) errs.push('ore ' + t + ': unknown item ' + ORES[t].ore);
+  for (const sp in CREATURE_DEFS) {
+    const c = CREATURE_DEFS[sp];
+    if (c.saddle && (!CORE_item(c.saddle) || ITEMS[c.saddle].type !== 'saddle' || ITEMS[c.saddle].species !== sp)) errs.push('creature ' + sp + ': saddle ' + c.saddle);
+    if (c.trophy && !CORE_item(c.trophy)) errs.push('creature ' + sp + ': trophy ' + c.trophy);
+    for (let i = 0; i < c.drops.length; i++) if (!CORE_item(c.drops[i].id)) errs.push('creature ' + sp + ': drop ' + c.drops[i].id);
+    if (c.levels && !(Array.isArray(c.levels) && c.levels[0] >= 1 && c.levels[1] >= c.levels[0])) errs.push('creature ' + sp + ': levels');
+  }
+  const EL_FIELDS = ['species', 'id', 'name', 'elemName', 'hpMult', 'speedMult', 'dmgTakenMult', 'scale', 'crit', 'critMult', 'freeGallop',
+    'ember', 'frost', 'thunder', 'nature', 'rune', 'rideable', 'color', 'css', 'icon', 'ability', 'desc', 'tribute', 'xp'];
+  for (const sp in ELEMENTALS) {
+    const el = ELEMENTALS[sp];
+    if (!CORE_hasOwn(CREATURE_DEFS, sp) || el.species !== sp) errs.push('elemental ' + sp + ': species');
+    for (let i = 0; i < EL_FIELDS.length; i++) if (el[EL_FIELDS[i]] === undefined) errs.push('elemental ' + sp + ': field ' + EL_FIELDS[i] + ' missing');
+    if (el.tribute) for (const k in el.tribute.items) if (!CORE_item(k)) errs.push('elemental ' + sp + ': tribute item ' + k);
+  }
+  for (const sp in MOUNT_ABILITIES) if (!CORE_hasOwn(CREATURE_DEFS, sp)) errs.push('mount ability ' + sp + ': unknown species');
+  for (let i = 0; i < STANCES.ORDER.length; i++) if (!STANCES[STANCES.ORDER[i]]) errs.push('stance ' + STANCES.ORDER[i] + ' missing');
+  GEAR.CHECK = errs;
 })();
 
 // ── helpers ──────────────────────────────────────────────────────────────────────────────────

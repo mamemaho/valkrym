@@ -66,7 +66,7 @@ const MAG_TXT = {
   superconduct: 'Supraleiter!',
   mounted: 'Im Sattel hält dieser Zauber nicht – steig zuerst ab.'
 };
-const MAG_SELF_BUFF = { shield: true, thorns: true, avatar: true };   // final fix: refused while mounted (hooks bypassed)
+const MAG_SELF_BUFF = { shield: true, thorns: true, avatar: true };   // v5 saddle refusal list — unused since v6 (§23.11), kept for reference
 const MAG_RAVEN_AHEAD = 1.6;             // final fix: raven orbit centre, metres ahead of the player (away from the camera)
 const MAG_RAVEN_FADE0 = 1.8, MAG_RAVEN_FADE1 = 3.6;   // ravens shrink to nothing between these camera distances
 const MAG_SUPER_IMMUNE = 2.0;            // final fix: s a creature is immune to a further Supraleiter after one
@@ -610,7 +610,9 @@ class RuneMagicSystem {
     const ev = G.events;
     if (ev) {
       ev.on('playerDied', () => this._onDeath());
-      ev.on('loaded', () => this._clearDynamic(false));
+      ev.on('loaded', () => { this._clearDynamic(false); this._recompute(); });   // v6: P.gear is restored by then (also saves without 'magic')
+      // v6 (§23.11): gear changes feed maxMana / allDmg / regenMult (current mana clamps on the next player update)
+      ev.on('gearChanged', () => this._recompute());
     }
     this._recompute();
     this._startWarm();
@@ -1013,6 +1015,14 @@ class RuneMagicSystem {
       const so = st.sockets || [];
       for (let i = 0; i < so.length; i++) if (so[i] && MAG_has(SOCKET_RUNES, so[i])) addFx(SOCKET_RUNES[so[i]].fx, 1);
     }
+    // v6 (§23.11): worn gear feeds the stats, additive like every other source (P.gear from GEAR.compute; missing → 0).
+    // The 4-piece rune set (spellDmg +0.25, manaRegen +0.25) therefore really adds +25 % spell damage and mana regeneration.
+    const p = G.player, g = p && p.gear && typeof p.gear === 'object' ? p.gear : null;
+    if (g) {
+      s.maxMana += MAG_num(g.mana, 0);
+      s.allDmg += MAG_num(g.spellDmg, 0);
+      s.regenMult += MAG_num(g.manaRegen, 0);
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -1192,8 +1202,8 @@ class RuneMagicSystem {
     if (p.boat) { c.reason = MAG_TXT.boat; return (c.code = 'boat'); }
     if (p.swimming) { c.reason = MAG_TXT.water; return (c.code = 'water'); }
     if (p.rolling) return (c.code = 'busy');
-    // final fix: the mounted branch of damagePlayer bypasses the hooks H1–H3 (§22.10), so self buffs would do nothing
-    if (p.mount && MAG_SELF_BUFF[id]) { c.reason = MAG_TXT.mounted; return (c.code = 'mounted'); }
+    // v6 (§23.11): every spell casts from every mount — the v5 'mounted' refusal of Frostschild / Dornen-Aura /
+    // Gletscher-Avatar is gone (the mounted branch of damagePlayer now runs H1/H3, so shield and thorns protect the mount).
     if (!this.staff) { c.reason = MAG_TXT.noStaff; return (c.code = 'noStaff'); }
     const r = this.spellRank(id);
     c.rank = r;

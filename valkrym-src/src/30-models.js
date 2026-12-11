@@ -708,6 +708,29 @@ function MDL_itemGeo(id) {
       b.cyl(0.027, 0.027, 0.03, 0, -0.18, 0, 0, 0, 0, 6);
       break;
     }
+    case 'bronze_pick': {                           // v6 (§23.13): bronze head, ash haft, rope + leather grip
+      b.m('wood').cyl(0.019, 0.025, 0.84, 0, 0.23, 0, 0, 0, 0, 6);
+      b.m('leather').cyl(0.027, 0.028, 0.18, 0, 0.0, 0, 0, 0, 0, 6);
+      b.ring(0.028, 0.006, 0, -0.08, 0, 0, 0, 0, 8, 4);
+      b.m('bronze').tube([0, 0.48, -0.25, 0.006, 0, 0.575, -0.12, 0.022, 0, 0.612, 0, 0.032, 0, 0.585, 0.13, 0.024, 0, 0.47, 0.3, 0.005], 4, 3, true);
+      b.box(0.05, 0.09, 0.072, 0, 0.608, 0);
+      b.cyl(0.026, 0.026, 0.03, 0, -0.17, 0, 0, 0, 0, 6);
+      MDL_lash(b, 0.52, 0.56, 0.026);
+      break;
+    }
+    case 'steel_pick': {                            // v6: bright steel head with a back spike, dark haft, brass bands
+      b.m('woodDark').cyl(0.019, 0.025, 0.9, 0, 0.25, 0, 0, 0, 0, 6);
+      b.m('leatherDark').cyl(0.027, 0.028, 0.22, 0, 0.0, 0, 0, 0, 0, 6);
+      b.m(MDL_variant('iron', 0xcfd6e0, false, 1.25));
+      b.tube([0, 0.46, -0.3, 0.004, 0, 0.58, -0.14, 0.021, 0, 0.632, 0, 0.032, 0, 0.6, 0.15, 0.024, 0, 0.47, 0.34, 0.003], 4, 3, true);
+      b.box(0.052, 0.1, 0.075, 0, 0.63, 0);
+      b.cone(0.012, 0.06, 0, 0.7, 0, 0, 0, 0, 4);
+      b.m('bronze');
+      b.ring(0.03, 0.006, 0, 0.56, 0, 0, 0, 0, 8, 4);
+      b.ring(0.028, 0.006, 0, 0.12, 0, 0, 0, 0, 8, 4);
+      b.cyl(0.028, 0.028, 0.03, 0, -0.2, 0, 0, 0, 0, 6);
+      break;
+    }
     case 'wood_club': {
       MDL_clubBody(b, 'wood');
       b.m('woodDark');
@@ -1053,7 +1076,10 @@ const MDL_HOLD = {
   cup: [0.1, -0.22, -1.2, -0.14],               // v2: mugs, horns and bowls stay upright
   staff: [0.12, -0.06, -0.62, -0.12]            // v5: rune staff carried upright beside the body
 };
-const MDL_RIDE = { horse: [0.5, -1.0, 1.2, -0.3], bear: [0.8, -1.12, 1.25, -0.5], mammoth: [0.36, -1.36, 1.38, -0.12], wolf: [0.46, -1.3, 2.0, -0.36] };   // wolf: knees drawn up (jockey seat) – the feet hung down to the paws
+const MDL_RIDE = { horse: [0.5, -1.0, 1.2, -0.3], bear: [0.8, -1.12, 1.25, -0.5], mammoth: [0.36, -1.36, 1.38, -0.12], wolf: [0.46, -1.3, 2.0, -0.36],
+  // v6 defaults for the beasts of 32-beasts.js (a descriptor's `ride` wins, see MDL_ridePose)
+  elk: [0.62, -1.05, 1.25, -0.36], sabretooth: [0.55, -1.18, 1.55, -0.38], panther: [0.48, -1.25, 1.8, -0.36],
+  griffin: [0.6, -1.1, 1.45, -0.4], iceboar: [0.66, -1.2, 1.6, -0.42] };   // wolf: knees drawn up (jockey seat) – the feet hung down to the paws
 const MDL_ACT_DUR = { swing: 0.5, chop: 0.6, stab: 0.5, shoot: 0.75, roll: 0.6, eat: 1.1, hurt: 0.35, interact: 0.5, cast: 0.55 };
 const MDL_E8 = Math.PI / 8;
 
@@ -1073,6 +1099,910 @@ function MDL_vikingBelt(b, r, h, big) {
   b.m('bronze').box(big ? 0.085 : 0.066, big ? 0.075 : 0.06, 0.02, 0, 1.115, r * 0.66 - 0.006);
   b.box(0.03, 0.03, 0.026, 0, 1.115, r * 0.66 - 0.002, 0, 0, 0.785);
   b.sph(0.012, -r + 0.03, 1.07, 0.088, 0, 0, 0, 5, 4);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+//  v6 (§23.13): Viking armour by slot and tier. Every piece is a cached merged geometry per (shape, tier), collapsed into
+//  ≤ 2 material families (MDL_collapse) with per-vertex glow: class 1 = upgrade trim (scaled by mdlK.x: 0 / +4 faint /
+//  +5 strong), class 2 = rune / legend glow lines (mdlK.y, pulsing). Upgrade level = family material swap (cached).
+// ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+const MDL_UPK = [{ value: new THREE.Vector3(0, 1, 1) }, { value: new THREE.Vector3(0.42, 1.35, 1) }, { value: new THREE.Vector3(1.1, 1.9, 1) }];
+const MDL_UPK_BASE = [1, 1.35, 1.9];
+const MDL_GEAR_GLOW = { rune: 0x7fb8ff, legend: 0xffd27a };          // upgrade trim glow per tier (default warm gold)
+const MDL_METAL_TEX = { iron: 1, chainmail: 1, bronze: 1, gold: 1, ironDark: 1 };
+// Legendary ids with own looks (others of tier 'legend' use the rune shapes with gold trim).
+const MDL_LEGEND = { helm_jarl: 'jarl', cloak_valkyrie: 'valkyrie', shield_yggdrasil: 'yggdrasil', talisman_odin: 'odin' };
+const MDL_TIER_OF = { leather_armor: 'leather', fur_armor: 'fur', iron_armor: 'iron', iron_helmet: 'iron', round_shield: 'wood' };
+const MDL_SHAPE_BY_TIER = {
+  head: { leather: 'cap', fur: 'cap', wood: 'cap', bronze: 'spangen', iron: 'nasal', steel: 'closed', rune: 'rune', legend: 'rune' },
+  body: { leather: 'leather', fur: 'fur', wood: 'leather', bronze: 'scale', iron: 'mail', steel: 'plate', rune: 'runemail', legend: 'runemail' },
+  legs: { leather: 'leggings', fur: 'leggings', wood: 'leggings', bronze: 'greaves', iron: 'greaves', steel: 'greaves', rune: 'greaves', legend: 'greaves' },
+  feet: { leather: 'boots', fur: 'boots', wood: 'boots', bronze: 'sabatons', iron: 'sabatons', steel: 'sabatons', rune: 'sabatons', legend: 'sabatons' },
+  cloak: { leather: 'fur', fur: 'fur', wood: 'fur', bronze: 'fur', iron: 'fur', steel: 'fur', rune: 'rune', legend: 'rune' },
+  shield: { leather: 'wood', fur: 'wood', wood: 'wood', bronze: 'iron', iron: 'iron', steel: 'steel', rune: 'rune', legend: 'rune' },
+  talisman: { leather: 'tooth', fur: 'tooth', wood: 'tooth', bronze: 'silver', iron: 'silver', steel: 'silver', rune: 'rune', legend: 'odin' }
+};
+const MDL_TALI_ID = { talisman_wolf: 'tooth', silver_ring: null, talisman_silver: 'silver', rune_amulet: 'rune', talisman_odin: 'odin' };
+// z of the chest front at y ≈ 1.4 per body shape (talisman pendant) and of the back (staff strap)
+const MDL_BODY_FRONT = { tunic: 0.148, leather: 0.165, fur: 0.185, mail: 0.162, scale: 0.182, plate: 0.19, runemail: 0.178 };
+const MDL_BODY_BACK = { tunic: -0.215, leather: -0.235, fur: -0.3, mail: -0.235, scale: -0.25, plate: -0.26, runemail: -0.245 };
+const MDL_CLOAK_BACK = { fur: -0.33, rune: -0.29, valkyrie: -0.32 };
+
+// slot + item id → { shape, tier } (null = nothing visible); unknown tiers fall back to the nearest look.
+function MDL_gearLook(slot, id) {
+  if (typeof id !== 'string' || !id) return null;
+  const tab = MDL_SHAPE_BY_TIER[slot];
+  if (!tab) return null;
+  const it = typeof ITEMS !== 'undefined' && ITEMS ? ITEMS[id] : null;
+  let tier = it && typeof it.gearTier === 'string' ? it.gearTier : (MDL_TIER_OF[id] || null);
+  if (!tier || !tab[tier]) {
+    const m = /(leather|fur|bronze|iron|steel|rune|wood)/.exec(id);
+    tier = m ? m[1] : (slot === 'shield' ? 'wood' : (slot === 'talisman' ? 'leather' : (slot === 'head' ? 'iron' : 'leather')));
+  }
+  if (slot === 'talisman' && Object.prototype.hasOwnProperty.call(MDL_TALI_ID, id)) {
+    const sh = MDL_TALI_ID[id];
+    return sh ? { shape: sh, tier } : null;
+  }
+  const L = MDL_LEGEND[id];
+  if (L && MDL_VK_SHAPES[slot] && MDL_VK_SHAPES[slot][L]) return { shape: L, tier: 'legend' };
+  return { shape: tab[tier], tier };
+}
+
+// Lambert copy of a (metal / trim) material: same map + colour, base name kept (MDL_collapse keeps textures by base name).
+function MDL_lamOf(m, glowHex) {
+  const key = 'lam|' + m.uuid + '|' + (glowHex || 0);
+  let l = MDL_VAR.get(key);
+  if (l) return l;
+  l = new THREE.MeshLambertMaterial({ map: m.map || null, flatShading: true, side: m.side });
+  if (m.color) l.color.copy(m.color);
+  if (glowHex) l.emissive.setHex(glowHex);
+  else if (m.emissive) { l.emissive.copy(m.emissive); l.emissiveIntensity = m.emissiveIntensity; }
+  l.name = String(m.name || '').split('|')[0] + '|lam';
+  MDL_VAR.set(key, l);
+  return l;
+}
+
+// fix: Walkürenumhang feathers / sheet — plain white (flat family, no cloth weave) with a soft self-light (glow class 0, always on), so the
+// legendary cloak reads as white feathers even on its shaded side instead of a grey mesh. Cached per colour pair.
+function MDL_valkMat(hex, em) {
+  const key = 'valk|' + hex + '|' + em;
+  let m = MDL_VAR.get(key);
+  if (!m) {
+    m = Mats.get('cloth').clone();
+    m.map = null;                         // final fix: no texture — the family collapse multiplied white by the cloth average (grey)
+    m.color.setHex(hex);
+    if (m.emissive) m.emissive.setHex(em);
+    m.side = THREE.DoubleSide;
+    m.name = key;
+    MDL_VAR.set(key, m);
+  }
+  return m;
+}
+
+// Emissive line material carrying its glow class (2 = rune / legend lines, always on).
+function MDL_glowLine(hex) {
+  const key = 'gl|' + hex;
+  let m = MDL_VAR.get(key);
+  if (!m) {
+    m = new THREE.MeshLambertMaterial({ color: 0x0c1420, emissive: hex, emissiveIntensity: 1, flatShading: true });
+    m.name = 'gl|' + hex;
+    m.userData.mdlGlowCls = 2;
+    m.userData.mdlKeep = true;
+    MDL_VAR.set(key, m);
+  }
+  return m;
+}
+
+// Tier material set (cached). Pieces author with T.main / T.alt / T.trim / T.mail / T.glow (+ T.fur, T.cloth).
+const MDL_GEAR_T = new Map();
+function MDL_gearT(tier) {
+  let T = MDL_GEAR_T.get(tier);
+  if (T) return T;
+  const v = MDL_variant;
+  const glowHex = MDL_GEAR_GLOW[tier] || 0xffb45a;
+  const D = {
+    leather: { main: v('leather', 0xf2dcc4, false, 1.05), alt: 'leatherDark', trim: 'bronze', mainTex: 'leather', altTex: 'leatherDark', metal: false },
+    fur: { main: 'fur', alt: 'leather', trim: 'bronze', mainTex: 'fur', altTex: 'leather', metal: false },
+    bronze: { main: 'bronze', alt: 'leatherDark', trim: v('bronze', 0xffe4b8, false, 1.3), mainTex: 'bronze', altTex: 'leatherDark', metal: true },
+    iron: { main: 'iron', alt: 'leatherDark', trim: 'bronze', mainTex: 'iron', altTex: 'leatherDark', metal: true },
+    steel: { main: v('iron', 0xcfd6e0, false, 1.25), alt: 'leatherDark', trim: v('gold', 0xe0cca0), mainTex: 'iron', altTex: 'leatherDark', metal: true },
+    rune: { main: v('iron', 0x5a6478, false, 1.0), alt: 'leatherDark', trim: v('iron', 0xd2dcec, false, 1.3), mainTex: 'iron', altTex: 'leatherDark', metal: true },
+    legend: { main: v('iron', 0xe2e6ec, false, 1.18), alt: 'leatherDark', trim: 'gold', mainTex: 'iron', altTex: 'leatherDark', metal: true },
+    wood: { main: 'plank', alt: 'iron', trim: 'iron', mainTex: 'plank', altTex: 'iron', metal: false }
+  }[tier] || null;
+  if (!D) return MDL_gearT('iron');
+  const get = (m) => (typeof m === 'string' ? Mats.get(m) : m);
+  T = { tier, main: get(D.main), alt: get(D.alt), trim: get(D.trim), mainTex: D.mainTex, altTex: D.altTex, metal: D.metal, glowHex };
+  T.mail = tier === 'steel' ? v('chainmail', 0xdfe4ec, false, 1.15) : (tier === 'rune' ? v('chainmail', 0x66748e) :
+    (tier === 'legend' ? v('chainmail', 0xe8ecf2, false, 1.1) : (tier === 'bronze' ? v('chainmail', 0xd8b890) : Mats.get('chainmail'))));
+  T.mailDS = tier === 'steel' ? v('chainmail', 0xdfe4ec, true, 1.15) : (tier === 'rune' ? v('chainmail', 0x66748e, true) :
+    (tier === 'legend' ? v('chainmail', 0xe8ecf2, true, 1.1) : (tier === 'bronze' ? v('chainmail', 0xd8b890, true) : v('chainmail', null, true))));
+  T.glow = tier === 'rune' ? MDL_glowLine(0x4f9cff) : (tier === 'legend' ? MDL_glowLine(0xffbf48) : null);
+  T.fur = Mats.get('furGrey');
+  // materials whose vertices take the upgrade glow (never the piece's main material)
+  T.trimSet = new Set([T.trim]);
+  for (const n of ['bronze', 'gold']) { const m = Mats.get(n); if (m !== T.main) T.trimSet.add(m); }
+  MDL_GEAR_T.set(tier, T);
+  return T;
+}
+
+function MDL_isMetalTex(map) { return !!(map && MDL_METAL_TEX[String(map.name || '').split('|')[0]]); }
+
+// Family material per (texture, side, glow level, metal) — vertex colours + per-vertex glow (MDL_glowCompile).
+function MDL_gearFamMat(fam, lvl, metal) {
+  const key = 'gf|' + (fam.map ? fam.map.uuid : 'flat') + '|' + (fam.double ? 1 : 0) + '|' + lvl + '|' + (metal ? 1 : 0);
+  let m = MDL_VAR.get(key);
+  if (m) return m;
+  const p = { map: fam.map || null, vertexColors: true, flatShading: true, side: fam.double ? THREE.DoubleSide : THREE.FrontSide };
+  if (metal) { p.roughness = 0.46; p.metalness = 0.34; m = new THREE.MeshStandardMaterial(p); }
+  else m = new THREE.MeshLambertMaterial(p);
+  m.name = 'vc|gear|' + (fam.map ? fam.map.name : 'flat');
+  m.userData.mdlK = MDL_UPK[lvl] || MDL_UPK[0];
+  m.onBeforeCompile = MDL_glowCompile;
+  MDL_VAR.set(key, m);
+  return m;
+}
+
+// Collapsed geometry of one gear sub-mesh (cached per key + tier). fam = { keep: [texNames], into: texName }.
+function MDL_gearGeo(key, T, abs, build, fam) {
+  const ck = 'vkg:' + key + ':' + T.tier;
+  let e = MDL_GEO.get(ck);
+  if (e) return e;
+  const b = new MDL_Builder();
+  b.at(abs[0], abs[1], abs[2]);
+  build(b, T);
+  const raw = b.finish();
+  const glow = new Map();
+  const mats = raw.materials.map((m) => {
+    let cls = m.userData && m.userData.mdlGlowCls ? m.userData.mdlGlowCls : 0;
+    let r = m;
+    if (!cls && T.trimSet.has(m)) { cls = 1; r = MDL_lamOf(m, T.glowHex); }
+    else if (!cls && m.isMeshStandardMaterial) r = MDL_lamOf(m, 0);
+    if (cls) glow.set(r, cls);
+    return r;
+  });
+  const keep = {}, tex = (k) => (k === '$main' ? T.mainTex : (k === '$alt' ? T.altTex : k));
+  if (fam && fam.keep) for (const k of fam.keep) keep[tex(k)] = 1;
+  const into = fam && fam.into ? tex(fam.into) : null;
+  if (into) keep[into] = 1;
+  const col = MDL_collapse([{ e: { geometry: raw.geometry, materials: mats } }], { keep, flatInto: into, glow });
+  raw.geometry.dispose();
+  col.geometry.userData.mdlKey = ck;
+  e = { geometry: col.geometry, fams: col.fams, metal: col.fams.map((f) => (f.map ? MDL_isMetalTex(f.map) : T.metal)), mats: [] };
+  MDL_GEO.set(ck, e);
+  return e;
+}
+
+function MDL_gearMats(e, lvl) {
+  let a = e.mats[lvl];
+  if (!a) {
+    const arr = e.fams.map((f, i) => MDL_gearFamMat(f, lvl, e.metal[i]));
+    a = e.mats[lvl] = arr.length === 1 ? arr[0] : arr;
+  }
+  return a;
+}
+
+// ── shape helpers ────────────────────────────────────────────────────────────────────────────
+// Tube points of a band following a lathe profile [r, y, ...] at azimuth phi (0 = front), radial offset off.
+function MDL_profBand(prof, phi, sx, sz, cz, off, rad, from, to) {
+  const out = [], s = Math.sin(phi), c = Math.cos(phi);
+  const i0 = from || 0, i1 = to === undefined ? prof.length : to;
+  for (let i = i0; i < i1; i += 2) { const r = prof[i] + off; out.push(s * r * sx, prof[i + 1], cz + c * r * sz, rad); }
+  return out;
+}
+
+// Studs around a lathe profile ring at height index k
+function MDL_studRing(b, r, y, cz, sx, sz, n, sr, skipBack) {
+  for (let i = 0; i < n; i++) {
+    const a = i / n * MDL_TAU;
+    if (skipBack && Math.cos(a) < -0.5) continue;
+    b.sph(sr, Math.sin(a) * r * sx, y, cz + Math.cos(a) * r * sz, 0, 0, 0, 4, 3);
+  }
+}
+
+const MDL_HELM_DOME = [0.144, 1.738, 0.143, 1.79, 0.135, 1.84, 0.115, 1.885, 0.085, 1.922, 0.045, 1.948, 0.001, 1.958];
+const MDL_HELM_ROUND = [0.142, 1.735, 0.142, 1.785, 0.134, 1.835, 0.115, 1.875, 0.085, 1.905, 0.045, 1.922, 0.001, 1.926];
+
+function MDL_aventail(b, mat, r, y, h, back) {
+  b.uv(2.2).m(mat);
+  b.sc(1, 1, 1.06).arc(r, r + 0.025, h, back ? Math.PI - 2.0 : Math.PI - 2.4, back ? 4.0 : 4.8, 0, y, -0.004, 0, 0, 0, 8);
+  b.uv(1);
+}
+
+// Viking torso shell (like MDL_vikingTorso) with explicit radii; mat any material.
+function MDL_vkShell(b, mat, rt, rb, uvk) {
+  b.uv(uvk || 1).m(mat);
+  b.sc(1, 1, 0.58).cyl(rt, rb, 0.4, 0, 1.32, 0, 0, 0, 0, 10, false, MDL_E8);
+  b.sc(1, 1, 0.62).cyl(0.135, rt - 0.004, 0.075, 0, 1.556, 0, 0, 0, 0, 10, false, MDL_E8);
+  b.cyl(0.082, 0.096, 0.04, 0, 1.6, 0, 0, 0, 0, 8);
+  b.uv(1);
+}
+
+// Overlapping scale rows on the torso (bronze Schuppenpanzer).
+function MDL_vkScales(b, mat, rows, y0, dy, rt, rb, n) {
+  b.m(mat);
+  for (let r = 0; r < rows; r++) {
+    const y = y0 - r * dy, f = clamp((y - 1.12) / 0.4, 0, 1), R = lerp(rb, rt, f) + 0.014;
+    for (let i = 0; i < n; i++) {
+      const a = (i + (r & 1 ? 0.5 : 0)) / n * MDL_TAU;
+      const x = Math.sin(a) * R, z = Math.cos(a) * R * 0.58, ry = Math.atan2(0.58 * Math.sin(a), Math.cos(a));
+      b.sc(1.15, 1.35, 0.32).sph(0.034, x, y, z, 0.32, ry, 0, 5, 3);
+    }
+  }
+}
+
+// (final fix: the leather skirt's alternate panels are a mid-brown tint of the leather family — leatherDark merged into the
+// leather family read as two black holes beside the buckle)
+function MDL_tassets(b, back, A, B, T) {
+  for (let i = -2; i <= 2; i++) {
+    const a = i * 0.55 + (back ? Math.PI : 0), dark = (i & 1) !== 0;
+    const x = Math.sin(a) * 0.235, z = Math.cos(a) * 0.235 * 0.68;
+    b.m(dark ? B : A).box(0.11, 0.2 + (dark ? 0 : 0.03), 0.016, x, 0.985 - (dark ? 0 : 0.015), z, 0, a, 0);
+    b.m(T).box(0.03, 0.03, 0.02, x, 0.91, z + (back ? -0.004 : 0.004), 0, a, 0.785);
+  }
+}
+
+const MDL_TUNIC = () => MDL_variant('cloth', 0xe6ecdc, false, 1.5);
+const MDL_TUNIC_DS = () => MDL_variant('cloth', 0xe6ecdc, true, 1.5);
+
+// Sub-mesh: { p: pivot, k: key, s: casts shadow, f: { keep, into }, b(b, T), o: built at the origin (no pivot offset),
+//   ry: mesh rotation y, tag }
+const MDL_VK_SHAPES = {
+  body: {
+    tunic: [
+      { p: 'spine', k: 'torso', s: true, f: { keep: ['cloth'], into: 'cloth' }, b: (b) => {
+        MDL_vikingTorso(b, MDL_TUNIC(), 0.265, 0.197);
+        b.m('leather');
+        b.beam(-0.2, 1.565, 0.1, 0.17, 1.14, 0.125, 0.05, 0.014);
+        b.beam(-0.2, 1.565, -0.1, 0.17, 1.14, -0.125, 0.05, 0.014);
+        b.box(0.05, 0.03, 0.2, -0.2, 1.585, 0);
+        b.box(0.012, 0.1, 0.012, 0, 1.52, 0.152, 0, 0, 0);
+        b.box(0.05, 0.01, 0.012, 0, 1.545, 0.153, 0, 0, 0.5);
+        b.box(0.05, 0.01, 0.012, 0, 1.51, 0.153, 0, 0, -0.5);
+      } },
+      { p: 'hips', k: 'belt', f: { keep: ['leather'], into: 'leather' }, b: (b) => MDL_vikingBelt(b, 0.208, 0.062, false) },
+      { p: 'flapF', k: 'flapF', f: { keep: ['cloth'], into: 'cloth' }, b: (b) => { b.m(MDL_TUNIC_DS()).sc(1, 1, 0.68).arc(0.2, 0.248, 0.27, -1.75, 3.5, 0, 0.965, 0, 0, 0, 0, 6); } },
+      { p: 'flapB', k: 'flapB', f: { keep: ['cloth'], into: 'cloth' }, b: (b) => { b.m(MDL_TUNIC_DS()).sc(1, 1, 0.68).arc(0.2, 0.248, 0.27, Math.PI - 1.75, 3.5, 0, 0.965, 0, 0, 0, 0, 6); } },
+      { p: 'shL', k: 'sleeve', f: { keep: ['cloth'], into: 'cloth' }, b: (b) => { b.m(MDL_TUNIC()).cyl(0.093, 0.086, 0.2, 0.295, 1.42, 0, 0, 0, 0, 7); b.sph(0.096, 0.295, 1.5, 0, 0, 0, 0, 7, 5); } },
+      { p: 'shR', k: 'sleeve', f: { keep: ['cloth'], into: 'cloth' }, same: 'shL' }
+    ],
+    leather: [
+      { p: 'spine', k: 'torso', s: true, f: { keep: ['leather', 'leatherDark'], into: 'leather' }, b: (b, T) => {
+        MDL_vikingTorso(b, 'leather', 0.277, 0.206);
+        b.m('leatherDark');
+        b.sc(1, 1, 0.58).cyl(0.2575, 0.251, 0.035, 0, 1.4, 0, 0, 0, 0, 8, false, MDL_E8);
+        b.sc(1, 1, 0.58).cyl(0.236, 0.2295, 0.035, 0, 1.275, 0, 0, 0, 0, 8, false, MDL_E8);
+        b.sc(1, 1, 0.58).cyl(0.2145, 0.21, 0.03, 0, 1.155, 0, 0, 0, 0, 8, false, MDL_E8);
+        for (const s of [-1, 1]) {
+          b.beam(s * 0.135, 1.6, 0.06, s * 0.115, 1.42, 0.158, 0.06, 0.016);
+          b.beam(s * 0.135, 1.6, -0.06, s * 0.115, 1.42, -0.158, 0.06, 0.016);
+          b.box(0.065, 0.02, 0.13, s * 0.135, 1.6, 0);
+        }
+        b.m('bronze');
+        for (const s of [-1, 1]) {
+          for (let k = 0; k < 3; k++) b.box(0.022, 0.022, 0.014, s * 0.085, 1.34 - k * 0.065, 0.142 - k * 0.006, 0, 0, 0.785);
+          b.box(0.026, 0.026, 0.016, s * 0.12, 1.47, 0.162, 0, 0, 0.785);
+        }
+        b.m(MDL_TUNIC()).cyl(0.086, 0.1, 0.03, 0, 1.612, 0, 0, 0, 0, 8);
+      } },
+      { p: 'hips', k: 'belt', f: { keep: ['leather'], into: 'leather' }, b: (b) => MDL_vikingBelt(b, 0.215, 0.075, true) },
+      { p: 'flapF', k: 'flapF', f: { keep: ['cloth', 'leather'], into: 'leather' }, b: (b) => { b.m(MDL_TUNIC_DS()).sc(1, 1, 0.68).arc(0.2, 0.235, 0.2, -1.75, 3.5, 0, 1.0, 0, 0, 0, 0, 6); MDL_tassets(b, false, 'leather', MDL_variant('leather', 0xc89f78), 'bronze'); } },
+      { p: 'flapB', k: 'flapB', f: { keep: ['cloth', 'leather'], into: 'leather' }, b: (b) => { b.m(MDL_TUNIC_DS()).sc(1, 1, 0.68).arc(0.2, 0.235, 0.2, Math.PI - 1.75, 3.5, 0, 1.0, 0, 0, 0, 0, 6); MDL_tassets(b, true, 'leather', MDL_variant('leather', 0xc89f78), 'bronze'); } },
+      { p: 'shL', k: 'sleeve', f: { keep: ['leather'], into: 'leather' }, b: (b) => {
+        b.m(MDL_TUNIC()).cyl(0.09, 0.084, 0.2, 0.295, 1.41, 0, 0, 0, 0, 7);
+        b.m('leatherDark').sc(1.08, 0.72, 1.12).sph(0.108, 0.3, 1.505, 0, 0, 0, 0, 7, 5);
+        b.m('leather').cyl(0.104, 0.1, 0.07, 0.297, 1.435, 0, 0, 0, 0, 7);
+        b.m('bronze').sph(0.016, 0.295, 1.52, 0.108, 0, 0, 0, 5, 4);
+      } },
+      { p: 'shR', k: 'sleeve', same: 'shL' }
+    ],
+    fur: [
+      { p: 'spine', k: 'torso', s: true, f: { keep: ['fur', 'furGrey'], into: 'fur' }, b: (b) => {
+        MDL_vikingTorso(b, 'fur', 0.287, 0.216);
+        b.m('furGrey');
+        b.sc(1, 0.42, 0.72).sph(0.31, 0, 1.56, -0.012, 0, 0, 0, 9, 5);
+        for (let i = 0; i < 8; i++) {
+          const a = i / 8 * MDL_TAU + 0.39;
+          b.sc(1.1, 0.85, 1).sph(0.085, Math.sin(a) * 0.17, 1.6 - Math.abs(Math.sin(a)) * 0.025, Math.cos(a) * 0.12 - 0.01, 0, a, 0, 6, 4);
+        }
+        b.cone(0.07, 0.2, 0.1, 1.47, 0.155, Math.PI, 0, -0.2, 5);
+        b.cone(0.07, 0.2, -0.1, 1.47, 0.155, Math.PI, 0, 0.2, 5);
+        b.m('leather');
+        b.beam(-0.19, 1.5, 0.165, 0.16, 1.15, 0.136, 0.045, 0.016);
+        b.beam(0.19, 1.5, 0.165, -0.16, 1.15, 0.136, 0.045, 0.016);
+        b.m('bronze').cyl(0.042, 0.042, 0.022, 0, 1.325, 0.166, MDL_HPI, 0, 0, 8);
+        b.cyl(0.02, 0.02, 0.03, 0, 1.325, 0.17, MDL_HPI, 0, 0, 6);
+      } },
+      { p: 'hips', k: 'belt', f: { keep: ['leather'], into: 'leather' }, b: (b) => MDL_vikingBelt(b, 0.224, 0.07, true) },
+      { p: 'flapF', k: 'flapF', f: { keep: ['fur'], into: 'fur' }, b: (b) => MDL_furKilt(b, false) },
+      { p: 'flapB', k: 'flapB', f: { keep: ['fur'], into: 'fur' }, b: (b) => MDL_furKilt(b, true) },
+      { p: 'shL', k: 'sleeve', f: { keep: ['furGrey', 'fur'], into: 'furGrey' }, b: (b) => {
+        b.m('furGrey').sc(1.12, 0.92, 1.18).sph(0.128, 0.305, 1.5, 0, 0, 0, 0, 7, 5);
+        b.cone(0.06, 0.16, 0.355, 1.4, 0.02, Math.PI, 0, 0.3, 5);
+        b.cone(0.055, 0.15, 0.3, 1.39, 0.085, Math.PI - 0.3, 0, 0.05, 5);
+        b.cone(0.055, 0.15, 0.3, 1.39, -0.085, Math.PI + 0.3, 0, 0.05, 5);
+        b.m('fur').cyl(0.092, 0.086, 0.14, 0.295, 1.36, 0, 0, 0, 0, 7);
+      } },
+      { p: 'shR', k: 'sleeve', same: 'shL' },
+      { p: 'cape', k: 'cape', s: true, tag: 'furCape', f: { keep: ['fur', 'furGrey'], into: 'fur' }, b: (b) => {
+        b.m(MDL_variant('fur', null, true)).uv(1.2).sheet(6, 5, (u, v, out) => {
+          const w = lerp(0.58, 0.8, v), x = (u - 0.5) * w, c = 1 - (2 * u - 1) * (2 * u - 1);
+          const jag = v === 1 ? ((Math.round(u * 6) & 1) ? 0.07 : 0) : 0;
+          out.set(x, 1.56 - v * 0.98 + jag, -0.135 - v * 0.07 - c * 0.07 * (0.4 + v));
+        }, 1, 1.4);
+        b.uv(1).m('furGrey').sc(1, 0.6, 0.5).sph(0.2, 0, 1.56, -0.13, 0, 0, 0, 7, 4);
+      } }
+    ],
+    mail: [
+      { p: 'spine', k: 'torso', s: true, f: { keep: ['chainmail', 'leather'], into: 'chainmail' }, b: (b, T) => {
+        MDL_vkShell(b, T.mail, 0.277, 0.208, 2.2);
+        b.m('leather');
+        b.beam(-0.2, 1.57, 0.105, 0.18, 1.15, 0.13, 0.055, 0.016);
+        b.beam(-0.2, 1.57, -0.105, 0.18, 1.15, -0.13, 0.055, 0.016);
+        b.box(0.055, 0.03, 0.21, -0.2, 1.59, 0);
+        b.m('bronze').cyl(0.04, 0.04, 0.02, -0.03, 1.375, 0.158, MDL_HPI, 0, 0, 8);
+        b.sph(0.016, -0.03, 1.375, 0.168, 0, 0, 0, 5, 4);
+        b.m(T.main);
+        for (const s of [-1, 1]) b.sc(1.1, 0.5, 1.2).dome(0.1, s * 0.275, 1.545, 0, 0, 0, -s * 0.5, 7, 3);
+      } },
+      { p: 'hips', k: 'belt', f: { keep: ['leather'], into: 'leather' }, b: (b) => MDL_vikingBelt(b, 0.218, 0.085, true) },
+      { p: 'flapF', k: 'flapF', f: { keep: ['chainmail'], into: 'chainmail' }, b: (b, T) => { b.uv(2.2).m(T.mailDS).sc(1, 1, 0.68).arc(0.208, 0.268, 0.4, -1.75, 3.5, 0, 0.9, 0, 0, 0, 0, 6); } },
+      { p: 'flapB', k: 'flapB', f: { keep: ['chainmail'], into: 'chainmail' }, b: (b, T) => { b.uv(2.2).m(T.mailDS).sc(1, 1, 0.68).arc(0.208, 0.268, 0.4, Math.PI - 1.75, 3.5, 0, 0.9, 0, 0, 0, 0, 6); } },
+      { p: 'shL', k: 'sleeve', f: { keep: ['chainmail'], into: 'chainmail' }, b: (b, T) => {
+        b.uv(2.2).m(T.mail).cyl(0.097, 0.088, 0.28, 0.295, 1.385, 0, 0, 0, 0, 7);
+        b.sph(0.1, 0.295, 1.5, 0, 0, 0, 0, 7, 5);
+        b.uv(1).m('leather').ring(0.09, 0.01, 0.295, 1.25, 0, 0, 0, 0, 8, 4);
+      } },
+      { p: 'shR', k: 'sleeve', same: 'shL' }
+    ],
+    scale: [
+      { p: 'spine', k: 'torso', s: true, f: { keep: ['bronze', 'leatherDark'], into: 'bronze' }, b: (b, T) => {
+        MDL_vkShell(b, T.alt, 0.27, 0.203);
+        MDL_vkScales(b, T.main, 7, 1.5, 0.056, 0.27, 0.203, 18);
+        b.m(T.main);
+        b.sc(1, 1, 0.62).cyl(0.142, 0.268, 0.07, 0, 1.556, 0, 0, 0, 0, 10, false, MDL_E8);        // bronze collar plate
+        b.m(T.trim);
+        b.sc(1, 1, 0.62).ring(0.205, 0.012, 0, 1.528, 0, 0, 0, 0, 14, 3);
+        b.sc(1, 1, 0.6).ring(0.215, 0.01, 0, 1.13, 0, 0, 0, 0, 14, 3);
+        b.cyl(0.03, 0.03, 0.02, 0, 1.43, 0.168, MDL_HPI, 0, 0, 8);
+        b.m(T.alt);
+        for (const s of [-1, 1]) b.box(0.07, 0.02, 0.24, s * 0.15, 1.6, 0);
+      } },
+      { p: 'hips', k: 'belt', f: { keep: ['leatherDark'], into: 'leatherDark' }, b: (b, T) => {
+        b.m(T.alt).sc(1, 1, 0.66).cyl(0.222, 0.222, 0.085, 0, 1.115, 0, 0, 0, 0, 10, false, MDL_E8);
+        b.m(T.main);
+        for (let i = 0; i < 10; i++) { const a = i / 10 * MDL_TAU; b.box(0.04, 0.05, 0.012, Math.sin(a) * 0.224, 1.115, Math.cos(a) * 0.224 * 0.66, 0, a, 0); }
+        b.m(T.trim).box(0.09, 0.08, 0.02, 0, 1.115, 0.152);
+      } },
+      { p: 'flapF', k: 'flapF', f: { keep: ['bronze', 'leatherDark'], into: 'bronze' }, b: (b, T) => MDL_lamellar(b, T, false) },
+      { p: 'flapB', k: 'flapB', f: { keep: ['bronze', 'leatherDark'], into: 'bronze' }, b: (b, T) => MDL_lamellar(b, T, true) },
+      { p: 'shL', k: 'sleeve', f: { keep: ['bronze'], into: 'bronze' }, b: (b, T) => {
+        b.m(T.alt).cyl(0.094, 0.086, 0.2, 0.295, 1.41, 0, 0, 0, 0, 7);
+        b.m(T.main);
+        for (let k = 0; k < 3; k++) b.sc(1.1, 0.55, 1.15).dome(0.122 - k * 0.006, 0.302, 1.53 - k * 0.055, 0, 0, 0, 0, 9, 3);
+        b.m(T.trim).sc(1.1, 1, 1.15).ring(0.12, 0.008, 0.302, 1.42, 0, 0, 0, 0, 10, 3);
+      } },
+      { p: 'shR', k: 'sleeve', same: 'shL' }
+    ],
+    plate: [
+      { p: 'spine', k: 'torso', s: true, f: { keep: ['iron', 'chainmail'], into: 'iron' }, b: (b, T) => {
+        MDL_vkShell(b, T.mail, 0.274, 0.206, 2.2);
+        b.m(T.main);
+        b.sc(1, 1, 0.62).arc(0.296, 0.236, 0.31, -1.42, 2.84, 0, 1.385, 0, 0, 0, 0, 9);          // breastplate
+        b.sc(1, 1, 0.6).arc(0.288, 0.232, 0.3, Math.PI - 1.3, 2.6, 0, 1.39, 0, 0, 0, 0, 7);      // backplate
+        b.beam(0, 1.235, 0.15, 0, 1.53, 0.188, 0.022, 0.016);                                   // ridge
+        for (let k = 0; k < 3; k++) b.sc(1, 1, 0.62).arc(0.238 - k * 0.008, 0.232 - k * 0.008, 0.045, -1.5, 3.0, 0, 1.205 - k * 0.04, 0.004, 0, 0, 0, 8);   // fauld lames
+        b.sc(1, 1, 0.75).cyl(0.118, 0.152, 0.07, 0, 1.585, 0, 0, 0, 0, 10);                     // gorget
+        b.m(T.trim);
+        b.sc(1, 1, 0.62).arc(0.298, 0.298, 0.014, -1.42, 2.84, 0, 1.535, 0, 0, 0, 0, 9);
+        b.sc(1, 1, 0.75).ring(0.152, 0.009, 0, 1.553, 0, 0, 0, 0, 12, 3);
+        for (const s of [-1, 1]) for (let k = 0; k < 4; k++) b.sph(0.011, s * (0.08 + k * 0.045), 1.5 - k * 0.012, 0.18 - k * 0.012, 0, 0, 0, 4, 3);
+        b.m(T.alt);
+        for (const s of [-1, 1]) b.box(0.035, 0.18, 0.02, s * 0.24, 1.36, 0.06, 0, 0, s * 0.12);
+      } },
+      { p: 'hips', k: 'belt', f: { keep: ['leatherDark'], into: 'leatherDark' }, b: (b, T) => {
+        b.m(T.alt).sc(1, 1, 0.66).cyl(0.22, 0.22, 0.07, 0, 1.115, 0, 0, 0, 0, 10, false, MDL_E8);
+        b.m(T.trim).box(0.085, 0.075, 0.02, 0, 1.115, 0.15);
+        b.m(T.main);
+        for (const s of [-1, 1]) b.box(0.05, 0.05, 0.014, s * 0.12, 1.115, 0.132, 0, s * 0.45, 0);
+      } },
+      { p: 'flapF', k: 'flapF', f: { keep: ['iron', 'chainmail'], into: 'iron' }, b: (b, T) => MDL_tassetPlates(b, T, false) },
+      { p: 'flapB', k: 'flapB', f: { keep: ['iron', 'chainmail'], into: 'iron' }, b: (b, T) => MDL_tassetPlates(b, T, true) },
+      { p: 'shL', k: 'sleeve', f: { keep: ['iron', 'chainmail'], into: 'iron' }, b: (b, T) => {
+        b.uv(2.2).m(T.mail).cyl(0.097, 0.088, 0.24, 0.295, 1.39, 0, 0, 0, 0, 7);
+        b.uv(1).m(T.main);
+        b.sc(1.12, 0.62, 1.2).dome(0.135, 0.305, 1.535, 0, 0, 0, -0.12, 10, 4);
+        for (let k = 0; k < 3; k++) b.sc(1.1, 1, 1.18).arc(0.128 - k * 0.006, 0.134 - k * 0.006, 0.05, -2.2, 4.4, 0.305, 1.49 - k * 0.042, 0, 0, MDL_HPI, 0, 8);
+        b.cyl(0.098, 0.092, 0.11, 0.295, 1.29, 0, 0, 0, 0, 8);
+        b.m(T.trim).sc(1.12, 0.62, 1.2).ring(0.136, 0.008, 0.305, 1.535, 0, 0, 0, -0.12, 12, 3);
+        b.ring(0.099, 0.006, 0.295, 1.235, 0, 0, 0, 0, 10, 3);
+      } },
+      { p: 'shR', k: 'sleeve', same: 'shL' }
+    ],
+    runemail: [
+      { p: 'spine', k: 'torso', s: true, f: { keep: ['chainmail', 'iron'], into: 'chainmail' }, b: (b, T) => {
+        MDL_vkShell(b, T.mail, 0.276, 0.207, 2.2);
+        b.m(T.main);
+        b.sc(1, 1, 0.62).arc(0.29, 0.25, 0.2, -1.05, 2.1, 0, 1.43, 0, 0, 0, 0, 8);             // chest plate
+        b.sc(1, 1, 0.75).cyl(0.116, 0.148, 0.06, 0, 1.585, 0, 0, 0, 0, 10);
+        b.m(T.alt);
+        for (const s of [-1, 1]) {
+          b.beam(s * 0.14, 1.6, 0.06, s * 0.17, 1.33, 0.155, 0.045, 0.014);
+          b.beam(s * 0.14, 1.6, -0.06, s * 0.17, 1.33, -0.155, 0.045, 0.014);
+        }
+        b.m(T.trim);
+        b.sc(1, 1, 0.62).arc(0.292, 0.292, 0.012, -1.05, 2.1, 0, 1.53, 0, 0, 0, 0, 8);
+        b.sc(1, 1, 0.62).arc(0.254, 0.254, 0.012, -1.05, 2.1, 0, 1.33, 0, 0, 0, 0, 8);
+        if (T.glow) {
+          b.m(T.glow);
+          MDL_vpRune(b, 6, 0, 1.36, 0.177, 0.13, 0.013, 0.01);
+          for (const s of [-1, 1]) { MDL_vpRune(b, s > 0 ? 2 : 9, s * 0.115, 1.38, 0.163, 0.08, 0.01, 0.01); }
+          b.sc(1, 1, 0.6).ring(0.236, 0.006, 0, 1.17, 0, 0, 0, 0, 16, 3);
+        }
+      } },
+      { p: 'hips', k: 'belt', f: { keep: ['leatherDark'], into: 'leatherDark' }, b: (b, T) => {
+        b.m(T.alt).sc(1, 1, 0.66).cyl(0.22, 0.22, 0.075, 0, 1.115, 0, 0, 0, 0, 10, false, MDL_E8);
+        b.m(T.trim).box(0.09, 0.08, 0.02, 0, 1.115, 0.15);
+        if (T.glow) { b.m(T.glow); MDL_vpRune(b, 4, 0, 1.085, 0.162, 0.06, 0.008, 0.008); }
+      } },
+      { p: 'flapF', k: 'flapF', f: { keep: ['chainmail'], into: 'chainmail' }, b: (b, T) => MDL_runeSkirt(b, T, false) },
+      { p: 'flapB', k: 'flapB', f: { keep: ['chainmail'], into: 'chainmail' }, b: (b, T) => MDL_runeSkirt(b, T, true) },
+      { p: 'shL', k: 'sleeve', f: { keep: ['iron', 'chainmail'], into: 'iron' }, b: (b, T) => {
+        b.uv(2.2).m(T.mail).cyl(0.097, 0.088, 0.26, 0.295, 1.39, 0, 0, 0, 0, 7);
+        b.uv(1).m(T.main);
+        b.sc(1.1, 0.6, 1.18).dome(0.13, 0.305, 1.53, 0, 0, 0, -0.1, 10, 4);
+        b.sc(1.1, 1, 1.18).arc(0.128, 0.132, 0.06, -2.2, 4.4, 0.305, 1.48, 0, 0, MDL_HPI, 0, 8);
+        b.m(T.trim).sc(1.1, 0.6, 1.18).ring(0.131, 0.007, 0.305, 1.53, 0, 0, 0, -0.1, 12, 3);
+        if (T.glow) { b.m(T.glow); b.push(0.43, 1.5, 0, 0, MDL_HPI, 0); MDL_vpRune(b, 1, 0, -0.04, 0, 0.08, 0.01, 0.01); b.pop(); }
+      } },
+      { p: 'shR', k: 'sleeveR', f: { keep: ['iron', 'chainmail'], into: 'iron' }, b: (b, T) => {
+        b.uv(2.2).m(T.mail).cyl(0.097, 0.088, 0.26, -0.295, 1.39, 0, 0, 0, 0, 7);
+        b.uv(1).m(T.main);
+        b.sc(1.1, 0.6, 1.18).dome(0.13, -0.305, 1.53, 0, 0, 0, 0.1, 10, 4);
+        b.sc(1.1, 1, 1.18).arc(0.128, 0.132, 0.06, -2.2, 4.4, -0.305, 1.48, 0, 0, -MDL_HPI, 0, 8);
+        b.m(T.trim).sc(1.1, 0.6, 1.18).ring(0.131, 0.007, -0.305, 1.53, 0, 0, 0, 0.1, 12, 3);
+        if (T.glow) { b.m(T.glow); b.push(-0.43, 1.5, 0, 0, -MDL_HPI, 0); MDL_vpRune(b, 1, 0, -0.04, 0, 0.08, 0.01, 0.01); b.pop(); }
+      } }
+    ]
+  },
+
+  head: {
+    cap: [{ p: 'neck', k: 'cap', s: false, f: { keep: ['leather', 'furGrey', 'fur'], into: 'leather' }, b: (b, T) => {
+      b.m(T.tier === 'fur' ? T.alt : T.main).sc(1.03, 1.0, 1.09).dome(0.136, 0, 1.775, 0.004, -0.1, 0, 0, 10, 4);
+      b.m(T.tier === 'fur' ? T.main : T.fur).sc(1.0, 1, 1.09).ring(0.14, 0.026, 0, 1.765, 0.006, -0.1, 0, 0, 14, 5);    // fur brim
+      b.m(T.tier === 'fur' ? T.alt : T.main);
+      for (const s of [-1, 1]) b.sc(1, 1, 1).box(0.022, 0.1, 0.075, s * 0.136, 1.705, 0.0, 0, 0, s * 0.12);           // ear flaps
+      b.m(T.alt);
+      b.tube(MDL_profBand(MDL_HELM_ROUND, 0, 1.03, 1.09, 0.004, 0.004, 0.008, 2, 14), 4, 2, true);
+      b.tube(MDL_profBand(MDL_HELM_ROUND, Math.PI, 1.03, 1.09, 0.004, 0.004, 0.008, 2, 14), 4, 2, true);
+      b.m(T.trim);
+      for (let i = 1; i < 6; i++) b.sph(0.009, 0, MDL_HELM_ROUND[i * 2 + 1] + 0.004, 0.004 + MDL_HELM_ROUND[i * 2] * 1.09 + 0.006, 0, 0, 0, 4, 3);
+      b.sph(0.016, 0, 1.935, 0.004, 0, 0, 0, 5, 4);
+    } }],
+    spangen: [{ p: 'neck', k: 'spangen', s: false, f: { keep: ['bronze', 'chainmail'], into: 'bronze' }, b: (b, T) => {
+      b.m(T.main).sc(1.0, 1.0, 1.09).lathe(MDL_HELM_DOME, 10, 0, 0, 0.004);
+      b.m(T.trim);
+      for (let k = 0; k < 4; k++) b.tube(MDL_profBand(MDL_HELM_DOME, k * MDL_HPI + 0.785, 1.0, 1.09, 0.004, 0.006, 0.013, 0, 12), 4, 2, true);
+      b.sc(1.0, 1, 1.09).ring(0.147, 0.016, 0, 1.748, 0.004, 0, 0, 0, 14, 4);
+      b.sph(0.018, 0, 1.962, 0.004, 0, 0, 0, 5, 4);
+      for (let i = 0; i < 10; i++) { const a = i / 10 * MDL_TAU; b.sph(0.008, Math.sin(a) * 0.152, 1.748, 0.004 + Math.cos(a) * 0.166, 0, 0, 0, 4, 3); }
+      b.m(T.main).box(0.028, 0.11, 0.014, 0, 1.70, 0.164, -0.1, 0, 0);
+      MDL_aventail(b, T.mailDS, 0.142, 1.68, 0.16, true);
+    } }],
+    nasal: [{ p: 'neck', k: 'nasal', s: false, f: { keep: ['iron', 'chainmail'], into: 'iron' }, b: (b, T) => {
+      b.m(T.main);
+      b.sc(1.0, 1.1, 1.09).dome(0.138, 0, 1.785, 0.004, -0.1, 0, 0, 10, 4);
+      b.box(0.026, 0.115, 0.014, 0, 1.742, 0.152, -0.08, 0, 0);
+      b.box(0.02, 0.085, 0.07, 0.132, 1.745, 0.06, 0, 0, -0.08);
+      b.box(0.02, 0.085, 0.07, -0.132, 1.745, 0.06, 0, 0, 0.08);
+      b.m(T.trim);
+      b.sc(1.0, 1, 1.09).cyl(0.141, 0.141, 0.034, 0, 1.79, 0.004, -0.1, 0, 0, 10, true);
+      b.tube([0, 1.8, 0.153, 0.012, 0, 1.895, 0.11, 0.013, 0, 1.94, 0.0, 0.014, 0, 1.895, -0.11, 0.013, 0, 1.8, -0.15, 0.012], 4, 3, true);
+      b.sph(0.02, 0, 1.955, 0, 0, 0, 0, 5, 4);
+      b.uv(2.2).m(T.mailDS);
+      b.sc(1, 1, 1.06).arc(0.138, 0.16, 0.15, Math.PI - 2.0, 4.0, 0, 1.71, -0.004, 0, 0, 0, 7);
+      b.uv(1);
+    } }],
+    closed: [{ p: 'neck', k: 'closed', s: false, f: { keep: ['iron'], into: 'iron' }, b: (b, T) => {
+      b.m(T.main).sc(1.0, 1.0, 1.09).lathe(MDL_HELM_ROUND, 12, 0, 0, 0.004);
+      b.sc(1, 1, 1.09).arc(0.146, 0.15, 0.16, -1.15, 2.3, 0, 1.66, 0.004, 0, 0, 0, 8);            // face plate
+      for (const s of [-1, 1]) b.sc(1, 1, 1).box(0.018, 0.13, 0.11, s * 0.142, 1.675, 0.045, 0, s * 0.12, s * 0.06);   // cheek guards
+      b.sc(1, 1, 1.09).arc(0.148, 0.17, 0.11, Math.PI - 1.5, 3.0, 0, 1.69, 0.004, 0, 0, 0, 8);   // neck guard, flared
+      b.m(Mats.get('black'));
+      for (const s of [-1, 1]) b.box(0.05, 0.014, 0.02, s * 0.045, 1.77, 0.158, 0, s * 0.3, 0);   // eye slits
+      for (let i = 0; i < 4; i++) for (const s of [-1, 1]) b.sph(0.005, s * (0.02 + i * 0.016), 1.705, 0.161, 0, 0, 0, 4, 3);  // breaths
+      b.m(T.trim);
+      b.tube(MDL_profBand(MDL_HELM_ROUND, 0, 1.0, 1.09, 0.004, 0.006, 0.012, 0, 14), 4, 2, true);
+      b.tube(MDL_profBand(MDL_HELM_ROUND, Math.PI, 1.0, 1.09, 0.004, 0.006, 0.012, 0, 14), 4, 2, true);
+      b.sc(1, 1, 1.09).ring(0.147, 0.011, 0, 1.738, 0.004, 0, 0, 0, 14, 3);
+      for (const s of [-1, 1]) for (let k = 0; k < 3; k++) b.sph(0.008, s * 0.152, 1.725 - k * 0.04, 0.07, 0, 0, 0, 4, 3);
+    } }],
+    rune: [{ p: 'neck', k: 'runehelm', s: false, f: { keep: ['iron', 'chainmail'], into: 'iron' }, b: (b, T) => {
+      b.m(T.main).sc(1.0, 1.04, 1.09).lathe(MDL_HELM_DOME, 12, 0, 0, 0.004);
+      for (const s of [-1, 1]) {                                                         // spectacle guard (Gjermundbu)
+        b.sc(1, 0.8, 0.5).ring(0.034, 0.009, s * 0.046, 1.775, 0.152, MDL_HPI, 0, 0, 10, 3);
+        b.box(0.024, 0.02, 0.05, s * 0.098, 1.79, 0.13, 0, s * 0.5, 0);
+      }
+      b.box(0.022, 0.07, 0.014, 0, 1.74, 0.158, -0.08, 0, 0);
+      b.m(T.trim);
+      b.tube(MDL_profBand(MDL_HELM_DOME, 0, 1.0, 1.09, 0.004, 0.006, 0.012, 0, 14), 4, 2, true);
+      b.tube(MDL_profBand(MDL_HELM_DOME, Math.PI, 1.0, 1.09, 0.004, 0.006, 0.012, 0, 14), 4, 2, true);
+      b.tube(MDL_profBand(MDL_HELM_DOME, MDL_HPI, 1.0, 1.09, 0.004, 0.006, 0.012, 0, 14), 4, 2, true);
+      b.tube(MDL_profBand(MDL_HELM_DOME, -MDL_HPI, 1.0, 1.09, 0.004, 0.006, 0.012, 0, 14), 4, 2, true);
+      b.sc(1, 1, 1.09).cyl(0.149, 0.149, 0.036, 0, 1.76, 0.004, 0, 0, 0, 14, true);
+      b.sph(0.02, 0, 1.966, 0.004, 0, 0, 0, 5, 4);
+      if (T.glow) {
+        b.m(T.glow);
+        for (let i = -2; i <= 2; i++) {
+          const a = i * 0.42, x = Math.sin(a) * 0.152, z = 0.004 + Math.cos(a) * 0.166;
+          b.push(x, 1.746, z + 0.006, 0, a, 0); MDL_vpRune(b, i + 5, 0, 0, 0, 0.03, 0.005, 0.006); b.pop();
+        }
+      }
+      MDL_aventail(b, T.mailDS, 0.144, 1.68, 0.16, true);
+    } }],
+    jarl: [{ p: 'neck', k: 'jarl', s: false, f: { keep: ['iron', 'gold'], into: 'iron' }, b: (b, T) => {
+      b.m(T.main).sc(1.0, 1.04, 1.09).lathe(MDL_HELM_ROUND, 12, 0, 0, 0.004);
+      for (const s of [-1, 1]) {
+        b.m(T.trim).sc(1, 0.82, 0.5).ring(0.036, 0.011, s * 0.046, 1.775, 0.152, MDL_HPI, 0, 0, 10, 3);
+        b.m(T.main).sc(1, 1, 1).box(0.02, 0.11, 0.09, s * 0.145, 1.69, 0.05, 0, s * 0.12, s * 0.05);  // cheek plates
+      }
+      b.m(T.trim);
+      for (let k = 0; k < 4; k++) b.tube(MDL_profBand(MDL_HELM_ROUND, k * MDL_HPI, 1.0, 1.09, 0.004, 0.007, 0.016, 0, 14), 4, 2, true);
+      b.sc(1, 1, 1.09).cyl(0.15, 0.15, 0.042, 0, 1.755, 0.004, 0, 0, 0, 14, true);
+      b.box(0.026, 0.08, 0.016, 0, 1.735, 0.16, -0.08, 0, 0);
+      // golden boar crest (Sutton-Hoo style)
+      b.sc(0.6, 0.62, 1.35).sph(0.04, 0, 1.97, 0.0, 0, 0, 0, 7, 5);
+      b.cone(0.016, 0.04, 0, 1.968, 0.06, MDL_HPI, 0, 0, 5);
+      for (const s of [-1, 1]) b.cone(0.006, 0.03, s * 0.012, 1.958, 0.07, MDL_HPI - 0.6, 0, 0, 4);
+      b.limb(0, 1.94, 0.0, 0, 1.97, 0, 0.012, 0.012, 5);
+      if (T.glow) {
+        b.m(T.glow);
+        for (let i = -3; i <= 3; i++) {
+          const a = i * 0.36, x = Math.sin(a) * 0.153, z = 0.004 + Math.cos(a) * 0.167;
+          b.push(x, 1.742, z + 0.008, 0, a, 0); MDL_vpRune(b, i + 8, 0, 0, 0, 0.026, 0.005, 0.006); b.pop();
+        }
+      }
+      MDL_aventail(b, T.mailDS, 0.146, 1.68, 0.17, true);
+    } }]
+  },
+
+  legs: {
+    leggings: [
+      { p: 'hipL', k: 'legThigh', f: { keep: ['leather', 'fur'], into: 'leather' }, b: (b, T) => {
+        const M = T.tier === 'fur' ? Mats.get('leather') : T.main;
+        b.m(M).limb(0.11, 0.985, 0, 0.11, 0.56, 0, 0.12, 0.092, 9);
+        b.m(T.alt);
+        for (let k = 0; k < 4; k++) {                                                   // criss-cross straps
+          const y = 0.92 - k * 0.1;
+          b.ring(lerp(0.12, 0.094, (0.985 - y) / 0.43) + 0.004, 0.007, 0.11, y, 0, 0.32, 0, 0, 10, 3);
+          b.ring(lerp(0.12, 0.094, (0.985 - y + 0.05) / 0.43) + 0.004, 0.007, 0.11, y - 0.05, 0, -0.32, 0, 0, 10, 3);
+        }
+        if (T.tier === 'fur') { b.m(T.main).ring(0.122, 0.024, 0.11, 0.975, 0, 0, 0, 0, 10, 4); }
+        b.m(T.trim);
+        for (let k = 0; k < 3; k++) b.sph(0.01, 0.11, 0.9 - k * 0.11, 0.105 - k * 0.006, 0, 0, 0, 4, 3);
+      } },
+      { p: 'hipR', k: 'legThigh', same: 'hipL' },
+      { p: 'knL', k: 'legShin', f: { keep: ['leather', 'fur'], into: 'leather' }, b: (b, T) => {
+        const M = T.tier === 'fur' ? Mats.get('leather') : T.main;
+        b.m(M).limb(0.11, 0.53, 0, 0.11, 0.325, 0, 0.088, 0.077, 9);
+        b.sc(1.1, 1, 0.8).sph(0.06, 0.11, 0.53, 0.05, 0, 0, 0, 7, 5);                     // knee pad
+        b.m(T.alt);
+        for (let k = 0; k < 3; k++) b.ring(0.084 - k * 0.003, 0.007, 0.11, 0.48 - k * 0.06, 0, (k & 1) ? 0.3 : -0.3, 0, 0, 10, 3);
+        b.m(T.trim).sph(0.012, 0.11, 0.53, 0.1, 0, 0, 0, 4, 3);
+      } },
+      { p: 'knR', k: 'legShin', same: 'knL' }
+    ],
+    greaves: [
+      { p: 'hipL', k: 'grvThigh', f: { keep: [], into: '$main' }, b: (b, T) => {
+        b.m(T.main);
+        b.arc(0.126, 0.104, 0.36, -1.6, 3.2, 0.11, 0.79, 0.004, 0, 0, 0, 9, true);           // cuisse
+        b.arc(0.128, 0.126, 0.05, -1.65, 3.3, 0.11, 0.955, 0.004, 0, 0, 0, 9, true);
+        b.m(T.alt);
+        for (const y of [0.9, 0.68]) b.ring(lerp(0.118, 0.096, (0.985 - y) / 0.43), 0.009, 0.11, y, 0, 0, 0, 0, 10, 3);
+        b.m(T.trim);
+        b.arc(0.129, 0.129, 0.012, -1.6, 3.2, 0.11, 0.98, 0.004, 0, 0, 0, 9, false);
+        b.arc(0.106, 0.106, 0.012, -1.6, 3.2, 0.11, 0.61, 0.004, 0, 0, 0, 9, false);
+        if (T.glow) { b.m(T.glow); b.beam(0.11, 0.66, 0.112, 0.11, 0.93, 0.13, 0.008, 0.006); }
+      } },
+      { p: 'hipR', k: 'grvThigh', same: 'hipL' },
+      { p: 'knL', k: 'grvShin', f: { keep: [], into: '$main' }, b: (b, T) => {
+        b.m(T.main);
+        b.sc(1.15, 1, 1).dome(0.07, 0.11, 0.52, 0.045, MDL_HPI - 0.15, 0, 0, 8, 3);         // poleyn
+        for (const s of [-1, 1]) b.sc(0.4, 1, 1).sph(0.05, 0.11 + s * 0.072, 0.52, 0.02, 0, 0, 0, 6, 4);
+        b.arc(0.093, 0.082, 0.19, -1.7, 3.4, 0.11, 0.405, 0.004, 0, 0, 0, 9, true);          // greave
+        b.m(T.alt);
+        b.ring(0.084, 0.008, 0.11, 0.36, 0, 0, 0, 0, 10, 3);
+        b.m(T.trim);
+        b.arc(0.095, 0.095, 0.011, -1.7, 3.4, 0.11, 0.497, 0.004, 0, 0, 0, 9, false);
+        b.arc(0.084, 0.084, 0.011, -1.7, 3.4, 0.11, 0.312, 0.004, 0, 0, 0, 9, false);
+        b.sph(0.012, 0.11, 0.535, 0.112, 0, 0, 0, 4, 3);
+        if (T.glow) { b.m(T.glow); MDL_vpRune(b, 3, 0.11, 0.35, 0.093, 0.1, 0.01, 0.008); }
+      } },
+      { p: 'knR', k: 'grvShin', same: 'knL' }
+    ]
+  },
+
+  feet: {
+    boots: [
+      { p: 'knL', k: 'boot', f: { keep: ['leather', 'fur', 'furGrey'], into: 'leather' }, b: (b, T) => {
+        const M = T.tier === 'fur' ? Mats.get('leather') : T.main;
+        b.m(M).limb(0.11, 0.335, 0, 0.11, 0.07, 0, 0.083, 0.076, 9);
+        b.taper(0.118, 0.11, 0.1, 0.066, 0.29, 0.11, 0.058, 0.062, MDL_HPI, 0, 0);
+        b.m(T.alt).box(0.118, 0.026, 0.3, 0.11, 0.013, 0.06);
+        b.m(T.tier === 'fur' ? T.main : T.fur).ring(0.087, 0.022, 0.11, 0.33, 0, 0, 0, 0, 10, 4);   // fur cuff
+        b.m(T.alt);
+        for (let k = 0; k < 3; k++) b.ring(0.082 - k * 0.002, 0.006, 0.11, 0.26 - k * 0.06, 0, 0, 0, 0, 10, 3);
+        b.m(T.trim);
+        for (let k = 0; k < 3; k++) b.sph(0.009, 0.11, 0.26 - k * 0.06, 0.084, 0, 0, 0, 4, 3);
+      } },
+      { p: 'knR', k: 'boot', same: 'knL' }
+    ],
+    sabatons: [
+      { p: 'knL', k: 'sabaton', f: { keep: [], into: '$main' }, b: (b, T) => {
+        b.m(T.main);
+        b.arc(0.087, 0.08, 0.2, -1.8, 3.6, 0.11, 0.22, 0.004, 0, 0, 0, 9, true);             // ankle plate
+        for (let k = 0; k < 4; k++) b.sc(1, 0.75, 1).arc(0.066 - k * 0.002, 0.066 - k * 0.002, 0.075, -MDL_HPI, Math.PI, 0.11, 0.055, 0.02 + k * 0.058, MDL_HPI, 0, 0, 8, true);  // lames
+        b.sc(1, 0.6, 1.2).dome(0.058, 0.11, 0.035, 0.205, 0, 0, 0, 8, 3);                    // toe cap
+        b.m(T.trim);
+        b.arc(0.089, 0.089, 0.012, -1.8, 3.6, 0.11, 0.322, 0.004, 0, 0, 0, 9, false);
+        for (const s of [-1, 1]) b.sph(0.01, 0.11 + s * 0.072, 0.12, 0.03, 0, 0, 0, 4, 3);
+        if (T.glow) { b.m(T.glow); b.beam(0.11, 0.14, 0.089, 0.11, 0.3, 0.084, 0.008, 0.006); }
+      } },
+      { p: 'knR', k: 'sabaton', same: 'knL' }
+    ]
+  },
+
+  cloak: {
+    fur: [
+      { p: 'cape', k: 'cloakFur', s: true, f: { keep: ['fur', 'furGrey'], into: 'fur' }, b: (b, T) => {
+        b.m(MDL_variant('fur', null, true)).uv(1.2).sheet(7, 6, (u, v, out) => {
+          const w = lerp(0.62, 0.98, v), x = (u - 0.5) * w, c = 1 - (2 * u - 1) * (2 * u - 1);
+          const jag = v === 1 ? ((Math.round(u * 7) & 1) ? 0.08 : 0) : 0;
+          out.set(x, 1.57 - v * 1.12 + jag, -0.15 - v * 0.08 - c * 0.08 * (0.4 + v));
+        }, 1.2, 1.6);
+        b.uv(1).m('furGrey').sc(1.25, 0.62, 0.62).sph(0.22, 0, 1.565, -0.14, 0, 0, 0, 8, 4);
+      } },
+      { p: 'spine', k: 'cloakFurCollar', f: { keep: ['furGrey'], into: 'furGrey' }, b: (b, T) => {
+        b.m('furGrey').sc(1, 0.5, 0.78).ring(0.2, 0.06, 0, 1.585, -0.02, 0, 0, 0, 12, 5);
+        b.m(T.trim);
+        for (const s of [-1, 1]) { b.cyl(0.03, 0.03, 0.014, s * 0.15, 1.56, 0.13, MDL_HPI, 0, 0, 8); b.sph(0.013, s * 0.15, 1.56, 0.14, 0, 0, 0, 4, 3); }
+        b.beam(-0.15, 1.56, 0.135, 0.15, 1.56, 0.135, 0.008, 0.006);
+      } }
+    ],
+    rune: [
+      { p: 'cape', k: 'cloakRune', s: true, f: { keep: ['cloth'], into: 'cloth' }, b: (b, T) => {
+        const sheetFn = (u, v, out) => {
+          const w = lerp(0.6, 0.94, v), x = (u - 0.5) * w, c = 1 - (2 * u - 1) * (2 * u - 1);
+          out.set(x, 1.57 - v * 1.15, -0.15 - v * 0.08 - c * 0.08 * (0.4 + v));
+        };
+        b.m(MDL_variant('cloth', 0x34467e, true, 1.25)).sheet(7, 6, sheetFn, 1.2, 1.6);
+        b.m(T.trim);
+        b.tube([-0.47, 0.43, -0.235, 0.008, -0.25, 0.425, -0.32, 0.008, 0, 0.42, -0.335, 0.008, 0.25, 0.425, -0.32, 0.008, 0.47, 0.43, -0.235, 0.008], 4, 3, false);
+        b.m(T.glow || MDL_glowLine(0x4f9cff));
+        for (let i = 0; i < 7; i++) {                                                     // embroidered rune band near the hem
+          const u = 0.12 + i * 0.127, v = 0.9;
+          sheetFn(u, v, MDL_b);
+          const yaw = Math.atan2(-(u - 0.5) * 0.6, 1) + Math.PI;
+          b.push(MDL_b.x, MDL_b.y, MDL_b.z - 0.006, 0, yaw, 0);
+          MDL_vpRune(b, i * 2 + 1, 0, 0, 0, 0.06, 0.008, 0.004);
+          b.pop();
+        }
+      } },
+      { p: 'spine', k: 'cloakRuneCollar', f: { keep: ['cloth'], into: 'cloth' }, b: (b, T) => {
+        b.m(MDL_variant('cloth', 0x2a3866, true, 1.25)).sc(1, 0.45, 0.78).ring(0.2, 0.05, 0, 1.59, -0.02, 0, 0, 0, 12, 5);
+        b.m(T.trim);
+        for (const s of [-1, 1]) b.cyl(0.032, 0.032, 0.014, s * 0.15, 1.56, 0.13, MDL_HPI, 0, 0, 8);
+        b.beam(-0.15, 1.56, 0.135, 0.15, 1.56, 0.135, 0.008, 0.006);
+        b.m(T.glow || MDL_glowLine(0x4f9cff));
+        for (const s of [-1, 1]) MDL_vpRune(b, s > 0 ? 5 : 11, s * 0.15, 1.545, 0.139, 0.03, 0.005, 0.004);
+      } }
+    ],
+    valkyrie: [
+      { p: 'cape', k: 'cloakValk', s: true, f: { keep: [] }, b: (b, T) => {         // fix: flat family — the cloth weave read as grey mesh
+        const sheetFn = (u, v, out) => {
+          const w = lerp(0.62, 0.86, v), x = (u - 0.5) * w, c = 1 - (2 * u - 1) * (2 * u - 1);
+          out.set(x, 1.57 - v * 1.12, -0.15 - v * 0.08 - c * 0.08 * (0.4 + v));
+        };
+        b.m(MDL_valkMat(0xf6f4ee, 0x70747c)).sheet(7, 6, sheetFn, 1.2, 1.6);
+        // final fix: rounder, overlapping feathers (flattened 7-sided cones, pale silver tips instead of dark spikes) in rows that
+        // end at the hem and stay inside the cloak's outline — no grey spikes beside the legs seen from the front
+        const F = MDL_valkMat(0xffffff, 0x767a82), TIP = MDL_valkMat(0xe2e8f0, 0x5a606a);
+        for (let r = 0; r < 4; r++) {                                                    // feather rows, longest at the hem
+          const v = 0.5 + r * 0.13, n = 7 + r;
+          for (let i = 0; i < n; i++) {
+            const u = (i + 0.5) / n;
+            sheetFn(u, v, MDL_b);
+            const len = 0.14 + r * 0.02, yaw = Math.atan2(-(u - 0.5) * 0.6, 1) + Math.PI;
+            b.push(MDL_b.x * 0.94, MDL_b.y, MDL_b.z - 0.012 - r * 0.004, -0.1, yaw, (u - 0.5) * 0.12);
+            b.m(F).sc(1, 1, 0.22).cone(0.06, len, 0, -len * 0.45, 0, Math.PI, 0, 0, 7);
+            b.m(TIP).sc(1, 1, 0.22).cone(0.03, len * 0.22, 0, -len * 0.9, 0.002, Math.PI, 0, 0, 6);
+            b.pop();
+          }
+        }
+        b.m(T.trim);
+        b.tube([-0.31, 1.565, -0.13, 0.012, -0.15, 1.575, -0.2, 0.012, 0, 1.578, -0.21, 0.012, 0.15, 1.575, -0.2, 0.012, 0.31, 1.565, -0.13, 0.012], 4, 3, false);
+      } },
+      { p: 'spine', k: 'cloakValkCollar', f: { keep: [] }, b: (b, T) => {
+        const F = MDL_valkMat(0xffffff, 0x6a6e76);
+        b.m(F);
+        for (let i = 0; i < 14; i++) {                                                    // feather mantle over the shoulders
+          const a = (i / 13 - 0.5) * 3.6, x = Math.sin(a) * 0.24, z = -0.02 + Math.cos(a) * 0.16;
+          b.push(x, 1.6, z, 0.25, a, 0);
+          b.sc(1, 1, 0.3).cone(0.04, 0.2, 0, -0.08, 0, Math.PI, 0, 0, 4);
+          b.pop();
+        }
+        b.m(T.trim);
+        for (const s of [-1, 1]) { b.cyl(0.036, 0.036, 0.016, s * 0.15, 1.56, 0.135, MDL_HPI, 0, 0, 10); }
+        b.beam(-0.15, 1.56, 0.14, 0.15, 1.56, 0.14, 0.009, 0.007);
+        if (T.glow) { b.m(T.glow); for (const s of [-1, 1]) b.sph(0.014, s * 0.15, 1.56, 0.146, 0, 0, 0, 5, 4); }
+      } }
+    ]
+  },
+
+  shield: {
+    wood: [{ p: 'shieldMount', k: 'shWood', s: false, o: true, ry: MDL_HPI, f: { keep: ['plank', 'iron'], into: 'plank' }, b: (b) => MDL_shieldParts(b, 0, 0.4) }],
+    iron: [{ p: 'shieldMount', k: 'shIron', s: false, o: true, ry: MDL_HPI, f: { keep: ['plank', 'iron'], into: 'iron' }, b: (b, T) => {
+      const A = MDL_variant('plank', 0x34465e, false, 2.0), B = MDL_variant('plank', 0xd9c9a2, false, 2.2);
+      for (let q = 0; q < 8; q++) b.m(q % 2 ? B : A).arc(0.41, 0.41, 0.036, q * MDL_TAU / 8 + 0.2, MDL_TAU / 8, 0, 0, 0, MDL_HPI, 0, 0, 2, false);
+      b.m(T.main);
+      b.ring(0.41, 0.026, 0, 0, 0, MDL_HPI, 0, 0, 20, 4);
+      for (let i = 0; i < 4; i++) { const a = i / 4 * MDL_TAU + 0.2; b.beam(Math.sin(a) * 0.1, Math.cos(a) * 0.1, 0.022, Math.sin(a) * 0.39, Math.cos(a) * 0.39, 0.022, 0.04, 0.008); }
+      b.sc(1, 1, 0.6).sph(0.1, 0, 0, 0.02, 0, 0, 0, 10, 6);
+      b.m(T.trim);
+      b.ring(0.1, 0.012, 0, 0, 0.024, MDL_HPI, 0, 0, 12, 3);
+      for (let i = 0; i < 12; i++) { const a = i / 12 * MDL_TAU; b.sph(0.011, Math.sin(a) * 0.39, Math.cos(a) * 0.39, 0.03, 0, 0, 0, 4, 3); }
+      b.m('leather').box(0.05, 0.6, 0.02, 0, 0, -0.03);
+    } }],
+    steel: [{ p: 'shieldMount', k: 'shSteel', s: false, o: true, ry: MDL_HPI, f: { keep: ['iron'], into: 'iron' }, b: (b, T) => {
+      b.m(T.main);
+      for (let q = 0; q < 8; q++) b.arc(0.42, 0.42, 0.03, q * MDL_TAU / 8 + 0.01, MDL_TAU / 8 - 0.02, 0, 0, 0.004 * (q & 1), MDL_HPI, 0, 0, 2, false);
+      b.sc(1, 1, 0.55).sph(0.12, 0, 0, 0.02, 0, 0, 0, 12, 6);
+      b.cone(0.03, 0.06, 0, 0, 0.09, MDL_HPI, 0, 0, 6);
+      b.m(T.trim);
+      b.ring(0.42, 0.02, 0, 0, 0, MDL_HPI, 0, 0, 22, 4);
+      b.ring(0.12, 0.012, 0, 0, 0.022, MDL_HPI, 0, 0, 12, 3);
+      for (let i = 0; i < 8; i++) { const a = i / 8 * MDL_TAU + 0.01; b.beam(Math.sin(a) * 0.13, Math.cos(a) * 0.13, 0.02, Math.sin(a) * 0.41, Math.cos(a) * 0.41, 0.02, 0.014, 0.008); }
+      b.m('leatherDark').box(0.05, 0.62, 0.02, 0, 0, -0.03);
+    } }],
+    rune: [{ p: 'shieldMount', k: 'shRune', s: false, o: true, ry: MDL_HPI, f: { keep: ['iron'], into: 'iron' }, b: (b, T) => {
+      b.m(T.main);
+      b.cyl(0.41, 0.41, 0.032, 0, 0, 0, MDL_HPI, 0, 0, 20);
+      b.sc(1, 1, 0.5).sph(0.11, 0, 0, 0.02, 0, 0, 0, 10, 6);
+      b.m(T.trim);
+      b.ring(0.41, 0.018, 0, 0, 0, MDL_HPI, 0, 0, 22, 4);
+      b.ring(0.3, 0.008, 0, 0, 0.018, MDL_HPI, 0, 0, 20, 3);
+      b.ring(0.21, 0.008, 0, 0, 0.018, MDL_HPI, 0, 0, 18, 3);
+      b.m(T.glow || MDL_glowLine(0x4f9cff));
+      for (let i = 0; i < 10; i++) {
+        const a = i / 10 * MDL_TAU, r = 0.255;
+        b.push(Math.sin(a) * r, Math.cos(a) * r, 0.02, 0, 0, -a);
+        MDL_vpRune(b, i, 0, -0.03, 0, 0.06, 0.008, 0.006);
+        b.pop();
+      }
+      MDL_vpRune(b, 6, 0, -0.04, 0.075, 0.08, 0.01, 0.008);
+      b.m('leatherDark').box(0.05, 0.6, 0.02, 0, 0, -0.03);
+    } }],
+    yggdrasil: [{ p: 'shieldMount', k: 'shYgg', s: false, o: true, ry: MDL_HPI, f: { keep: ['plank', 'gold'], into: 'plank' }, b: (b, T) => {
+      b.m(MDL_variant('plank', 0xf0e2c4, false, 1.5)).cyl(0.42, 0.42, 0.04, 0, 0, 0, MDL_HPI, 0, 0, 22);
+      b.m(T.trim);
+      b.ring(0.42, 0.024, 0, 0, 0, MDL_HPI, 0, 0, 22, 4);
+      // world tree relief: trunk, branches and roots
+      b.limb(0, -0.2, 0.024, 0, 0.12, 0.024, 0.03, 0.022, 6);
+      const BR = [0, 0.1, -0.2, 0.26, 0, 0.1, 0.2, 0.26, 0, 0.06, -0.28, 0.12, 0, 0.06, 0.28, 0.12, 0, 0.12, -0.08, 0.33, 0, 0.12, 0.08, 0.33];
+      for (let i = 0; i < BR.length; i += 4) b.limb(BR[i], BR[i + 1], 0.024, BR[i + 2], BR[i + 3], 0.024, 0.014, 0.006, 5);
+      const RT = [0, -0.18, -0.25, -0.3, 0, -0.18, 0.25, -0.3, 0, -0.2, -0.1, -0.36, 0, -0.2, 0.1, -0.36];
+      for (let i = 0; i < RT.length; i += 4) b.limb(RT[i], RT[i + 1], 0.024, RT[i + 2], RT[i + 3], 0.024, 0.013, 0.005, 5);
+      b.sc(1, 1, 0.5).sph(0.07, 0, 0, 0.03, 0, 0, 0, 8, 5);
+      b.m(MDL_glowLine(0x9fff7a));
+      const LV = [-0.2, 0.26, 0.2, 0.26, -0.28, 0.12, 0.28, 0.12, -0.08, 0.33, 0.08, 0.33, 0, 0.3, -0.14, 0.2, 0.14, 0.2];
+      for (let i = 0; i < LV.length; i += 2) b.sc(1, 1, 0.4).sph(0.024, LV[i], LV[i + 1], 0.03, 0, 0, 0, 5, 3);
+      b.m('leatherDark').box(0.05, 0.6, 0.02, 0, 0, -0.03);
+    } }]
+  },
+
+  talisman: {
+    tooth: [{ p: 'spine', k: 'taliTooth', tali: true, f: {}, b: (b) => {
+      b.m('leather').sc(1, 1, 0.8).ring(0.11, 0.004, 0, 1.53, 0.07, 0.62, 0, 0, 14, 3);
+      b.m('bone').tube([0, 1.415, 0.15, 0.014, 0.005, 1.385, 0.155, 0.011, 0.012, 1.36, 0.152, 0.006, 0.016, 1.345, 0.146, 0.001], 5, 2, true);
+      b.m('bronze').cyl(0.014, 0.014, 0.014, 0, 1.422, 0.15, 0, 0, 0, 6);
+    } }],
+    silver: [{ p: 'spine', k: 'taliSilver', tali: true, f: {}, b: (b) => {
+      const SIL = MDL_variant('iron', 0xeef2f8, false, 1.4);
+      b.m(SIL).sc(1, 1, 0.8).ring(0.11, 0.0035, 0, 1.53, 0.07, 0.62, 0, 0, 14, 3);
+      b.cyl(0.03, 0.03, 0.008, 0, 1.39, 0.152, MDL_HPI, 0, 0, 10);
+      b.ring(0.03, 0.005, 0, 1.39, 0.157, MDL_HPI, 0, 0, 10, 3);
+      b.ring(0.012, 0.004, 0, 1.43, 0.15, 0, 0, MDL_HPI, 6, 3);
+      b.m(0x2a3038);
+      MDL_vpRune(b, 7, 0, 1.372, 0.158, 0.036, 0.005, 0.003);
+    } }],
+    rune: [{ p: 'spine', k: 'taliRune', tali: true, f: {}, b: (b, T) => {
+      b.m(T.trim).sc(1, 1, 0.8).ring(0.11, 0.0035, 0, 1.53, 0.07, 0.62, 0, 0, 14, 3);
+      b.m(T.main).cyl(0.032, 0.032, 0.01, 0, 1.39, 0.152, MDL_HPI, 0, 0, 6);
+      b.m(T.trim).ring(0.033, 0.005, 0, 1.39, 0.158, MDL_HPI, 0, 0, 6, 3);
+      b.m(T.glow || MDL_glowLine(0x4f9cff));
+      MDL_vpRune(b, 3, 0, 1.37, 0.159, 0.04, 0.006, 0.004);
+    } }],
+    odin: null
+  }
+};
+// Shape table fixes that need functions defined below (kept out of the literal for readability).
+MDL_VK_SHAPES.talisman.odin = [{ p: 'spine', k: 'taliOdin', tali: true, f: {}, b: (b) => {
+  b.m('gold').sc(1, 1, 0.8).ring(0.11, 0.004, 0, 1.53, 0.07, 0.62, 0, 0, 14, 3);
+  b.ring(0.034, 0.008, 0, 1.39, 0.152, MDL_HPI, 0, 0, 12, 3);
+  for (let i = 0; i < 8; i++) { const a = i / 8 * MDL_TAU; b.cone(0.007, 0.024, Math.sin(a) * 0.046, 1.39 + Math.cos(a) * 0.046, 0.152, 0, 0, -a, 4); }
+  b.m(MDL_glowLine(0xffa22a)).sc(1, 1, 0.55).sph(0.024, 0, 1.39, 0.156, 0, 0, 0, 8, 5);
+  b.m(0x1a0e04).sc(0.45, 1, 0.5).sph(0.01, 0, 1.39, 0.169, 0, 0, 0, 5, 4);
+} }];
+
+function MDL_furKilt(b, back) {
+  const o = back ? Math.PI : 0;
+  b.m(MDL_variant('fur', null, true)).sc(1, 1, 0.68).arc(0.215, 0.268, 0.25, o - 1.75, 3.5, 0, 0.975, 0, 0, 0, 0, 6);
+  for (let i = -2; i <= 2; i++) {
+    const a = i * 0.6 + o;
+    b.cone(0.065, 0.14, Math.sin(a) * 0.255, 0.8, Math.cos(a) * 0.255 * 0.68, Math.PI, a, 0, 4);
+  }
+}
+
+// Bronze lamellar skirt: leather base + rows of narrow plates.
+function MDL_lamellar(b, T, back) {
+  const o = back ? Math.PI : 0;
+  b.m(MDL_variant('leatherDark', null, true)).sc(1, 1, 0.68).arc(0.212, 0.26, 0.28, o - 1.75, 3.5, 0, 0.96, 0, 0, 0, 0, 6);
+  b.m(T.main);
+  for (let r = 0; r < 2; r++) for (let i = -5; i <= 5; i++) {
+    const a = i * 0.29 + o + (r ? 0.145 : 0), R = 0.232 + r * 0.02, y = 1.02 - r * 0.12;
+    b.box(0.05, 0.13, 0.008, Math.sin(a) * R, y, Math.cos(a) * R * 0.68, 0, a, 0);
+  }
+  b.m(T.trim);
+  for (let i = -5; i <= 5; i++) { const a = i * 0.29 + o; b.sph(0.007, Math.sin(a) * 0.236, 1.07, Math.cos(a) * 0.236 * 0.68 + (back ? -0.004 : 0.004), 0, 0, 0, 4, 3); }
+}
+
+// Steel tassets over a mail skirt.
+function MDL_tassetPlates(b, T, back) {
+  const o = back ? Math.PI : 0;
+  b.uv(2.2).m(T.mailDS).sc(1, 1, 0.68).arc(0.208, 0.262, 0.36, o - 1.75, 3.5, 0, 0.92, 0, 0, 0, 0, 6);
+  b.uv(1).m(T.main);
+  for (const s of [-1, 1]) for (let k = 0; k < 3; k++) {
+    const a = o + s * 0.62, R = 0.236 + k * 0.006, y = 1.04 - k * 0.075;
+    b.box(0.17, 0.085, 0.012, Math.sin(a) * R, y, Math.cos(a) * R * 0.68, 0.06 * (back ? -1 : 1), a, 0);
+  }
+  b.m(T.trim);
+  for (const s of [-1, 1]) { const a = o + s * 0.62; b.box(0.172, 0.01, 0.014, Math.sin(a) * 0.25, 0.86, Math.cos(a) * 0.25 * 0.68, 0, a, 0); }
+}
+
+// Dark rune mail skirt with a glowing hem line.
+function MDL_runeSkirt(b, T, back) {
+  const o = back ? Math.PI : 0;
+  b.uv(2.2).m(T.mailDS).sc(1, 1, 0.68).arc(0.208, 0.27, 0.42, o - 1.75, 3.5, 0, 0.89, 0, 0, 0, 0, 6);
+  b.uv(1).m(T.trim).sc(1, 1, 0.68).arc(0.271, 0.271, 0.014, o - 1.75, 3.5, 0, 0.685, 0, 0, 0, 0, 8, false);
+  if (T.glow) {
+    b.m(T.glow).sc(1, 1, 0.68).arc(0.268, 0.268, 0.008, o - 1.7, 3.4, 0, 0.71, 0, 0, 0, 0, 8, false);
+    for (let i = -1; i <= 1; i++) {
+      const a = o + i * 0.7, R = 0.262;
+      b.push(Math.sin(a) * R, 0.75, Math.cos(a) * R * 0.68 + (back ? -0.004 : 0.004), 0, a, 0);
+      MDL_vpRune(b, i + 4 + (back ? 3 : 0), 0, 0, 0, 0.05, 0.007, 0.004);
+      b.pop();
+    }
+  }
+}
+
+// Warm-up group: one tiny mesh per gear family material program (shader compile before the first equip).
+function MDL_gearWarmup() {
+  const g = new THREE.Group();
+  g.name = 'mdlGearWarmup';
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 0.001, 0, 0, 0, 0.001, 0]), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(6), 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(9), 3));
+  geo.setAttribute('mdlGlow', new THREE.BufferAttribute(new Float32Array(12), 4));
+  const map = Mats.texture('iron');
+  for (const metal of [false, true]) for (const dbl of [false, true]) for (const m of [map, null]) {
+    const mesh = new THREE.Mesh(geo, MDL_gearFamMat({ map: m, double: dbl }, 0, metal));
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    g.add(mesh);
+  }
+  return g;
 }
 
 function MDL_makeViking() {
@@ -1111,9 +2041,6 @@ function MDL_makeViking() {
     b.sc(1.15, 0.8, 1).sph(0.02, 0, 1.737, 0.139, 0, 0, 0, 5, 4);
     b.box(0.02, 0.052, 0.032, 0.112, 1.765, 0.0);
     b.box(0.02, 0.052, 0.032, -0.112, 1.765, 0.0);
-    b.m('eye');
-    b.sph(0.0155, 0.046, 1.781, 0.106, 0, 0, 0, 6, 4);
-    b.sph(0.0155, -0.046, 1.781, 0.106, 0, 0, 0, 6, 4);
     b.m('hair');
     b.box(0.072, 0.022, 0.03, 0.047, 1.812, 0.107, 0.2, 0, -0.24);
     b.box(0.072, 0.022, 0.03, -0.047, 1.812, 0.107, 0.2, 0, 0.24);
@@ -1133,12 +2060,18 @@ function MDL_makeViking() {
     }
     b.tube([0, 1.56, -0.15, 0.036, 0, 1.47, -0.178, 0.03, 0, 1.385, -0.186, 0.02], 5, 2, true);
     b.cone(0.022, 0.07, 0, 1.335, -0.186, Math.PI, 0, 0, 5);
+  });
+  // v6 shadow diet: eyes + beard beads are their own non-casting mesh (same main draws, 2 fewer shadow draws)
+  rig.part('neck', 'headTrim', (b) => {
+    b.m('eye');
+    b.sph(0.0155, 0.046, 1.781, 0.106, 0, 0, 0, 6, 4);
+    b.sph(0.0155, -0.046, 1.781, 0.106, 0, 0, 0, 6, 4);
     b.m('bronze');
     b.cyl(0.031, 0.031, 0.024, 0, 1.478, 0.192, 0, 0, 0, 6);
     b.cyl(0.018, 0.018, 0.02, 0.108, 1.515, 0.128, 0, 0, 0, 5);
     b.cyl(0.018, 0.018, 0.02, -0.108, 1.515, 0.128, 0, 0, 0, 5);
     b.cyl(0.025, 0.025, 0.022, 0, 1.385, -0.186, 0, 0, 0, 5);
-  });
+  }, false);
   const hairTop = rig.part('neck', 'hairTop', (b) => {
     b.m('hair');
     b.sc(1.0, 1.06, 1.07).dome(0.127, 0, 1.772, 0.004, -0.5, 0, 0, 9, 4);
@@ -1146,10 +2079,6 @@ function MDL_makeViking() {
     b.box(0.03, 0.13, 0.1, -0.112, 1.735, -0.035);
     b.box(0.1, 0.03, 0.04, 0.03, 1.868, 0.1, 0.5, 0, 0.2);
   }, false);
-  const helmet = new THREE.Group();
-  helmet.visible = false;
-  neck.add(helmet);
-  let helmetBuilt = false;
 
   // ── always-present body ──────────────────────────────────────────────────────────────────────
   rig.part('hips', 'pelvis', (b) => { b.m(TROUSER).sc(1, 0.62, 0.7).sph(0.2, 0, 0.985, 0, 0, 0, 0, 8, 5); });
@@ -1158,6 +2087,8 @@ function MDL_makeViking() {
     b.limb(0.295, 1.5, 0, 0.295, 1.19, 0, 0.073, 0.058, 7);
     b.sph(0.083, 0.295, 1.495, 0, 0, 0, 0, 7, 5);
     b.sph(0.058, 0.295, 1.19, 0, 0, 0, 0, 6, 4);
+  };
+  const buildArmRing = (b) => {
     b.m('bronze').ring(0.066, 0.012, 0.295, 1.3, 0, 0.08, 0, 0, 9, 4);
     b.ring(0.064, 0.008, 0.295, 1.275, 0, -0.06, 0, 0, 9, 4);
   };
@@ -1178,10 +2109,6 @@ function MDL_makeViking() {
   };
   const buildShin = (b) => {
     b.m(TROUSER).limb(0.11, 0.52, 0, 0.11, 0.28, 0, 0.077, 0.062, 7);
-    b.m('rope');
-    b.ring(0.07, 0.009, 0.11, 0.455, 0, 0.3, 0, 0, 8, 4);
-    b.ring(0.066, 0.009, 0.11, 0.4, 0, -0.3, 0, 0, 8, 4);
-    b.ring(0.064, 0.009, 0.11, 0.345, 0, 0.3, 0, 0, 8, 4);
     b.m('leather');
     b.limb(0.11, 0.31, 0, 0.11, 0.05, 0, 0.071, 0.06, 7);
     b.ring(0.07, 0.015, 0.11, 0.31, 0, 0, 0, 0, 8, 4);
@@ -1197,187 +2124,107 @@ function MDL_makeViking() {
   rig.part('hipR', 'thigh', buildThigh);
   rig.part('knL', 'shin', buildShin);
   rig.part('knR', 'shin', buildShin);
+  const buildWraps = (b) => {
+    b.m('rope');
+    b.ring(0.07, 0.009, 0.11, 0.455, 0, 0.3, 0, 0, 8, 4);
+    b.ring(0.066, 0.009, 0.11, 0.4, 0, -0.3, 0, 0, 8, 4);
+    b.ring(0.064, 0.009, 0.11, 0.345, 0, 0.3, 0, 0, 8, 4);
+  };
+  rig.part('shL', 'uarmRing', buildArmRing, false);
+  rig.part('shR', 'uarmRing', buildArmRing, false);
+  rig.part('knL', 'wraps', buildWraps, false);
+  rig.part('knR', 'wraps', buildWraps, false);
 
-  // ── body gear variants (built lazily, toggled by visibility) ─────────────────────────────────
-  const gear = {};
-  const tassets = (b, back) => {
-    for (let i = -2; i <= 2; i++) {
-      const a = i * 0.55 + (back ? Math.PI : 0), dark = (i & 1) !== 0;
-      const x = Math.sin(a) * 0.235, z = Math.cos(a) * 0.235 * 0.68;
-      b.m(dark ? 'leatherDark' : 'leather').box(0.11, 0.2 + (dark ? 0 : 0.03), 0.016, x, 0.985 - (dark ? 0 : 0.015), z, 0, a, 0);
-      b.m('bronze').box(0.03, 0.03, 0.02, x, 0.91, z + (back ? -0.004 : 0.004), 0, a, 0.785);
+  // ── v6 (§23.13): gear by slot / tier (built lazily per shape + tier, toggled by visibility) ─────
+  const gearSlots = {};                         // slot → { key, meshes, lvl, look }
+  const gearCache = {};                         // 'slot|shape|tier' → meshes[]
+  let curBodyShape = 'tunic', curCloak = null, hasShield = false, taliMeshes = null;
+  function buildPiece(slot, look) {
+    const subs = MDL_VK_SHAPES[slot] && MDL_VK_SHAPES[slot][look.shape];
+    const out = [];
+    if (!subs) return out;
+    const T = MDL_gearT(look.tier);
+    for (const sub of subs) {
+      const src = sub.same ? (subs.find((x) => x.p === sub.same) || sub) : sub;
+      if (typeof src.b !== 'function') continue;
+      const par = rig.j[sub.p];
+      if (!par) continue;
+      const abs = src.o ? [0, 0, 0] : rig.abs[src.p];
+      const e = MDL_gearGeo(slot + ':' + look.shape + ':' + src.k, T, abs, src.b, src.f);
+      const mesh = new THREE.Mesh(e.geometry, MDL_gearMats(e, 0));
+      mesh.castShadow = !!src.s;
+      mesh.receiveShadow = false;
+      mesh.name = 'gear:' + slot;
+      mesh.userData.mdlGear = e;
+      if (src.tag) mesh.userData.mdlTag = src.tag;
+      if (src.tali) mesh.userData.mdlTali = true;
+      if (sub.ry) mesh.rotation.y = sub.ry;
+      mesh.visible = false;
+      par.add(mesh);
+      out.push(mesh);
     }
-  };
-  const buildGear = (name) => {
-    const g = { parts: [] };
-    const add = (pivot, key, fn, shadow) => { const m = rig.part(pivot, name + ':' + key, fn, shadow); g.parts.push(m); return m; };
-    if (name === 'tunic') {
-      add('spine', 'torso', (b) => {
-        MDL_vikingTorso(b, TUNIC, 0.265, 0.197);
-        b.m('leather');
-        b.beam(-0.2, 1.565, 0.1, 0.17, 1.14, 0.125, 0.05, 0.014);
-        b.beam(-0.2, 1.565, -0.1, 0.17, 1.14, -0.125, 0.05, 0.014);
-        b.box(0.05, 0.03, 0.2, -0.2, 1.585, 0);
-        b.box(0.012, 0.1, 0.012, 0, 1.52, 0.152, 0, 0, 0);
-        b.box(0.05, 0.01, 0.012, 0, 1.545, 0.153, 0, 0, 0.5);
-        b.box(0.05, 0.01, 0.012, 0, 1.51, 0.153, 0, 0, -0.5);
-      });
-      add('hips', 'belt', (b) => MDL_vikingBelt(b, 0.208, 0.062, false), false);
-      add('flapF', 'flapF', (b) => { b.m(TUNIC_DS).sc(1, 1, 0.68).arc(0.2, 0.248, 0.27, -1.75, 3.5, 0, 0.965, 0, 0, 0, 0, 6); }, false);
-      add('flapB', 'flapB', (b) => { b.m(TUNIC_DS).sc(1, 1, 0.68).arc(0.2, 0.248, 0.27, Math.PI - 1.75, 3.5, 0, 0.965, 0, 0, 0, 0, 6); }, false);
-      const sl = (b) => { b.m(TUNIC).cyl(0.093, 0.086, 0.2, 0.295, 1.42, 0, 0, 0, 0, 7); b.sph(0.096, 0.295, 1.5, 0, 0, 0, 0, 7, 5); };
-      add('shL', 'sleeve', sl, false); add('shR', 'sleeve', sl, false);
-    } else if (name === 'leather') {
-      add('spine', 'torso', (b) => {
-        MDL_vikingTorso(b, 'leather', 0.277, 0.206);
-        b.m('leatherDark');
-        b.sc(1, 1, 0.58).cyl(0.2575, 0.251, 0.035, 0, 1.4, 0, 0, 0, 0, 8, false, MDL_E8);
-        b.sc(1, 1, 0.58).cyl(0.236, 0.2295, 0.035, 0, 1.275, 0, 0, 0, 0, 8, false, MDL_E8);
-        b.sc(1, 1, 0.58).cyl(0.2145, 0.21, 0.03, 0, 1.155, 0, 0, 0, 0, 8, false, MDL_E8);
-        for (const s of [-1, 1]) {
-          b.beam(s * 0.135, 1.6, 0.06, s * 0.115, 1.42, 0.158, 0.06, 0.016);
-          b.beam(s * 0.135, 1.6, -0.06, s * 0.115, 1.42, -0.158, 0.06, 0.016);
-          b.box(0.065, 0.02, 0.13, s * 0.135, 1.6, 0);
-        }
-        b.m('bronze');
-        for (const s of [-1, 1]) {
-          for (let k = 0; k < 3; k++) b.box(0.022, 0.022, 0.014, s * 0.085, 1.34 - k * 0.065, 0.142 - k * 0.006, 0, 0, 0.785);
-          b.box(0.026, 0.026, 0.016, s * 0.12, 1.47, 0.162, 0, 0, 0.785);
-        }
-        b.m(TUNIC).cyl(0.086, 0.1, 0.03, 0, 1.612, 0, 0, 0, 0, 8);
-      });
-      add('hips', 'belt', (b) => MDL_vikingBelt(b, 0.215, 0.075, true), false);
-      add('flapF', 'flapF', (b) => { b.m(TUNIC_DS).sc(1, 1, 0.68).arc(0.2, 0.235, 0.2, -1.75, 3.5, 0, 1.0, 0, 0, 0, 0, 6); tassets(b, false); }, false);
-      add('flapB', 'flapB', (b) => { b.m(TUNIC_DS).sc(1, 1, 0.68).arc(0.2, 0.235, 0.2, Math.PI - 1.75, 3.5, 0, 1.0, 0, 0, 0, 0, 6); tassets(b, true); }, false);
-      const sl = (b) => {
-        b.m(TUNIC).cyl(0.09, 0.084, 0.2, 0.295, 1.41, 0, 0, 0, 0, 7);
-        b.m('leatherDark').sc(1.08, 0.72, 1.12).sph(0.108, 0.3, 1.505, 0, 0, 0, 0, 7, 5);
-        b.m('leather').cyl(0.104, 0.1, 0.07, 0.297, 1.435, 0, 0, 0, 0, 7);
-        b.m('bronze').sph(0.016, 0.295, 1.52, 0.108, 0, 0, 0, 5, 4);
-      };
-      add('shL', 'sleeve', sl, false); add('shR', 'sleeve', sl, false);
-    } else if (name === 'fur') {
-      add('spine', 'torso', (b) => {
-        MDL_vikingTorso(b, 'fur', 0.287, 0.216);
-        b.m('furGrey');
-        b.sc(1, 0.42, 0.72).sph(0.31, 0, 1.56, -0.012, 0, 0, 0, 9, 5);
-        for (let i = 0; i < 8; i++) {
-          const a = i / 8 * MDL_TAU + 0.39;
-          b.sc(1.1, 0.85, 1).sph(0.085, Math.sin(a) * 0.17, 1.6 - Math.abs(Math.sin(a)) * 0.025, Math.cos(a) * 0.12 - 0.01, 0, a, 0, 6, 4);
-        }
-        b.cone(0.07, 0.2, 0.1, 1.47, 0.155, Math.PI, 0, -0.2, 5);
-        b.cone(0.07, 0.2, -0.1, 1.47, 0.155, Math.PI, 0, 0.2, 5);
-        b.m('leather');
-        b.beam(-0.19, 1.5, 0.165, 0.16, 1.15, 0.136, 0.045, 0.016);
-        b.beam(0.19, 1.5, 0.165, -0.16, 1.15, 0.136, 0.045, 0.016);
-        b.m('bronze').cyl(0.042, 0.042, 0.022, 0, 1.325, 0.166, MDL_HPI, 0, 0, 8);
-        b.cyl(0.02, 0.02, 0.03, 0, 1.325, 0.17, MDL_HPI, 0, 0, 6);
-      });
-      add('hips', 'belt', (b) => MDL_vikingBelt(b, 0.224, 0.07, true), false);
-      const FUR_DS = MDL_variant('fur', null, true);
-      const kilt = (b, back) => {
-        const o = back ? Math.PI : 0;
-        b.m(FUR_DS).sc(1, 1, 0.68).arc(0.215, 0.268, 0.25, o - 1.75, 3.5, 0, 0.975, 0, 0, 0, 0, 6);
-        for (let i = -2; i <= 2; i++) {
-          const a = i * 0.6 + o;
-          b.cone(0.065, 0.14, Math.sin(a) * 0.255, 0.8, Math.cos(a) * 0.255 * 0.68, Math.PI, a, 0, 4);
-        }
-      };
-      add('flapF', 'flapF', (b) => kilt(b, false), false);
-      add('flapB', 'flapB', (b) => kilt(b, true), false);
-      const sl = (b) => {
-        b.m('furGrey').sc(1.12, 0.92, 1.18).sph(0.128, 0.305, 1.5, 0, 0, 0, 0, 7, 5);
-        b.cone(0.06, 0.16, 0.355, 1.4, 0.02, Math.PI, 0, 0.3, 5);
-        b.cone(0.055, 0.15, 0.3, 1.39, 0.085, Math.PI - 0.3, 0, 0.05, 5);
-        b.cone(0.055, 0.15, 0.3, 1.39, -0.085, Math.PI + 0.3, 0, 0.05, 5);
-        b.m('fur').cyl(0.092, 0.086, 0.14, 0.295, 1.36, 0, 0, 0, 0, 7);
-      };
-      add('shL', 'sleeve', sl, false); add('shR', 'sleeve', sl, false);
-      add('cape', 'cape', (b) => {
-        b.m(FUR_DS).uv(1.2).sheet(6, 5, (u, v, out) => {
-          const w = lerp(0.58, 0.8, v), x = (u - 0.5) * w, c = 1 - (2 * u - 1) * (2 * u - 1);
-          const jag = v === 1 ? ((Math.round(u * 6) & 1) ? 0.07 : 0) : 0;
-          out.set(x, 1.56 - v * 0.98 + jag, -0.135 - v * 0.07 - c * 0.07 * (0.4 + v));
-        }, 1, 1.4);
-        b.m('furGrey').sc(1, 0.6, 0.5).sph(0.2, 0, 1.56, -0.13, 0, 0, 0, 7, 4);
-      }, true);
-    } else {
-      add('spine', 'torso', (b) => {
-        MDL_vikingTorso(b, 'chainmail', 0.277, 0.208);
-        b.m('leather');
-        b.beam(-0.2, 1.57, 0.105, 0.18, 1.15, 0.13, 0.055, 0.016);
-        b.beam(-0.2, 1.57, -0.105, 0.18, 1.15, -0.13, 0.055, 0.016);
-        b.box(0.055, 0.03, 0.21, -0.2, 1.59, 0);
-        b.m('bronze').cyl(0.04, 0.04, 0.02, -0.03, 1.375, 0.158, MDL_HPI, 0, 0, 8);
-        b.sph(0.016, -0.03, 1.375, 0.168, 0, 0, 0, 5, 4);
-        b.m('iron');
-        for (const s of [-1, 1]) b.sc(1.1, 0.5, 1.2).dome(0.1, s * 0.275, 1.545, 0, 0, 0, -s * 0.5, 7, 3);
-      });
-      add('hips', 'belt', (b) => MDL_vikingBelt(b, 0.218, 0.085, true), false);
-      const MAIL_DS = MDL_variant('chainmail', null, true);
-      add('flapF', 'flapF', (b) => { b.uv(2.2).m(MAIL_DS).sc(1, 1, 0.68).arc(0.208, 0.268, 0.4, -1.75, 3.5, 0, 0.9, 0, 0, 0, 0, 6); }, false);
-      add('flapB', 'flapB', (b) => { b.uv(2.2).m(MAIL_DS).sc(1, 1, 0.68).arc(0.208, 0.268, 0.4, Math.PI - 1.75, 3.5, 0, 0.9, 0, 0, 0, 0, 6); }, false);
-      const sl = (b) => {
-        b.uv(2.2).m('chainmail').cyl(0.097, 0.088, 0.28, 0.295, 1.385, 0, 0, 0, 0, 7);
-        b.sph(0.1, 0.295, 1.5, 0, 0, 0, 0, 7, 5);
-        b.uv(1).m('leather').ring(0.09, 0.01, 0.295, 1.25, 0, 0, 0, 0, 8, 4);
-      };
-      add('shL', 'sleeve', sl, false); add('shR', 'sleeve', sl, false);
+    return out;
+  }
+  function setLvl(mesh, lvl) {
+    const m = MDL_gearMats(mesh.userData.mdlGear, lvl);
+    if (mesh.userData.mdlPreIce !== undefined) mesh.userData.mdlPreIce = m;     // iceArmorLook active: swap under the ice
+    else mesh.material = m;
+  }
+  function showGear(slot, look, up) {
+    const lvl = up >= 5 ? 2 : (up >= 4 ? 1 : 0);
+    const key = look ? look.shape + '|' + look.tier : '';
+    let cur = gearSlots[slot];
+    if (!cur) cur = gearSlots[slot] = { key: '', meshes: null, lvl: 0, look: null };
+    if (cur.key !== key) {
+      if (cur.meshes) for (const m of cur.meshes) m.visible = false;
+      cur.meshes = null;
+      if (look) {
+        const ck = slot + '|' + key;
+        cur.meshes = gearCache[ck] || (gearCache[ck] = buildPiece(slot, look));
+        for (const m of cur.meshes) m.visible = true;
+      }
+      cur.key = key; cur.look = look; cur.lvl = -1;
     }
-    return g;
-  };
-
-  const buildHelmet = () => {
-    const m = rig.part('neck', 'helmet', (b) => {
-      b.m('iron');
-      b.sc(1.0, 1.1, 1.09).dome(0.138, 0, 1.785, 0.004, -0.1, 0, 0, 10, 4);
-      b.box(0.026, 0.115, 0.014, 0, 1.742, 0.152, -0.08, 0, 0);
-      b.box(0.02, 0.085, 0.07, 0.132, 1.745, 0.06, 0, 0, -0.08);
-      b.box(0.02, 0.085, 0.07, -0.132, 1.745, 0.06, 0, 0, 0.08);
-      b.m('bronze');
-      b.sc(1.0, 1, 1.09).cyl(0.141, 0.141, 0.034, 0, 1.79, 0.004, -0.1, 0, 0, 10, true);
-      b.tube([0, 1.8, 0.153, 0.012, 0, 1.895, 0.11, 0.013, 0, 1.94, 0.0, 0.014, 0, 1.895, -0.11, 0.013, 0, 1.8, -0.15, 0.012], 4, 3, true);
-      b.sph(0.02, 0, 1.955, 0, 0, 0, 0, 5, 4);
-      b.uv(2.2).m(MDL_variant('chainmail', null, true));
-      b.sc(1, 1, 1.06).arc(0.138, 0.16, 0.15, Math.PI - 2.0, 4.0, 0, 1.71, -0.004, 0, 0, 0, 7);
-    }, true);
-    neck.remove(m);
-    helmet.add(m);
-  };
+    if (cur.meshes && cur.lvl !== lvl) { for (const m of cur.meshes) setLvl(m, lvl); cur.lvl = lvl; }
+    return cur;
+  }
 
   // ── equipment ────────────────────────────────────────────────────────────────────────────────
-  let curBody = '', curHand, curHead, curShield, curGear = null;
-  let held = null, heldTool = null, shieldMesh = null, hasShield = false;
+  let curHand;
+  let held = null, heldTool = null;
   let hold = MDL_HOLD.other;
+  const NOUP = MDL_NOSTATE;
 
   function setEquipment(eq) {
     eq = eq || MDL_NOSTATE;
-    const body = eq.body === 'leather_armor' ? 'leather' : (eq.body === 'fur_armor' ? 'fur' : (eq.body === 'iron_armor' ? 'iron' : 'tunic'));
-    if (body !== curBody) {
-      if (curGear) for (const m of curGear.parts) m.visible = false;
-      curGear = gear[body] || (gear[body] = buildGear(body));
-      for (const m of curGear.parts) m.visible = true;
-      curBody = body;
-      placeStaff();
+    const up = eq.up && typeof eq.up === 'object' ? eq.up : NOUP;
+    const lv = (s) => (typeof up[s] === 'number' && up[s] === up[s] ? up[s] : 0);
+    // body: always something (tunic when nothing is worn)
+    const bLook = MDL_gearLook('body', eq.body) || { shape: 'tunic', tier: 'leather' };
+    showGear('body', bLook, lv('body'));
+    curBodyShape = bLook.shape;
+    const hLook = MDL_gearLook('head', eq.head);
+    showGear('head', hLook, lv('head'));
+    hairTop.visible = !hLook;
+    showGear('legs', MDL_gearLook('legs', eq.legs), lv('legs'));
+    showGear('feet', MDL_gearLook('feet', eq.feet), lv('feet'));
+    const cLook = MDL_gearLook('cloak', eq.cloak);
+    showGear('cloak', cLook, lv('cloak'));
+    curCloak = cLook ? cLook.shape : null;
+    const bs = gearSlots.body;                                  // the fur armour's own cape gives way to a cloak
+    if (bs && bs.meshes) for (const m of bs.meshes) if (m.userData.mdlTag === 'furCape') m.visible = !curCloak;
+    let sLook = MDL_gearLook('shield', eq.shield);
+    if (!sLook && eq.shield) sLook = { shape: 'wood', tier: 'wood' };
+    showGear('shield', sLook, lv('shield'));
+    hasShield = !!sLook;
+    const tLook = MDL_gearLook('talisman', eq.talisman);
+    const ts = showGear('talisman', tLook, 0);
+    taliMeshes = ts.meshes;
+    if (taliMeshes) {
+      const dz = (MDL_BODY_FRONT[curBodyShape] || 0.15) - 0.152;
+      for (const m of taliMeshes) m.position.z = dz;
     }
-    const head = eq.head === 'iron_helmet' ? 'iron_helmet' : null;
-    if (head !== curHead) {
-      if (head && !helmetBuilt) { buildHelmet(); helmetBuilt = true; }
-      helmet.visible = !!head;
-      hairTop.visible = !head;
-      curHead = head;
-    }
-    const sh = eq.shield ? eq.shield : null;
-    if (sh !== curShield) {
-      if (sh && !shieldMesh) {
-        shieldMesh = MDL_mesh('shield:0', (b) => MDL_shieldParts(b, 0, 0.4), true);
-        shieldMesh.rotation.y = MDL_HPI;
-        shieldMount.add(shieldMesh);
-      }
-      if (shieldMesh) shieldMesh.visible = !!sh;
-      hasShield = !!sh;
-      curShield = sh;
-    }
+    placeStaff();
     const h = eq.hand ? eq.hand : null;
     if (h !== curHand) {
       if (held) { hand.remove(held); held = null; }
@@ -1400,7 +2247,8 @@ function MDL_makeViking() {
   function placeStaff() {
     if (!staffH) return;
     const g = staffH.group;
-    const z = curBody === 'fur' ? -0.3 : (curBody === 'tunic' ? -0.215 : -0.235);
+    let z = MDL_BODY_BACK[curBodyShape] || -0.235;
+    if (curCloak && MDL_CLOAK_BACK[curCloak] < z) z = MDL_CLOAK_BACK[curCloak];
     g.rotation.order = 'XZY';
     g.rotation.set(-0.12, Math.PI, 0.52);
     MDL_a.set(0, staffH.mid, 0).applyEuler(g.rotation);
@@ -1480,7 +2328,7 @@ function MDL_makeViking() {
     wHold = damp(wHold, held ? 1 : 0, 10, dt);
     tauS = damp(tauS, hold[0], 10, dt);
     if (riding) {
-      const R = MDL_RIDE[riding] || MDL_RIDE.horse;
+      const R = MDL_ridePose(riding);
       rideAb = damp(rideAb, R[0], 8, dt); rideTh = damp(rideTh, R[1], 8, dt);
       rideKn = damp(rideKn, R[2], 8, dt); rideKz = damp(rideKz, R[3], 8, dt);
     }
@@ -1648,7 +2496,7 @@ function MDL_makeViking() {
             draw = MDL_win(u, 0.14, 0.52, 0.575, 0.61);
             arrowOn = u > 0.08 && u < 0.585;
             const yaw = 0.78;
-            mix('spY', yaw, w); mix('spX', 0.02, w); mix('hRy', 0.3, w); mix('nkY', -yaw * 0.92, w); mix('nkX', 0, w);
+            mix('spY', yaw, w); mix('spX', 0.02, w); mix('hRy', 0.3 * (1 - wRide), w);   // v6: mounted → hips (legs) stay in MDL_RIDE mix('nkY', -yaw * 0.92, w); mix('nkX', 0, w);
             mix('aRx', -1.5, w); mix('aRy', -yaw + 0.02, w); mix('aRz', -0.04, w); mix('eR', -0.07, w); mix('eRy', 0, w);
             mix('aLx', -1.46, w); mix('aLy', -yaw - lerp(0.62, 0.1, draw), w); mix('aLz', 0.05, w);
             mix('eL', -lerp(0.75, 2.25, draw), w); mix('eLy', -0.3 * draw, w);
@@ -1718,6 +2566,10 @@ function MDL_makeViking() {
     const capeT = (P.spX < 0 ? -P.spX : 0) + wMove * lerp(0.16, 0.5, wRun) + wAir * 0.5 + (wRide + wRow) * 0.22 + Math.sin(t * 2.3) * 0.025 + Math.sin(phase * 2) * 0.03 * wMove;
     capeX = damp(capeX, capeT, 7, dt);
     capeP.rotation.x = capeX;
+    // v6: rune / legend glow lines of the gear breathe (shared uniforms, no allocation)
+    const rp = 0.84 + 0.16 * Math.sin(t * 2.1);
+    MDL_UPK[0].value.y = MDL_UPK_BASE[0] * rp; MDL_UPK[1].value.y = MDL_UPK_BASE[1] * rp; MDL_UPK[2].value.y = MDL_UPK_BASE[2] * rp;
+    MDL_UPK[1].value.x = 0.42 * (0.85 + 0.15 * Math.sin(t * 3.0)); MDL_UPK[2].value.x = 1.1 * (0.85 + 0.15 * Math.sin(t * 3.0));
     if (held) {
       if (heldTool === 'torch') held.userData.flicker(t);
       else if (heldTool === 'bow') { held.userData.setDraw(draw * 0.46); held.userData.arrow.visible = arrowOn; }
@@ -2035,6 +2887,51 @@ const MDL_SPECIES = {
         }, false);
         out.push(h);
       };
+      // v6 (§23.13): Eisen-Pferdepanzer — crinet (neck lames), chanfron (face plate), mail flank drapes, peytral + crupper
+      J.buildArmor = (out) => {
+        const IRON = MDL_gearMat('iron', 'plate'), MAIL = MDL_gearMat('iron', 'mail'), TRIM = MDL_gearMat('iron', 'trim'), LEA = MDL_gearMat('iron', 'leather');
+        out.push(MDL_armorPart(rig, 'body', 'horse:body', (b) => {
+          b.uv(2).m(MAIL);
+          for (const s of [-1, 1]) {                           // mail drapes on both flanks, open over the saddle
+            b.sheet(7, 3, (u, v, o) => {
+              const z = lerp(-0.78, 0.72, u), a = s * lerp(0.95, 1.62, v), rz = 0.37 + 0.03 * Math.sin(u * Math.PI);
+              const hem = v === 1 ? (((Math.round(u * 14) & 1) ? 0.05 : 0)) : 0;
+              o.set(Math.sin(a) * rz * 0.84 + s * v * 0.05, 1.27 + Math.cos(a) * rz - v * 0.16 - hem, z);
+            }, 3, 1.2);
+          }
+          b.uv(1).m(IRON);
+          b.sc(0.9, 1, 0.55).dome(0.36, 0, 1.18, 0.72, MDL_HPI - 0.25, 0, 0, 10, 4);        // peytral over the chest
+          b.sc(0.84, 0.95, 1).arc(0.375, 0.39, 0.42, Math.PI - 1.45, 2.9, 0, 1.33, -0.74, MDL_HPI, 0, 0, 8);   // crupper over the croup
+          b.m(TRIM);
+          b.sc(0.9, 1, 0.55).ring(0.36, 0.014, 0, 1.18, 0.72, MDL_HPI - 0.25, 0, 0, 14, 3);
+          for (const s of [-1, 1]) for (let k = 0; k < 3; k++) b.sph(0.022, s * (0.12 + k * 0.08), 1.32 - k * 0.07, 0.86 - k * 0.025, 0, 0, 0, 5, 4);
+          b.sph(0.05, 0, 1.24, 0.92, 0, 0, 0, 6, 4);
+          b.m(LEA);
+          b.sc(0.82, 1, 1).ring(0.37, 0.02, 0, 1.29, -0.52, MDL_HPI, 0, 0, 14, 3);
+        }));
+        out.push(MDL_armorPart(rig, 'neck', 'horse:crinet', (b) => {
+          b.m(IRON);
+          for (let i = 0; i < 6; i++) {                        // overlapping lames along the crest
+            const f = i / 5, y = lerp(1.5, 1.93, f), z = lerp(0.7, 1.12, f);
+            b.sc(1, 1, 0.75).arc(0.19 - f * 0.05, 0.2 - f * 0.05, 0.16, Math.PI - 1.2, 2.4, 0, y, z, -0.75, 0, 0, 7);
+          }
+          b.m(TRIM);
+          for (let i = 0; i < 6; i++) { const f = i / 5; b.sph(0.018, 0, lerp(1.6, 2.02, f), lerp(0.63, 1.04, f), 0, 0, 0, 4, 3); }
+        }));
+        out.push(MDL_armorPart(rig, 'head', 'horse:chanfron', (b) => {
+          b.m(IRON);
+          b.push(0, 1.76, 1.39, -0.86, 0, 0);
+          b.sc(1, 1, 0.45).cyl(0.075, 0.115, 0.42, 0, 0, 0, 0, 0, 0, 8, true, -0.9);
+          b.pop();
+          for (const s of [-1, 1]) {
+            b.sc(1, 1, 0.6).dome(0.05, s * 0.105, 1.84, 1.34, 0, 0, s * 1.2, 7, 3);          // eye guards
+            b.cone(0.035, 0.12, s * 0.075, 2.06, 1.17, 0.1, 0, -s * 0.18, 5);                // ear cups
+          }
+          b.m(TRIM);
+          b.cone(0.03, 0.16, 0, 1.98, 1.36, -0.55, 0, 0, 5);                                  // forehead spike
+          b.cyl(0.04, 0.04, 0.02, 0, 1.86, 1.33, -0.86 + MDL_HPI, 0, 0, 8);
+        }));
+      };
       return J;
     }
   },
@@ -2127,6 +3024,36 @@ const MDL_SPECIES = {
           for (const s of [-1, 1]) b.ring(0.035, 0.01, s * 0.15, 1.0, 1.53, 0, 0, MDL_HPI, 6, 4);
         }, false);
         out.push(h);
+      };
+      // v6 (§23.13): Runen-Bärenrüstung — dark mithril plates with glowing runes (shoulders, chest, haunches, brow)
+      J.buildArmor = (out) => {
+        const PL = MDL_gearMat('rune', 'plate'), RUNE = MDL_gearMat('rune', 'rune'), LEA = MDL_gearMat('rune', 'leather');
+        out.push(MDL_armorPart(rig, 'body', 'bear:plates', (b) => {
+          b.m(PL);
+          for (const s of [-1, 1]) {
+            b.sc(1.1, 0.75, 1.2).dome(0.3, s * 0.42, 1.36, 0.5, 0, 0, s * 0.85, 9, 4);          // pauldrons
+            b.sc(1.0, 0.7, 1.1).dome(0.24, s * 0.5, 1.15, 0.52, 0, 0, s * 1.3, 8, 3);
+            b.sc(1.05, 0.8, 1.25).dome(0.33, s * 0.4, 1.28, -0.86, 0, 0, s * 0.95, 9, 4);        // haunch plates
+          }
+          b.sc(0.8, 0.5, 1.05).dome(0.42, 0, 1.72, 0.42, 0, 0, 0, 10, 4);                      // hump plate
+          b.sc(1.0, 1, 0.5).dome(0.36, 0, 1.0, 0.86, MDL_HPI - 0.2, 0, 0, 10, 4);             // chest plate
+          b.m(RUNE);
+          for (const s of [-1, 1]) {
+            MDL_elemRune(b, 4, s * 0.62, 1.36, 0.5, s * MDL_HPI, 0.55, 0.2);
+            MDL_elemRune(b, 7, s * 0.66, 1.3, -0.86, s * MDL_HPI, 0.45, 0.22);
+          }
+          MDL_elemRune(b, 1, 0, 1.04, 1.04, 0, -0.2, 0.22);
+          b.sc(0.8, 0.5, 1.05).ring(0.425, 0.012, 0, 1.73, 0.42, 0, 0, 0, 14, 3);
+          b.m(LEA);
+          b.sc(0.9, 0.96, 1).ring(0.6, 0.03, 0, 1.0, 0.62, MDL_HPI, 0, 0, 14, 3);
+          b.sc(0.92, 0.96, 1).ring(0.6, 0.03, 0, 0.97, -0.85, MDL_HPI, 0, 0, 14, 3);
+        }));
+        out.push(MDL_armorPart(rig, 'head', 'bear:brow', (b) => {
+          b.m(PL);
+          b.sc(1.15, 0.6, 1).dome(0.21, 0, 1.24, 1.36, -0.5, 0, 0, 9, 3);
+          b.m(RUNE);
+          MDL_elemRune(b, 5, 0, 1.34, 1.52, 0, -0.9, 0.12);
+        }));
       };
       return J;
     }
@@ -2302,13 +3229,175 @@ const MDL_SPECIES = {
         }, false);
         out.push(h);
       };
+      // v6 (§23.13): Mammut-Kriegspanzer — steel shoulder + forehead plates, mail curtains on the flanks, tusk caps
+      J.buildArmor = (out) => {
+        const ST = MDL_gearMat('steel', 'plate'), MAIL = MDL_gearMat('steel', 'mail'), TRIM = MDL_gearMat('steel', 'trim'), LEA = MDL_gearMat('steel', 'leather');
+        out.push(MDL_armorPart(rig, 'body', 'mammoth:barding', (b) => {
+          b.uv(0.8).m(MAIL);
+          for (const s of [-1, 1]) {
+            b.sheet(9, 2, (u, v, o) => {
+              const z = lerp(-2.1, 1.25, u), hem = v === 1 ? (((Math.round(u * 18) & 1) ? 0.14 : 0)) : 0;
+              o.set(s * (1.36 + 0.06 * Math.sin(u * Math.PI) + v * 0.08), lerp(3.55, 2.05, v) - hem, z);
+            }, 5, 1.2);
+          }
+          b.uv(0.7).m(ST);
+          for (const s of [-1, 1]) {
+            b.sc(0.55, 1, 1.1).dome(0.9, s * 1.0, 3.85, 1.05, 0, 0, s * 0.75, 10, 4);             // shoulder plates
+            b.sc(0.5, 0.95, 1.0).dome(0.75, s * 1.08, 3.55, 1.35, 0, 0, s * 1.05, 9, 3);
+          }
+          b.m(TRIM);
+          for (const s of [-1, 1]) {
+            b.beam(s * 1.39, 3.56, -2.1, s * 1.39, 3.56, 1.25, 0.08, 0.06);
+            for (let k = 0; k < 5; k++) b.cone(0.07, 0.24, s * (1.1 + k * 0.05), 4.35 - k * 0.12, 0.7 + k * 0.17, -0.2, 0, -s * 0.9, 5);
+          }
+          b.m(LEA);
+          b.sc(0.95, 0.94, 1).ring(1.36, 0.05, 0, 3.15, 1.2, MDL_HPI, 0, 0, 18, 3);
+        }));
+        out.push(MDL_armorPart(rig, 'head', 'mammoth:head', (b) => {
+          b.uv(0.7).m(ST);
+          b.sc(0.95, 1.15, 0.45).dome(0.62, 0, 4.2, 2.98, -0.55, 0, 0, 10, 4);                  // forehead plate
+          b.sc(0.8, 1, 0.5).cyl(0.26, 0.34, 0.6, 0, 3.45, 3.12, 0.15, 0, 0, 8, true, 0);       // trunk root guard
+          b.m(TRIM);
+          b.cone(0.09, 0.42, 0, 4.72, 3.0, -0.45, 0, 0, 6);                                    // crest spike
+          for (const s of [-1, 1]) {
+            b.ring(0.19, 0.04, s * 0.53, 2.45, 3.4, 0.75, 0, s * 0.3, 10, 4);
+            b.ring(0.17, 0.04, s * 0.85, 1.7, 4.4, 1.5, 0, s * 0.1, 10, 4);
+            // tusk caps over the last segment + a steel point
+            b.limb(s * 0.92, 1.85, 5.85, s * 0.56, 2.5, 6.2, 0.11, 0.07, 7);
+            b.limb(s * 0.56, 2.5, 6.2, s * 0.25, 3.05, 6.12, 0.07, 0.006, 6);
+          }
+          b.m(LEA);
+          b.sc(0.92, 1, 1).ring(0.82, 0.045, 0, 4.22, 2.56, 0.5, 0, 0, 14, 3);
+        }));
+      };
       return J;
     }
   }
 };
 
+// ── v6: beasts of src/32-beasts.js (orchestrator amendment to §23.13) ─────────────────────────
+// MDL_BEASTS (declared by 32-beasts.js, resolved lazily at call time) maps a species to either a descriptor shaped like an
+// MDL_SPECIES entry (runs through MDL_makeCreature) or a full factory function (species) → creature handle (troll).
+const MDL_BEAST_ERR = {};                        // species → message of a builder that threw (fallback: deer); see notes
+function MDL_beastEntry(species) {
+  if (typeof species !== 'string' || !species) return null;
+  if (typeof MDL_BEASTS === 'undefined' || !MDL_BEASTS || typeof MDL_BEASTS !== 'object') return null;
+  return Object.prototype.hasOwnProperty.call(MDL_BEASTS, species) ? MDL_BEASTS[species] : null;
+}
+
+// Fills the parts of the handle contract a factory may have left out (never throws later in 50-creatures).
+function MDL_fixHandle(h, species) {
+  if (!h.group.userData.mdlSpecies) h.group.userData.mdlSpecies = species;
+  if (!h.species) h.species = species;
+  const def = (typeof CREATURE_DEFS !== 'undefined' && CREATURE_DEFS[species]) || MDL_NOSTATE;
+  if (!(h.radius > 0)) h.radius = def.radius > 0 ? def.radius : 0.8;
+  if (!(h.height > 0)) h.height = def.height > 0 ? def.height : 2;
+  if (!h.seat || !h.seat.isObject3D) { h.seat = new THREE.Object3D(); h.seat.name = 'seat'; h.seat.position.y = h.height * 0.6; h.group.add(h.seat); }
+  for (const k of ['setSaddle', 'setArmor', 'play', 'update']) if (typeof h[k] !== 'function') h[k] = MDL_NOOP;
+  return h;
+}
+
 function MDL_makeCreature(species) {
-  const S = MDL_SPECIES[species] || MDL_SPECIES.deer;
+  let S = MDL_SPECIES[species] || null;
+  if (!S) {
+    const B = MDL_beastEntry(species);
+    if (typeof B === 'function') {
+      try {
+        const h = B(species);
+        if (h && h.group && h.group.isObject3D) return MDL_fixHandle(h, species);
+        MDL_BEAST_ERR[species] = 'factory returned no handle';
+      } catch (e) { MDL_BEAST_ERR[species] = String(e && e.message || e); }
+    } else if (B && typeof B === 'object' && typeof B.build === 'function') S = B;
+  }
+  if (S && !MDL_SPECIES[species]) {
+    try { return MDL_creatureFrom(S, species); } catch (e) { MDL_BEAST_ERR[species] = String(e && e.message || e); }
+  }
+  return MDL_creatureFrom(S && MDL_SPECIES[species] ? S : MDL_SPECIES.deer, null);
+}
+
+// Rider leg pose for a species ([abduct, thigh, knee, kneeZ]); the beast descriptor's `ride` wins over the defaults.
+function MDL_ridePose(riding) {
+  const B = MDL_SPECIES[riding] ? null : MDL_beastEntry(riding);
+  if (B && Array.isArray(B.ride) && B.ride.length >= 4) return B.ride;
+  return MDL_RIDE[riding] || MDL_RIDE.horse;
+}
+
+// Armour / saddle parts of a rig with keys OUTSIDE the 'cr:' prefix (elemental / spirit looks never convert them), no shadow.
+function MDL_armorPart(rig, pivot, key, build, shadow) {
+  const a = rig && rig.abs[pivot], par = rig && rig.j[pivot];
+  if (!a || !par) return null;
+  const mesh = MDL_mesh('arm:' + key, build, !!shadow, a[0], a[1], a[2]);
+  mesh.userData.mdlArmor = true;
+  par.add(mesh);
+  return mesh;
+}
+function MDL_saddlePart(rig, pivot, key, build, shadow) {
+  const a = rig && rig.abs[pivot], par = rig && rig.j[pivot];
+  if (!a || !par) return null;
+  const mesh = MDL_mesh('sad:' + key, build, !!shadow, a[0], a[1], a[2]);
+  mesh.userData.mdlSaddle = true;
+  par.add(mesh);
+  return mesh;
+}
+
+// Generic Nordic riding saddle (MODEL space): o = { y: seat top, z: seat centre, rx: barrel half width, ry: barrel half height
+// (centre cy = y − ry), len: blanket length, cloth: hex | material, horn: 'antler' | 'bone' | null, stirrup: drop below the barrel
+// side (m), fur: bool (fur roll on the cantle), metal: 'bronze' | 'iron' | 'gold', bags: bool }
+function MDL_saddleBuild(b, o) {
+  o = o || MDL_NOSTATE;
+  const y = o.y || 1.5, z = o.z || 0, rx = o.rx || 0.3, ry = o.ry || 0.35, len = o.len || 0.9, cy = y - ry;
+  const CLOTH = o.cloth && o.cloth.isMaterial ? o.cloth : MDL_variant('clothRed', typeof o.cloth === 'number' ? o.cloth : 0xffffff, true, 1.4);
+  const METAL = o.metal || 'bronze';
+  MDL_blanket(b, CLOTH, rx * 1.02, ry * 1.04, cy, z - len * 0.5, z + len * 0.5, 1.25, 0.05 * Math.max(0.6, rx / 0.3));
+  b.m('leather');
+  b.sc(rx * 2.6, 0.36 * Math.max(0.8, rx / 0.3), 1.5).sph(0.2, 0, y + 0.02, z, 0, 0, 0, 8, 5);
+  b.sc(1.0, 1, 0.5).sph(0.085 * Math.max(0.8, rx / 0.3), 0, y + 0.1, z + 0.27, 0, 0, 0, 6, 4);
+  b.sc(1.5, 1, 0.42).sph(0.105 * Math.max(0.8, rx / 0.3), 0, y + 0.09, z - 0.27, 0, 0, 0, 7, 4);
+  for (const s of [-1, 1]) {
+    b.box(0.02, 0.24, 0.26, s * (rx * 0.92), cy + ry * 0.5, z, 0, 0, s * 0.2);
+    const sd = o.stirrup || 0.4;
+    b.beam(s * rx * 0.95, cy + ry * 0.3, z + 0.06, s * (rx * 1.08), cy + ry * 0.3 - sd, z + 0.1, 0.035, 0.012);
+    if (o.bags) { b.box(0.09, 0.17, 0.2, s * rx * 1.0, cy + ry * 0.5, z - 0.33, 0, 0, s * 0.18); b.box(0.095, 0.05, 0.21, s * rx * 1.02, cy + ry * 0.7, z - 0.33, 0, 0, s * 0.18); }
+  }
+  b.m('leatherDark');
+  b.sc(rx / 0.36, ry / 0.36, 1).ring(0.36, 0.022, 0, cy, z + 0.16, MDL_HPI, 0, 0, 14, 4);
+  b.m(METAL);
+  for (const s of [-1, 1]) {
+    const sd = o.stirrup || 0.4;
+    b.ring(0.06, 0.012, s * (rx * 1.1), cy + ry * 0.3 - sd - 0.04, z + 0.105, 0, 0, MDL_HPI, 8, 4);
+    b.box(0.04, 0.04, 0.02, s * rx * 0.97, cy + ry * 0.75, z + 0.16);
+  }
+  b.sph(0.03, 0, y + 0.16, z + 0.28, 0, 0, 0, 5, 4);
+  if (o.horn === 'antler' || o.horn === 'bone') {
+    b.m('bone');
+    for (const s of [-1, 1]) b.tube([0, y + 0.1, z + 0.28, 0.022, s * 0.07, y + 0.22, z + 0.33, 0.016, s * 0.14, y + 0.27, z + 0.3, 0.006], 5, 2, true);
+  }
+  if (o.fur) { b.m('furGrey').sc(1.6, 0.7, 0.7).sph(0.1, 0, y + 0.1, z - 0.32, 0, 0, 0, 7, 4); }
+}
+
+// Material for a mount armour / saddle part of a gear tier (cached): kind 'plate' | 'mail' | 'trim' | 'rune' | 'leather' | 'cloth'.
+function MDL_gearMat(tier, kind) {
+  const key = 'gm|' + tier + '|' + kind;
+  let m = MDL_VAR.get(key);
+  if (m) return m;
+  if (kind === 'rune' || (kind === 'trim' && tier === 'rune')) {
+    m = new THREE.MeshLambertMaterial({ color: 0x0a1a2c, emissive: tier === 'legend' ? 0xffc860 : 0x4f9cff, emissiveIntensity: 1.25, flatShading: true });
+    m.userData.mdlKeep = true;
+  } else if (kind === 'mail') m = MDL_variant('chainmail', tier === 'rune' ? 0x7a86a8 : (tier === 'steel' ? 0xd8dee8 : null), true, tier === 'steel' ? 1.15 : 1);
+  else if (kind === 'leather') m = Mats.get('leatherDark');
+  else if (kind === 'cloth') m = MDL_variant('clothRed', tier === 'rune' ? 0x5a6cb0 : 0xffffff, true, 1.3);
+  else if (kind === 'trim') m = tier === 'legend' || tier === 'steel' ? MDL_variant('gold', tier === 'steel' ? 0xe8d0a0 : null) : Mats.get('bronze');
+  else {
+    const T = { leather: ['leather', null, 1], fur: ['fur', null, 1], bronze: ['bronze', null, 1], iron: ['iron', null, 1],
+      steel: ['iron', 0xcfd6e0, 1.25], rune: ['ironDark', 0x6a7690, 1.1], legend: ['iron', 0xe0e4ea, 1.2], wood: ['plank', null, 1] }[tier] || ['iron', null, 1];
+    m = T[1] === null && T[2] === 1 ? Mats.get(T[0]) : MDL_variant(T[0], T[1], false, T[2]);
+  }
+  if (!m.name) m.name = key;
+  MDL_VAR.set(key, m);
+  return m;
+}
+
+function MDL_creatureFrom(S, beastKey) {
   const def = CREATURE_DEFS[S.id] || MDL_NOSTATE;
   const group = new THREE.Group();
   group.name = 'creature:' + S.id;
@@ -2318,12 +3407,15 @@ function MDL_makeCreature(species) {
   const J = S.build(rig);
   group.userData.mdlSpecies = S.id;              // v4: rest positions of the pivots (model space) for elementalLook
   group.userData.mdlAbs = rig.abs;
-  const torso = J.torso, neck = J.neck, head = J.head, jaw = J.jaw || null, tail = J.tail, tail2 = J.tail2 || null;
-  const legs = J.legs, trunk = J.trunk || null, ears = J.ears || null;
+  if (beastKey) group.userData.mdlBeast = beastKey;
+  const torso = J.torso || new THREE.Object3D(), neck = J.neck || new THREE.Object3D(), head = J.head || new THREE.Object3D();
+  const jaw = J.jaw || null, tail = J.tail || new THREE.Object3D(), tail2 = J.tail2 || null;
+  const legs = Array.isArray(J.legs) ? J.legs : [], trunk = J.trunk || null, ears = J.ears || null;
+  const nLegs = legs.length;
   const offW = [0, Math.PI, Math.PI + 0.3, 0.3], offR = [0, 0.7, 3.5, 2.9];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < nLegs; i++) {
     const lg = legs[i];
-    lg.offW = offW[i]; lg.offR = offR[i];
+    lg.offW = offW[i % 4]; lg.offR = offR[i % 4];
     lg.lieUp = Math.atan2(2 * lg.x, lg.len) + 0.06;
     lg.lieLow = Math.asin(clamp((S.halfW - lg.x) / lg.len, -0.5, 0.5)) * 0.8;
   }
@@ -2339,6 +3431,12 @@ function MDL_makeCreature(species) {
   let t = 0, phase = Math.random() * 6, move = 0, runW = 0, lie = 0;
   let act = null, actT = 0, actDur = 1;
   let saddleParts = null, banners = null, saddled = false;
+  let wAir = 0, wGlide = 0, wCharge = 0;
+  const armorSets = {};
+  let armorId = null;
+  const AO = { speed: 0, move: 0, runW: 0, lie: 0, up: 1, phase: 0, air: 0, glide: 0, charge: 0, act: null, actU: 0, dead: false, down: false };
+  const animate = typeof S.animate === 'function' ? S.animate : (typeof J.animate === 'function' ? J.animate : null);
+  const leapK = S.leap || MDL_NOSTATE, crouchK = leapK.crouch > 0 ? leapK.crouch : 1, stretchK = leapK.stretch > 0 ? leapK.stretch : 1;
 
   function setSaddle(on) {
     on = !!on;
@@ -2346,15 +3444,46 @@ function MDL_makeCreature(species) {
       saddleParts = []; banners = [];
       J.buildSaddle(saddleParts, banners);
     }
-    if (saddleParts) for (const o of saddleParts) o.visible = on;
+    if (saddleParts) for (const o of saddleParts) if (o) o.visible = on;
     saddled = on && !!saddleParts;
   }
 
+  // v6 (§23.13): mount armour, built lazily per item id, then toggled by visibility. Unknown / foreign ids → nothing shown.
+  function setArmor(itemId) {
+    const id = typeof itemId === 'string' && itemId ? itemId : null;
+    if (id === armorId) return;
+    if (armorId && armorSets[armorId]) for (const o of armorSets[armorId]) if (o) o.visible = false;
+    armorId = id;
+    if (!id) return;
+    let list = armorSets[id];
+    if (!list) {
+      list = [];
+      const it = typeof ITEMS !== 'undefined' && ITEMS ? ITEMS[id] : null;
+      const okSpecies = !it || !it.species || it.species === S.id;
+      if (okSpecies && typeof J.buildArmor === 'function') {
+        try { J.buildArmor(list, id, (it && it.gearTier) || null); } catch (e) { MDL_BEAST_ERR[S.id + ':armor'] = String(e && e.message || e); }
+      }
+      armorSets[id] = list;
+    }
+    for (const o of list) if (o) o.visible = true;
+  }
+
   function play(action, duration) {
-    if (action !== 'attack' && action !== 'hurt' && action !== 'stomp' && action !== 'eat') return;
+    let d;
+    switch (action) {
+      case 'attack': d = S.atkDur; break;
+      case 'hurt': d = 0.4; break;
+      case 'stomp': d = 1.3; break;
+      case 'eat': d = 2.4; break;
+      case 'leap': d = 0.9; break;
+      case 'charge': d = 1.0; break;
+      case 'glide': d = 1.2; break;
+      case 'smash': d = 1.1; break;
+      default: return;
+    }
     act = action;
     actT = 0;
-    actDur = duration > 0.05 ? duration : (action === 'attack' ? S.atkDur : (action === 'hurt' ? 0.4 : (action === 'stomp' ? 1.3 : 2.4)));
+    actDur = duration > 0.05 ? duration : d;
   }
 
   function update(dt, st) {
@@ -2368,18 +3497,43 @@ function MDL_makeCreature(species) {
     const runT = down ? 0 : (st.running ? clamp((speed - walk * 0.9) / (walk * 0.5), 0, 1) : smoothstep(walk * 1.5, Math.max(walk * 1.7, run * 0.8), speed));
     runW = damp(runW, runT, 6, dt);
     lie = damp(lie, down ? 1 : 0, down ? 3.2 : 2.4, dt);
-    phase += dt * MDL_TAU * speed / lerp(S.strideW, S.strideR, runW);
+    // v6: airborne / gliding / charging weights (state flags or the matching one-shot)
+    const airT = down ? 0 : ((st.air === true || st.air > 0) ? 1 : 0);
+    const gl = down ? 0 : (st.glide === true ? 1 : (st.glide > 0 ? (st.glide < 1 ? st.glide : 1) : 0));
+    const ch = down ? 0 : (st.charge === true ? 1 : (st.charge > 0 ? (st.charge < 1 ? st.charge : 1) : 0));
+    wAir = damp(wAir, Math.max(airT, gl), airT ? 10 : 7, dt);
+    wGlide = damp(wGlide, gl, 5, dt);
+    wCharge = damp(wCharge, ch, 6, dt);
+    phase += dt * MDL_TAU * speed / (lerp(S.strideW, S.strideR, runW) * (1 + 0.25 * wCharge));
     if (phase > 6283.1853) phase -= 6283.1853;
     const L = MDL_ease(lie), up = 1 - L;
 
     // one-shot action → pose modifiers
     let aPitch = 0, aLunge = 0, aY = 0, aNeckX = 0, aHeadX = 0, aHeadY = 0, aJaw = 0, aFrontHip = 0, aFrontKnee = 0;
-    let aRaise = 0, aStrike = 0, aTrunk = 0, aCurl = 0, aRoll = 0;
+    let aRaise = 0, aStrike = 0, aTrunk = 0, aCurl = 0, aRoll = 0, aHindHip = 0, aHindKnee = 0, actU = 0;
+    let aGlide = 0, aCharge = 0;
     if (act) {
       actT += dt;
       const u = actT / actDur;
+      actU = u < 1 ? u : 1;
       if (u >= 1) act = null;
-      else if (act === 'attack') {
+      else if (act === 'leap') {
+        // crouch (0–25 %), launch + stretched flight (25–75 %), landing absorb (75–100 %)
+        const c = MDL_win(u, 0, 0.2, 0.24, 0.32), f = MDL_win(u, 0.24, 0.36, 0.62, 0.78), l = MDL_win(u, 0.72, 0.8, 0.86, 1);
+        aY = (-0.12 * c * crouchK - 0.07 * l) * big; aPitch = 0.1 * c * crouchK - 0.16 * f * stretchK * MDL_win(u, 0.24, 0.32, 0.45, 0.62) + 0.08 * f * MDL_win(u, 0.5, 0.65, 0.7, 0.78) + 0.05 * l;
+        aFrontHip = 0.35 * c - 1.0 * f * stretchK + 0.25 * l; aFrontKnee = 0.6 * c + 0.25 * f + 0.4 * l;
+        aHindHip = -0.45 * c * crouchK + 0.95 * f * stretchK - 0.2 * l; aHindKnee = -0.7 * c * crouchK - 0.15 * f - 0.35 * l;
+        aNeckX = 0.25 * c - 0.3 * f + 0.15 * l; aHeadX = -0.15 * f; aJaw = 0.7 * MDL_win(u, 0.4, 0.6, 0.72, 0.82);
+        aLunge = S.lunge * 0.5 * f;
+      } else if (act === 'charge') {
+        aCharge = MDL_win(u, 0, 0.15, 0.85, 1);
+      } else if (act === 'glide') {
+        aGlide = MDL_win(u, 0, 0.18, 0.8, 1);
+      } else if (act === 'smash') {
+        const r = MDL_win(u, 0, 0.4, 0.5, 0.58), slam = MDL_win(u, 0.52, 0.56, 0.62, 0.9);
+        aPitch = -S.rear * 1.1 * r + 0.1 * slam; aFrontHip = -0.8 * r + 0.25 * slam; aFrontKnee = 1.2 * MDL_win(u, 0, 0.3, 0.42, 0.56);
+        aNeckX = -0.35 * r + 0.3 * slam; aHeadX = 0.2 * slam; aY = -0.06 * big * slam; aJaw = 0.6 * r; aTrunk = r;
+      } else if (act === 'attack') {
         switch (S.attack) {
           case 'bite': {
             const c = MDL_win(u, 0, 0.2, 0.25, 0.45), l = MDL_win(u, 0.22, 0.42, 0.55, 0.95);
@@ -2430,12 +3584,22 @@ function MDL_makeCreature(species) {
         aCurl = e * (0.5 - 0.5 * Math.cos(actT * 2.6));
       }
     }
-    if (down) { aPitch = 0; aLunge *= 0.3; aFrontHip = 0; aFrontKnee = 0; aRaise = 0; aStrike = 0; aTrunk = 0; aCurl = 0; aNeckX *= 0.3; }
+    if (down) { aPitch = 0; aLunge *= 0.3; aFrontHip = 0; aFrontKnee = 0; aRaise = 0; aStrike = 0; aTrunk = 0; aCurl = 0; aNeckX *= 0.3; aHindHip = 0; aHindKnee = 0; aGlide = 0; aCharge = 0; }
+    // v6: charge (head low, ears back), airborne (legs tucked), glide (level body, legs trailing)
+    const kCh = Math.max(wCharge, aCharge) * up, kGl = Math.max(wGlide, aGlide) * up, kAir = wAir * up;
+    if (kCh > 0.001) { aNeckX += 0.45 * kCh; aHeadX += 0.3 * kCh; aPitch += 0.05 * kCh; aY -= 0.04 * big * kCh; }
+    if (kAir > 0.001) {
+      const tuck = kAir * (1 - kGl);
+      aFrontHip += -0.55 * tuck + 0.75 * kGl; aFrontKnee += 0.95 * tuck + 0.6 * kGl;
+      aHindHip += 0.55 * tuck + 0.9 * kGl; aHindKnee += -0.6 * tuck - 0.2 * kGl;
+      aNeckX -= 0.12 * kAir; aPitch -= 0.04 * tuck;
+    }
+    const gaitK = 1 - kAir;
 
     // body
     const s1 = Math.sin(phase);
-    const gbob = (Math.cos(2 * phase) * S.bobW * (1 - runW) + Math.sin(phase + 0.7) * S.bobR * runW) * move;
-    const gpitch = Math.cos(phase + 0.7) * S.pitchR * runW * move;
+    const gbob = (Math.cos(2 * phase) * S.bobW * (1 - runW) + Math.sin(phase + 0.7) * S.bobR * runW) * move * gaitK;
+    const gpitch = Math.cos(phase + 0.7) * S.pitchR * runW * move * gaitK;
     const pitch = (gpitch + aPitch) * up;
     const breathe = dead ? 0 : Math.sin(tt * S.breath * (down ? 0.55 : 1));
     tilt.position.y = lerp(S.cy, S.halfW, L);
@@ -2470,8 +3634,8 @@ function MDL_makeCreature(species) {
     }
 
     // legs
-    const A = lerp(S.swingW, S.swingR, runW) * move, K = lerp(S.liftW, S.liftR, runW) * move;
-    for (let i = 0; i < 4; i++) {
+    const A = lerp(S.swingW, S.swingR, runW) * move * gaitK * (1 + 0.15 * kCh), K = lerp(S.liftW, S.liftR, runW) * move * gaitK;
+    for (let i = 0; i < nLegs; i++) {
       const lg = legs[i];
       const ph = phase + lerp(lg.offW, lg.offR, runW), s = Math.sin(ph), c = Math.cos(ph), lift = c > 0 ? c : 0;
       let hx = -A * s - lift * A * 0.25 - pitch;
@@ -2480,7 +3644,7 @@ function MDL_makeCreature(species) {
       if (lg.front) {
         hx += aFrontHip; kx += aFrontKnee;
         if (lg.side < 0 && (aRaise > 0 || aStrike > 0)) { hx += -1.7 * aRaise - 0.55 * aStrike; kx += 0.7 * aRaise; hzr = -0.5 * aRaise + 0.35 * aStrike; }
-      }
+      } else { hx += aHindHip; kx += aHindKnee; }
       if (L > 0.001) {
         const buckle = Math.sin(L * Math.PI);
         hx = lerp(hx, lg.front ? -0.32 : 0.28, L);
@@ -2511,6 +3675,12 @@ function MDL_makeCreature(species) {
         bn.rotation.x = clamp(speed * 0.045, 0, 0.5) + Math.sin(tt * 2.6 + i * 2) * 0.06;
       }
     }
+    // v6: per-species hook (wings, manes, tail segments) — one reused state object, no allocation
+    if (animate) {
+      AO.speed = speed; AO.move = move; AO.runW = runW; AO.lie = L; AO.up = up; AO.phase = phase;
+      AO.air = kAir; AO.glide = kGl; AO.charge = kCh; AO.act = act; AO.actU = actU; AO.dead = dead; AO.down = down;
+      animate(J, tt, dt, AO);
+    }
   }
 
   update(0, null);
@@ -2518,7 +3688,7 @@ function MDL_makeCreature(species) {
     group, species: S.id,
     radius: def.radius > 0 ? def.radius : 0.6,
     height: def.height > 0 ? def.height : S.cy * 1.5,
-    seat, setSaddle, play, update
+    seat, setSaddle, setArmor, play, update
   };
 }
 
@@ -5131,6 +6301,16 @@ function MDL_fxPaint(name, ctx, w, h) {
       ctx.stroke();
     }
     ctx.shadowBlur = 0;
+  } else if (name === 'leaf') {                 // v6: small birch leaf for the Waldgeist look
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.beginPath();
+    ctx.moveTo(c, h * 0.08);
+    ctx.quadraticCurveTo(w * 0.92, h * 0.4, c, h * 0.86);
+    ctx.quadraticCurveTo(w * 0.08, h * 0.4, c, h * 0.08);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(120,120,120,0.9)';
+    ctx.lineWidth = w * 0.03;
+    ctx.beginPath(); ctx.moveTo(c, h * 0.12); ctx.lineTo(c, h * 0.95); ctx.stroke();
   } else if (name.slice(0, 4) === 'rune') {
     const i = parseInt(name.slice(4), 10) || 0;
     ctx.lineCap = 'round';
@@ -5506,7 +6686,7 @@ function MDL_makeRuneAltar(opts) {
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 const MDL_ELEM_MATS = new Map();      // 'elem|class|uuid' → converted clone of an ORIGINAL species material
 const MDL_ELEM_ARRS = new Map();      // 'elem|partKey' → converted material (array) of a cached creature part
-const MDL_ELEM_PULSE = { fire: [], frost: [], thunder: [], shadow: [] };   // flat [material, base intensity, mode]
+const MDL_ELEM_PULSE = { fire: [], frost: [], thunder: [], shadow: [], nature: [], rune: [] };   // flat [material, base intensity, mode]
 let MDL_ELEM_R = null;
 
 // Per element and material class: colour / map / emissive of the clone; pulse: 1 flicker, 2 crackle, 3 slow breath.
@@ -5517,7 +6697,10 @@ const MDL_ELEM_LOOK = {
     flame: { color: 0x5a1a06, emissive: 0xff7a2a, ei: 1.45, emap: 'ember', pulse: 1 },
     hoof: { color: 0x3a1206, emissive: 0xff6a1a, ei: 1.4, pulse: 1 },
     eye: { color: 0x2a0a00, emissive: 0xffb040, ei: 2.2 },
-    rune: { color: 0x301006, emissive: 0xff7a26, ei: 1.5, pulse: 1 }
+    rune: { color: 0x301006, emissive: 0xff7a26, ei: 1.5, pulse: 1 },
+    coat: { color: 0x3a3230, emissive: 0xff4a14, ei: 0.08, emap: 'ember', pulse: 1 },      // v6 generic classes (beasts)
+    tusk: { color: 0x3a1206, emissive: 0xff6a1a, ei: 1.2, pulse: 1 },
+    vein: { color: 0x301006, emissive: 0xff7a26, ei: 1.3, pulse: 1 }
   },
   frost: {
     fur: { map: 'furWhite', color: 0xb4d4f2, emissive: 0x0a2238, ei: 0.6 },
@@ -5526,7 +6709,10 @@ const MDL_ELEM_LOOK = {
     ice: { color: 0xdff6ff, emissive: 0x5fc8ff, ei: 0.9 },
     eye: { color: 0x0a2030, emissive: 0x8fe8ff, ei: 2.4 },
     rune: { color: 0x0a2436, emissive: 0x6fd8ff, ei: 1.6, pulse: 3 },
-    crystal: { color: 0xcdeeff, emissive: 0x3a96d8, ei: 0.6, pulse: 3 }
+    crystal: { color: 0xcdeeff, emissive: 0x3a96d8, ei: 0.6, pulse: 3 },
+    coat: { map: 'furWhite', color: 0xbcd8f2, emissive: 0x0a2238, ei: 0.6 },
+    tusk: { color: 0xdff6ff, emissive: 0x5fc8ff, ei: 0.9 },
+    vein: { color: 0x0a2436, emissive: 0x6fd8ff, ei: 1.3, pulse: 3 }
   },
   thunder: {
     fur: { map: 'furGrey', color: 0xb0bccf, emissive: 0x0a1424, ei: 1 },
@@ -5534,16 +6720,55 @@ const MDL_ELEM_LOOK = {
     skin: { color: 0x2c3240 },
     tusk: { color: 0xe8f6ff, emissive: 0x8fd2ff, ei: 1.0, pulse: 2 },
     eye: { color: 0x0a1a2a, emissive: 0xd8f2ff, ei: 2.6 },
-    rune: { color: 0x0a1a2c, emissive: 0xbfe6ff, ei: 1.7, pulse: 2 }
+    rune: { color: 0x0a1a2c, emissive: 0xbfe6ff, ei: 1.7, pulse: 2 },
+    coat: { map: 'furGrey', color: 0xb4c0d2, emissive: 0x0a1424, ei: 1 },
+    vein: { color: 0x0a1a2c, emissive: 0xbfe6ff, ei: 1.4, pulse: 2 }
   },
   shadow: {
     body: { map: 'furDark', color: 0x9a86c8, emissive: 0x160a2c, ei: 1 },
     belly: { map: 'furDark', color: 0xb4a2d8, emissive: 0x160a2c, ei: 1 },
     spine: { map: 'furDark', color: 0x5a3c8a, emissive: 0x9a5cff, ei: 0.75, emap: 'furGrey', pulse: 3 },
     eye: { basic: 0xe6ccff },
-    rune: { color: 0x14081e, emissive: 0x9a5cff, ei: 1.4, pulse: 3 }
+    rune: { color: 0x14081e, emissive: 0x9a5cff, ei: 1.4, pulse: 3 },
+    coat: { map: 'furDark', color: 0x9a86c8, emissive: 0x160a2c, ei: 1 },
+    tusk: { color: 0x2a1a40, emissive: 0x9a5cff, ei: 0.7, pulse: 3 },
+    vein: { color: 0x14081e, emissive: 0x9a5cff, ei: 1.2, pulse: 3 }
+  },
+  // v6 (§23.13): Waldgeist (moss-green body with glowing veins) and Runen (weathered stone with golden rune lines)
+  nature: {
+    coat: { map: 'furGrey', color: 0x7f9a62, emissive: 0x0c2a12, ei: 1 },
+    dark: { map: 'furGrey', color: 0x4f6a3e, emissive: 0x0a2410, ei: 1 },
+    tusk: { color: 0xd8ecc0, emissive: 0x5aff8a, ei: 0.65, pulse: 3 },
+    hoof: { color: 0x2a3a1e, emissive: 0x1a5a24, ei: 0.6 },
+    eye: { color: 0x0a2010, emissive: 0xa8ffc0, ei: 2.3 },
+    rune: { color: 0x0a2410, emissive: 0x7dff9a, ei: 1.5, pulse: 3 },
+    vein: { color: 0x14301a, emissive: 0x5aff8a, ei: 1.2, pulse: 3 },
+    leaf: { color: 0x3f7a2c, emissive: 0x0e3a10, ei: 0.8 }
+  },
+  rune: {
+    coat: { map: 'rock', color: 0x9a9284, emissive: 0x1a1206, ei: 1 },
+    dark: { map: 'rock', color: 0x6a6458, emissive: 0x120c04, ei: 1 },
+    tusk: { color: 0xf2e2b0, emissive: 0xffc85a, ei: 0.8, pulse: 3 },
+    hoof: { color: 0x3a3428, emissive: 0x3a2808, ei: 0.6 },
+    eye: { color: 0x2a1a04, emissive: 0xffe08a, ei: 2.4 },
+    rune: { color: 0x2a1a04, emissive: 0xffc85a, ei: 1.6, pulse: 3 },
+    vein: { color: 0x2a1a04, emissive: 0xffb83a, ei: 1.3, pulse: 3 },
+    crystal: { color: 0xffe6a8, emissive: 0xffb83a, ei: 0.9, pulse: 3 }
   }
 };
+
+// v6: generic class of a material by its MDL_variant / Mats base name (fur / hide → coat, bone → tusk, eye → eye).
+const MDL_ELEM_GENERIC = { fur: 'coat', furGrey: 'coat', furDark: 'coat', furWhite: 'coat', hide: 'coat', rock: 'coat', rockDark: 'coat',
+  stone: 'coat', bone: 'tusk', eye: 'eye' };
+const MDL_ELEM_PAIRS = { fire: 'horse', frost: 'bear', thunder: 'mammoth', shadow: 'wolf' };
+function MDL_elemGeneric(elem, m) {
+  const base = String((m && m.name) || '').split('|')[0];
+  const c = MDL_ELEM_GENERIC[base];
+  if (!c) return null;
+  const L = MDL_ELEM_LOOK[elem];
+  if (L && L[c]) return c;
+  return c === 'coat' && L && L.fur ? 'fur' : (c === 'coat' && L && L.body ? 'body' : null);
+}
 
 function MDL_elemRefs() {
   if (MDL_ELEM_R) return MDL_ELEM_R;
@@ -5560,8 +6785,19 @@ function MDL_elemRefs() {
 }
 
 // Class of an original part material under an element (null = keep). part = cached part key without 'cr:<species>:'.
-function MDL_elemClass(elem, part, m, R) {
+function MDL_elemClass(elem, part, m, R, sp) {
   if (!m || part === 'saddle' || part === 'bridle' || part === 'harness' || part === 'banner') return null;
+  if (m.userData && m.userData.mdlKeep) return null;
+  if (sp && !MDL_SPECIES[sp]) {                               // v6: beasts of 32-beasts.js
+    const B = MDL_beastEntry(sp);
+    if (B && typeof B.elemClass === 'function') {
+      let c;
+      try { c = B.elemClass(elem, part, m); } catch (e) { c = undefined; }
+      if (c !== undefined) return c && MDL_ELEM_LOOK[elem] && MDL_ELEM_LOOK[elem][c] ? c : null;
+    }
+    return MDL_elemGeneric(elem, m);
+  }
+  if (sp && MDL_ELEM_PAIRS[elem] !== sp) return MDL_elemGeneric(elem, m);   // v6: other pairings get the generic conversion
   if (elem === 'fire') {
     if (m === R.eye) return 'eye';
     if (m === R.horseHoof) return 'hoof';
@@ -5661,7 +6897,7 @@ class MDL_ElemLook {
       let mat = MDL_ELEM_ARRS.get(ck);
       if (mat === undefined) {
         const i1 = ud.mdlKey.indexOf(':', 3), part = i1 > 0 ? ud.mdlKey.slice(i1 + 1) : '';
-        const arr = ud.mdlMats.map((m) => MDL_elemMat(elem, MDL_elemClass(elem, part, m, R), m));
+        const arr = ud.mdlMats.map((m) => MDL_elemMat(elem, MDL_elemClass(elem, part, m, R, this.species), m));
         mat = arr.length === 1 ? arr[0] : arr;
         MDL_ELEM_ARRS.set(ck, mat);
       }
@@ -5679,7 +6915,13 @@ class MDL_ElemLook {
     }
     // 3. element dressing
     const sp = this.species;
-    if (elem === 'fire' && sp === 'horse') this._fire();
+    const B = MDL_SPECIES[sp] ? null : MDL_beastEntry(sp);
+    let dressed = false;
+    if (B && B.dress && typeof B.dress[elem] === 'function') {      // v6: beast + element dressing of 32-beasts.js
+      try { B.dress[elem](this); dressed = true; } catch (e) { MDL_BEAST_ERR[sp + ':' + elem] = String(e && e.message || e); }
+    }
+    if (dressed) { /* done */ }
+    else if (elem === 'fire' && sp === 'horse') this._fire();
     else if (elem === 'frost' && sp === 'bear') this._frost();
     else if (elem === 'thunder' && sp === 'mammoth') this._thunder();
     else if (elem === 'shadow' && sp === 'wolf') this._shadow();
@@ -5852,6 +7094,39 @@ class MDL_ElemLook {
     const g = this.mat('glow', hex, 0.8);
     const head = this.abs.head;
     if (head) this.spr(g, 'head', head[0], head[1], head[2], 0.5, 4);
+    this._ambient(1);
+  }
+
+  // v6: element-typed ambient effects sized from the rig (any species; beasts without an own dressing, nature / rune)
+  _ambient(k) {
+    const body = this.abs.body || [0, 1, 0], head = this.abs.head || [0, body[1] * 1.3, body[1] * 0.6];
+    const cy = body[1], rx = Math.max(0.45, cy * 0.62) * (k || 1), hz = Math.max(0.3, Math.abs(head[2]) * 0.4);
+    const e = this.elem;
+    if (e === 'nature') {
+      const fly = this.mat('glow', 0xb8ff7a, 0.9), leaf = this.mat('leaf', 0x9adf6a, 0.95, true);
+      for (let i = 0; i < 4; i++) this.spr(fly, null, rx * (1 + MDL_rnd(i + 31) * 0.35), cy * (0.5 + MDL_rnd(i + 32) * 0.9), hz * 0.2, 0.14, 13, i / 4);
+      for (let i = 0; i < 3; i++) this.spr(leaf, null, rx * 0.9, cy * (1.0 + MDL_rnd(i + 41) * 0.6), hz * 0.1, 0.17, 15, i / 3);
+      const halo = this.mat('glow', 0x5aff8a, 0.35);
+      this.spr(halo, null, 0, cy * 0.9, 0, cy * 2.2, 4);
+    } else if (e === 'rune') {
+      const R = [this.mat('rune1', 0xffd27a, 0.9), this.mat('rune4', 0xffc85a, 0.9), this.mat('rune7', 0xffe0a0, 0.9)];
+      for (let i = 0; i < 4; i++) this.spr(R[i % 3], null, rx * 1.25, cy * (0.9 + (i & 1) * 0.45), 0, 0.3, 14, i / 4);
+      const halo = this.mat('glow', 0xffb83a, 0.3);
+      this.spr(halo, null, 0, cy * 0.9, 0, cy * 2.3, 4);
+    } else if (e === 'fire') {
+      const ember = this.mat('spark', 0xffb050, 1);
+      for (let i = 0; i < 8; i++) this.spr(ember, null, (MDL_rnd(i + 51) - 0.5) * rx, cy * (1.0 + MDL_rnd(i + 52) * 0.3), (MDL_rnd(i + 53) - 0.5) * hz * 3, 0.1, 5, i / 8);
+    } else if (e === 'frost') {
+      const sp = this.mat('spark', 0xd2f4ff, 1);
+      for (let i = 0; i < 7; i++) this.spr(sp, null, rx * 1.3, cy * (0.6 + MDL_rnd(i + 61) * 0.8), 0, 0.15, 6, i / 7);
+    } else if (e === 'thunder') {
+      const sp = this.mat('spark', 0xe0f2ff, 1);
+      for (let i = 0; i < 6; i++) this.spr(sp, null, (MDL_rnd(i + 71) - 0.5) * rx * 1.6, cy * (0.9 + MDL_rnd(i + 72) * 0.5), (MDL_rnd(i + 73) - 0.5) * hz * 3, 0.4, 12);
+    } else if (e === 'shadow') {
+      const w = this.mat('glow', 0x9a66ff, 0.85);
+      this.wispMat = w;
+      for (let q = 0; q < 2; q++) for (let k2 = 0; k2 < 3; k2++) this.spr(w, null, rx * 1.2, cy * 0.9, 0, 0.24 * (1 - k2 * 0.26), 11, q / 2, k2);
+    }
   }
 
   update(dt, t, st) {
@@ -5942,6 +7217,28 @@ class MDL_ElemLook {
         case 11: {                               // violet wisps circling the body with short trails
           const a = T * 1.7 + ph * MDL_TAU - r.q * 0.22;
           s.position.set(Math.sin(a) * r.x, r.y + 0.14 * Math.sin(T * 2.1 + ph * 4 - r.q * 0.2), r.z + Math.cos(a) * r.x * 1.5);
+          break;
+        }
+        case 13: {                               // v6: fireflies drifting around the body (model space)
+          const a = T * 0.55 + ph * MDL_TAU, tw = Math.sin(T * 3.1 + ph * 17);
+          s.position.set(Math.sin(a + Math.sin(T * 0.9 + ph * 3)) * r.x, r.y + Math.sin(T * 1.3 + ph * 4) * 0.25, r.z + Math.cos(a) * r.x * 1.3);
+          const k = r.sz * (0.45 + (tw > 0 ? tw : 0) * 0.9);
+          s.scale.set(k, k, k);
+          break;
+        }
+        case 14: {                               // v6: floating runes circling slowly
+          const a = T * 0.5 + ph * MDL_TAU;
+          s.position.set(Math.sin(a) * r.x, r.y + 0.12 * Math.sin(T * 1.1 + ph * 3), r.z + Math.cos(a) * r.x * 1.25);
+          const k = r.sz * (0.85 + 0.15 * Math.sin(T * 2.3 + ph * 5));
+          s.scale.set(k, k, k);
+          break;
+        }
+        case 15: {                               // v6: leaves drifting down from the back
+          const f = (T * 0.22 + ph) % 1, a = ph * MDL_TAU + T * 0.4;
+          s.position.set(Math.sin(a) * r.x * (0.4 + 0.6 * f), r.y - f * r.y * 0.9, r.z + Math.cos(a) * r.x * 0.8);
+          const k = r.sz * (1 - 0.4 * f);
+          s.scale.set(k, k, k);
+          r.m.rotation = T * 1.3 + ph * 4;
           break;
         }
         case 12: {                               // short sparks crawling over the fur
@@ -7212,6 +8509,7 @@ function MDL_iceMat(m) {
     if (t.emissive) { t.emissive.copy(MDL_ICE_E); t.emissiveIntensity = 0.42; }
     if (t.isMeshStandardMaterial) { t.roughness = Math.min(t.roughness, 0.32); t.metalness = Math.max(t.metalness, 0.25); }
     t.name = (m.name || '') + '|ice';
+    if (m.onBeforeCompile === MDL_glowCompile) { t.onBeforeCompile = MDL_glowCompile; t.userData.mdlK = m.userData.mdlK; }   // v6 gear families keep their glow
   }
   MDL_ICE_MATS.set(m, t);
   return t;
@@ -7410,6 +8708,81 @@ function MDL_iceArmorLook(model) {
   return look;
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// v6 (§23.13): loot bag — leather sack ≈ 0.45 m with tied neck, rope and bronze clasp; ONE draw (collapsed, leather family)
+// + one additive glow sprite in the rarity colour. No shadow. update(dt, t, { near }) bobs an inner group (0 … 0.04 m, 2.4 s).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function MDL_lootBagGeo() {
+  let e = MDL_GEO.get('lootbag:v6');
+  if (e) return e;
+  const b = new MDL_Builder();
+  const LEA = MDL_variant('leather', 0xf0d2b0, false, 1.05), DARK = Mats.get('leatherDark');
+  b.m(LEA).lathe([0.001, 0.0, 0.09, 0.008, 0.16, 0.04, 0.2, 0.11, 0.205, 0.17, 0.18, 0.24, 0.12, 0.3, 0.068, 0.335, 0.06, 0.35], 11, 0, 0, 0);
+  b.lathe([0.06, 0.345, 0.075, 0.37, 0.1, 0.41, 0.115, 0.44, 0.09, 0.452, 0.04, 0.44], 9, 0, 0, 0);           // frilled neck
+  for (let i = 0; i < 6; i++) { const a = i / 6 * MDL_TAU + 0.3; b.sc(1, 1.6, 0.5).sph(0.028, Math.sin(a) * 0.17, 0.2 + 0.03 * Math.sin(i * 2.1), Math.cos(a) * 0.17, 0, a, 0, 5, 3); }   // bulges
+  b.m(DARK);
+  b.sc(1.1, 0.9, 0.4).sph(0.06, 0.1, 0.13, 0.15, 0, 0.55, 0.2, 6, 4);                          // patch
+  b.sc(1, 1, 0.4).sph(0.045, -0.13, 0.19, 0.12, 0, -0.75, -0.3, 6, 4);
+  b.m('rope');
+  b.ring(0.068, 0.012, 0, 0.345, 0, 0.12, 0, 0, 10, 4);
+  b.ring(0.064, 0.011, 0, 0.325, 0, -0.1, 0, 0.05, 10, 4);
+  b.tube([0.06, 0.34, 0.03, 0.009, 0.1, 0.3, 0.07, 0.009, 0.12, 0.23, 0.1, 0.008, 0.115, 0.16, 0.12, 0.007], 5, 3, true);
+  b.tube([0.055, 0.335, -0.02, 0.008, 0.09, 0.28, -0.07, 0.008, 0.1, 0.22, -0.11, 0.007], 5, 2, true);
+  b.m('bronze');
+  b.cyl(0.03, 0.03, 0.012, 0.0, 0.31, 0.066, MDL_HPI + 0.3, 0, 0, 8);
+  b.sph(0.012, 0.0, 0.31, 0.074, 0, 0, 0, 5, 4);
+  b.sc(1, 1.4, 1).sph(0.014, 0.115, 0.15, 0.12, 0, 0, 0, 5, 4);
+  const raw = b.finish();
+  const col = MDL_collapse([{ e: raw }], { keep: { leather: 1 }, flatInto: 'leather' });
+  raw.geometry.dispose();
+  e = { geometry: col.geometry, fams: col.fams };
+  e.material = MDL_gearFamMat(col.fams[0], 0, false);
+  MDL_GEO.set('lootbag:v6', e);
+  return e;
+}
+
+function MDL_makeLootBag() {
+  const e = MDL_lootBagGeo();
+  const group = new THREE.Group();
+  group.name = 'lootBag';
+  const inner = new THREE.Group();
+  group.add(inner);
+  const mesh = new THREE.Mesh(e.geometry, e.material);
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.name = 'lootBag:sack';
+  inner.add(mesh);
+  const glowMat = MDL_fxSpriteMat('glow', 0xc9ccd1, 0.55);
+  const glow = MDL_fxSprite(glowMat, inner, 0, 0.24, 0, 1.1);
+  glow.renderOrder = 3;
+  let t0 = Math.random() * 10, k = 0, base = 0.55;
+  const h = {
+    group, glowMaterial: glowMat, mesh,
+    setGlow(hex) {
+      if (typeof hex === 'string' || (typeof hex === 'number' && hex === hex)) glowMat.color.set(hex);
+      // common items glow faintly, rare + brighter
+      const c = glowMat.color, lum = c.r * 0.3 + c.g * 0.5 + c.b * 0.2;
+      base = c.r > 0.5 && c.g > 0.5 && c.b > 0.5 && Math.abs(c.r - c.b) < 0.12 ? 0.42 : 0.7 + 0.1 * (1 - lum);
+    },
+    update(dt, t, st) {
+      dt = dt > 0 ? (dt < 0.1 ? dt : 0.1) : 0;
+      t0 += dt;
+      const T = (typeof t === 'number' && t === t && t > 0) ? t : t0;
+      k = damp(k, st && st.near ? 1 : 0, 5, dt);
+      const ph = (T / 2.4) * MDL_TAU + group.id;
+      inner.position.y = 0.02 + 0.02 * Math.sin(ph);
+      inner.rotation.z = 0.04 * Math.sin(ph * 0.5);
+      glowMat.opacity = clamp(base * (0.82 + 0.18 * Math.sin(T * 2.6)) + 0.25 * k, 0, 1);
+      const sz = 1.0 + 0.15 * k + 0.05 * Math.sin(T * 2.6);
+      glow.scale.set(sz, sz, sz);
+    },
+    dispose() { glowMat.dispose(); }
+  };
+  h.update(0, 0, null);
+  return h;
+}
+
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 //  PUBLIC API (CONTRACT §8)
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -7418,8 +8791,9 @@ const Models = {
   // -> { group, height: 1.95, setEquipment({hand, body, head, shield}), play(action, duration), update(dt, state), getHandPosition(target) }
   createViking() { return MDL_makeViking(); },
 
-  // species: 'deer' | 'boar' | 'wolf' | 'horse' | 'bear' | 'mammoth'
-  // -> { group, species, radius, height, seat, setSaddle(bool), play(action, duration), update(dt, state) }
+  // species: 'deer' | 'boar' | 'wolf' | 'horse' | 'bear' | 'mammoth' (+ v6: every MDL_BEASTS species of 32-beasts.js)
+  // -> { group, species, radius, height, seat, setSaddle(bool), setArmor(itemId | null), play(action, duration), update(dt, state) }
+  //    play: 'attack' | 'hurt' | 'stomp' | 'eat' | 'leap' | 'charge' | 'glide' | 'smash'; state += { air, glide, charge }
   createCreature(species) { return MDL_makeCreature(species); },
 
   // -> { group, seat, length, update(dt, { speed, rowing, turn }) }  (+ rowPhase / rowAmp, see notes)
@@ -7433,7 +8807,7 @@ const Models = {
   createArrow(tranq = false) { return MDL_makeArrow(!!tranq); },
 
   // Extension: fraction of an action's duration at which the blow / release lands (for hit timing).
-  actionImpact: Object.freeze({ swing: 0.45, chop: 0.5, stab: 0.45, shoot: 0.58, cast: 0.3 }),
+  actionImpact: Object.freeze({ swing: 0.45, chop: 0.5, stab: 0.45, shoot: 0.58, cast: 0.3, leap: 0.75, smash: 0.55 }),
 
   // ── Kattegat outpost (CONTRACT §19.7) ──
   // -> { group, size, solids, blockers, anchors, flames, update(dt, t, state) }   (see notes/30-models.js.md for all kinds)
@@ -7477,5 +8851,18 @@ const Models = {
   createRaven() { return MDL_makeRaven(); },
 
   // Gletscher-Avatar look on a createViking() model -> { setActive(on), update(dt, t), dispose(), active }
-  iceArmorLook(vikingModel) { return MDL_iceArmorLook(vikingModel); }
+  iceArmorLook(vikingModel) { return MDL_iceArmorLook(vikingModel); },
+
+  // ── v6: Ausrüstung, Beutebeutel (CONTRACT §23.13) ──
+  // -> { group, setGlow(hex), update(dt, t, { near }) }  (+ glowMaterial, mesh, dispose())  leather sack ≈ 0.45 m, 1 draw + 1 glow sprite
+  createLootBag() { return MDL_makeLootBag(); },
+
+  // Viking gear look of an item id for a slot -> { shape, tier } | null   (debug / UI previews)
+  gearLook(slot, itemId) { return MDL_gearLook(slot, itemId); },
+
+  // Group of tiny meshes using every gear family material program: add to the scene for one warm-up frame, then remove (§21.15).
+  createGearWarmup() { return MDL_gearWarmup(); },
+
+  // Messages of 32-beasts.js builders that threw (the creature fell back to the deer model); {} when all is well.
+  beastErrors: MDL_BEAST_ERR
 };

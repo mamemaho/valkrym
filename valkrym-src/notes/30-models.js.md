@@ -247,3 +247,177 @@ scholar + nameplate alone 30. Now **146** in total and **11** for the v5 objects
   cover what lies behind them (violet / blue, never white arrows against the day sky), circle + halo stay additive.
 - Floating runes alternate violet / blue and orbit closer to the ring (y radius 2.42, z ±0.5).
 Not touched: the altar (32 calls, v4) — a further ≈ 20 could be saved there the same way if the budget gets tight again.
+
+## v6 – EARLY: beast builder interface for `src/32-beasts.js` (mod-beasts) — orchestrator amendment to §23.13
+
+`Models.createCreature(species)` dispatches **before** the deer fallback: `MDL_SPECIES[species]` (own builders: deer, boar, wolf,
+horse, bear, mammoth) → else `MDL_BEASTS[species]` (if `typeof MDL_BEASTS !== 'undefined'`) → else deer. `32-beasts.js` is concatenated
+after `30-models.js`, so `MDL_BEASTS` is resolved lazily at call time (never at load). Two entry forms are accepted:
+
+### Form A — species descriptor (recommended for elk, sabretooth, panther, griffin, iceboar)
+An object shaped exactly like an `MDL_SPECIES` entry; it runs through the shared `MDL_makeCreature` machinery (gait, breathing,
+lie-down on KO/death, attack/hurt/eat/stomp poses, saddle, armour, leap/charge/glide/smash poses). Fields:
+- `id` (= the species key), `cy` (body pivot height ≈ back/belly centre), `halfW` (lying-down half width), `hz` (half body length used
+  when rearing), `seat: [x, y, z]` (MODEL space, rider hip position; the seat is parented to the `body` pivot),
+- gait numbers `strideW, strideR, swingW, swingR, liftW, liftR, bobW, bobR, pitchR`, head/tail numbers `neckRun, neckLie, neckLieY,
+  headLie, look, tailRate, tailSway, tailRun, tailLie, breath`, attack `attack` ('bite' | 'gore' | 'butt' | 'rear' | 'swipe' | anything
+  else = tusk sweep), `atkDur, lunge, eatNeck, eatHead, rear` — copy the nearest existing species (wolf for cats, horse/deer for elk,
+  boar for iceboar) and tune,
+- `ride: [abduct, thigh, knee, kneeZ]` (optional) — Viking rider leg pose (see `MDL_RIDE`: horse `[0.5, -1.0, 1.2, -0.3]`, bear
+  `[0.8, -1.12, 1.25, -0.5]`, wolf `[0.46, -1.3, 2.0, -0.36]`); 30-models has defaults for the five rideables, the descriptor wins,
+- `leap: { crouch, stretch }` (optional, default 1/1: pose strength of `play('leap')`), `wings: true` (griffin: glide state used),
+- `build(rig) -> J` — `rig` = `new MDL_Rig('cr:' + id, group)` with pivots `tilt` and `body` already created (body at (0, cy, 0)).
+  Use `rig.pivot(name, parent, x, y, z)` / `rig.part(pivot, key, build, castShadow = true)` (MODEL-space authoring, cached geometry
+  key `'cr:<id>:<key>'` — the `cr:` prefix is what `elementalLook` / `spiritLook` / `tintCreature` convert) and `MDL_quadLegs(rig, 'fl'|
+  'hl', o, front, J.legs)` for legs. Required pivot names: `body`, `neck`, `head` (eyes / glow anchors hang on `head`), `tail`.
+  `J = { torso, neck, head, tail, legs: [], jaw?, tail2?, ears?, trunk?,`
+  - `legs` may have **any length** (griffin: 4 = 2 feathered fore-legs + 2 lion hind-legs; 0 is fine). Entries from MDL_quadLegs
+    (`{ hip, knee, front, side, x, len }`); gait offsets cycle by index (0 FL, 1 FR, 2 HL, 3 HR pattern repeats).
+  - `buildSaddle(parts, banners)` — called lazily on the first `setSaddle(true)`; push every created Object3D into `parts` (they
+    are toggled visible). Build saddle meshes with **non-`cr:` keys** (e.g. `MDL_mesh('saddle:elk', b => …, false, ox, oy, oz)` added
+    to a pivot, or `MDL_saddlePart(rig, pivot, key, build)` = the same with castShadow false) so elemental looks keep their leather.
+    Helper `MDL_saddleBuild(b, o)` builds a generic Nordic saddle (blanket, seat, cantle/pommel, girth, stirrups) — see below.
+  - `buildArmor(parts, itemId)` — lazily on the first `setArmor(id)` for that id; same rules as the saddle (non-`cr:` keys, e.g.
+    `MDL_armorPart(rig, pivot, key, build)`; use `MDL_gearMat(tier, kind)` for tier materials). Only griffin needs it among the beasts.
+  - `animate(J, t, dt, o)` — optional per-frame hook after the legs: `o` is ONE reused object `{ speed, move, runW, lie, up, phase,
+    air, glide, charge, act, actU, dead, down }` (`lie` 0..1 eased lying weight, `up` = 1 − lie, `air` 0..1 airborne weight, `glide`
+    0..1 wing-spread weight, `charge` 0..1 head-down weight, `act` current one-shot name or null, `actU` its progress 0..1). Animate
+    wings / manes / tail segments here; never allocate.
+  `}`.
+- Optional elemental hooks on the entry: `elemClass(elem, part, material) -> class | null | undefined` (undefined → the generic
+  fallback: `MDL_variant` base name fur/furGrey/furDark/furWhite/hide → `'coat'`, bone → `'tusk'`, eye → `'eye'`); `dress: { <elem>(look) }`
+  — the beast + element dressing (called instead of the generic glow; `look` is the `MDL_ElemLook` instance: `look.spr(mat, pivot,
+  x, y, z, size, kind, phase, extra)` sprite at a MODEL-space point, `look.mat(fxTexName, hex, opacity, normalBlend)` per-instance sprite
+  material ('glow' | 'spark' | 'flame' | 'smoke' | 'bolt' | 'rune' | 'leaf'), `look.extra(key, pivot, build)` extra cached mesh (use key
+  `'elem:<elem>:<species>:<part>'`), `look.pivot(name)`, `look.abs` rest positions; `MDL_elemOwnMat(elem, cls)` glowing materials:
+  classes `rune` for all six elements, `crystal` (frost), `vein` (nature/rune). Sprite kinds 1–12 as in v4, + 13 leaf/firefly drift,
+  14 floating rune orbit.)
+
+### Form B — full factory function (troll)
+`MDL_BEASTS.troll = function (species) { … return handle; }` must return `{ group, species, radius, height, seat, setSaddle, setArmor,
+play, update }` (the `Models.createCreature` handle; `seat` may be an Object3D that nobody uses; `setSaddle`/`setArmor` no-ops).
+Set `group.userData.mdlSpecies = species` and `group.userData.mdlAbs = rig.abs` and build parts through `new MDL_Rig('cr:' + species, group)`
+so elemental / spirit looks work (they find pivots by name: `head`, `body`, `neck`, …). A function entry may carry the same `dress` /
+`elemClass` properties (`MDL_BEASTS.troll.dress = { rune(look) { … } }`). `radius` / `height` from `CREATURE_DEFS[species]`.
+
+### Handle contract (both forms; what 50-creatures calls)
+- `play(action, duration)`: `'attack' | 'hurt' | 'stomp' | 'eat' | 'leap' | 'charge' | 'glide' | 'smash'` (unknown → ignored).
+  Defaults: leap 0.9 s (crouch 0–25 %, stretch/airborne 25–75 %, land), charge 1.0 s (head down), glide 1.2 s (wings out), smash
+  1.1 s (troll: both arms overhead, slam at 55 %; quadrupeds: rear + stomp).
+- `update(dt, { speed, running, unconscious, dead, tamed, air, glide, charge })` — `air` (number > 0 or true = airborne: legs tucked
+  forward/back), `glide` (0..1 or bool: wings spread, legs trailing), `charge` (bool/0..1: head lowered, longer stride).
+- `setSaddle(bool)`, `setArmor(itemId | null)` (lazy build per id, then visibility; unknown id → hidden), `seat`, `radius`, `height`.
+- `Models.actionImpact` += `leap: 0.75` (landing), `smash: 0.55`.
+
+## v6 – Gear, mount armour, beasts dispatch, nature/rune looks, loot bag (CONTRACT §23.13)
+
+### Viking gear (`setEquipment`)
+- `setEquipment({ hand, head, body, legs, feet, cloak, shield, talisman, up })`. `up` is `{ <slot>: 0..5 }`, and any missing field means
+  0. Every field is optional: unknown or missing ids fall back to the tier default (an unknown shield id shows the wood shield). A v1–v5
+  call with only `{ hand, head, body }` still works.
+- `Models.gearLook(slot, itemId) -> { shape, tier } | null` (legend pieces: `tier 'legend'`). The tier comes from
+  `ITEMS[id].gearTier` (if that module provides it), then `MDL_TIER_OF[id]`, then a tier word in the id (leather / fur / bronze /
+  iron / steel / rune / wood). The shape comes from `MDL_SHAPE_BY_TIER[slot][tier]`, with `MDL_LEGEND[id]` winning; talisman ids go
+  through `MDL_TALI_ID` (ring → null = no pendant).
+- Shapes: see §23.13. Each piece is built once per (shape, tier) as `'vkg:<slot>:<shape>:<sub>:<tier>'`.
+  - The piece is collapsed with `MDL_collapse` into ≤ 2 vertex-coloured families: a textured main family plus one untextured
+    detail/trim family, both carrying the `mdlGlow` attribute.
+  - Trim vertices are glow class 1 (×`mdlK.x`). Rune and legend lines are class 2 (×`mdlK.y`).
+  - The family material is a `MeshStandardMaterial` (roughness 0.46, metalness 0.34) for metal tiers and a Lambert otherwise. Both use
+    `MDL_glowCompile`.
+- Upgrade glow uses three shared uniform sets `MDL_UPK[0..2]` (level 0 / +4 / +5). A level change is only a material swap, with no
+  rebuild. If `iceArmorLook` is active, the swap goes to `userData.mdlPreIce`. `MDL_iceMat` keeps `onBeforeCompile` and `mdlK`, so
+  the trim still glows under ice.
+- Other equipment rules:
+  - A worn helm hides `hairTop`.
+  - A worn cloak hides the fur armour's own cape (`mdlTag 'furCape'`).
+  - The talisman z depends on the body shape (`MDL_BODY_FRONT`).
+  - `placeStaff` reads `MDL_BODY_BACK` / `MDL_CLOAK_BACK`.
+- Riding: `play('shoot')` mixes the hip yaw with `(1 − wRide)`, so the legs keep the `MDL_RIDE` pose and only the upper body aims.
+  `MDL_ridePose(riding)` takes the beast descriptor's `.ride` first, then `MDL_RIDE`. Defaults were added for elk, sabretooth,
+  panther, griffin and iceboar.
+- Shadow diet: the base body's small trims moved into non-casting meshes on the same pivots. These are the eyes and beard beads
+  (`vk:headTrim`), the arm rings (`vk:uarmRing`) and the shin wraps (`vk:wraps`). The main draws stay the same and the shadow pass
+  needs 6 fewer draws.
+  - Helms, shields, leg/feet overlays and the talisman do not cast.
+  - The body piece (it is the torso), the cloak and the fur cape do cast.
+- Measured with the full steel set (steel helm/armour/legs/boots, rune cloak, steel shield, rune amulet) plus `iron_sword`:
+  **47 main draws, 22 shadow-pass draws** (13 casters). The budget is 56 / 24. The v5 build with iron armour, helmet and sword was
+  40 / 32.
+- `Models.createGearWarmup()` returns a Group of 8 tiny meshes, one per gear family program (Standard/Lambert × single/double × map/no
+  map). Add it to the scene for one rendered frame during the loading warm-up, then remove it. It costs 8 draws while attached.
+
+### Held items
+`bronze_pick`, `steel_pick` (stone/iron pick copies with bronze / steel heads).
+
+### Creatures
+- Dispatch order: `MDL_SPECIES[sp]` → `MDL_BEASTS[sp]` (32-beasts, descriptor or factory, guarded by `typeof`) → deer.
+  - A beast build that throws is caught. The deer is used instead and the error message is stored in `Models.beastErrors[species]`
+    (silent; it was empty in every run).
+  - Factory handles are completed by `MDL_fixHandle` (missing `setSaddle` / `setArmor` / `play` / `update` become no-ops).
+- The generic creature now supports:
+  - any leg count
+  - `update` flags `air` / `glide` / `charge`
+  - one-shots `leap` (0.9 s), `charge` (1.0 s), `glide` (1.2 s), `smash` (1.1 s)
+  - `setArmor(itemId | null)`
+  
+  `Models.actionImpact.leap = 0.75`, `.smash = 0.55`.
+- Mount armour. Parts are keyed `arm:<species>:<part>` (outside `cr:`), `castShadow false`, and `MDL_elemClass` skips them:
+  - horse `horse_armor`: mail flank drape, peytral, crupper, crinet lames on the neck, chanfron. Iron.
+  - bear `bear_armor`: rune plates (pauldrons, haunches, hump, chest, brow) with emissive runes (`mdlKeep`, so elemental looks never
+    convert them).
+  - mammoth `mammoth_armor`: steel mail curtains, shoulder plates with spikes, forehead plate, trunk guard, tusk caps and bands.
+  - griffin `griffin_armor`: built by 32-beasts `buildArmor`.
+  - Unknown ids stay hidden.
+- Measured draws (saddle on → plus armour; the shadow casters do not change with armour):
+
+  | species | saddle on | + armour | added by armour |
+  |---|---|---|---|
+  | horse | 28 | 36 | +8 |
+  | bear | 31 | 36 | +5 |
+  | mammoth | 52 | 59 | +7 |
+  | griffin | 37 | 42 | +5 |
+
+  The mammoth saddle's +19 is unchanged since v3.
+- `CRT_ALPHA[*].eye` for the six new species: 50-creatures already carries the values that 32-beasts reports (eye centre − head
+  pivot). 30-models adds nothing here.
+
+### Elemental looks
+- `nature` (moss-green emissive veins and coat sheen, 4 fireflies and 3 leaves drifting as sprite kinds 13/15, soft green halo).
+- `rune` (golden emissive rune lines, 4 orbiting rune sprites of kind 14, gold halo).
+- Generic classes: `MDL_ELEM_GENERIC` maps the `MDL_variant` base name to a class (fur/hide → `coat`, bone → `tusk`, eye → `eye`).
+  Every element now has `coat` / `tusk` / `vein` entries.
+- `MDL_elemClass` order: `mdlKeep` is skipped, then the beast `elemClass` hook, then the species tables, then the generic fallback.
+  Pairs without a dedicated dressing use the generic look plus `_ambient` (element-typed sprites).
+- Measured generic cost: nature +9, rune +6 draws (fire +9 as before). The elk + nature and troll + rune dressings are mod-beasts'
+  `dress` hooks.
+
+### Loot bag
+`Models.createLootBag() -> { group, mesh, glowMaterial, setGlow(hex), update(dt, t, { near }), dispose() }`.
+- A leather sack about 0.45 m tall with a tied neck, rope and bronze clasp, collapsed to 1 family mesh plus 1 additive glow sprite.
+  That is **2 draws**, with no shadow.
+- `update` bobs the inner group 0–4 cm over 2.4 s and pulses the glow, which is brighter while `near`.
+- `dispose()` frees only per-instance materials. The geometry is cached and shared.
+
+### Deviations (please record in §23.23)
+1. Beast dispatch: `src/32-beasts.js` (mod-beasts) owns `MDL_BEASTS = { <species>: descriptor | factory }`, and 30-models dispatches
+   to it (orchestrator amendment). The builder interface is in the "v6 – EARLY" section above.
+2. Gear tiers are not a pure placeholder-material swap on one shape geometry. Each (shape, tier) is built once and collapsed into
+   ≤ 2 vertex-coloured families, because tier-specific trims and rivets differ per tier.
+   - The upgrade level is still a material swap only.
+   - Families are Lambert, or Standard for metal tiers, with vertex colours and the `mdlGlow` attribute.
+3. Viking base body: the eye/bead, arm-ring and shin-wrap trims are separate non-casting meshes (same main draw count), to meet the
+   24-shadow-draw budget.
+4. `Models.createGearWarmup()` is new. It is optional and compiles the gear programs up front.
+5. Nature/rune sprite counts are kept small (≤ 8 per look) for the draw budget.
+
+## v6 fix pass
+- Walkürenumhang (`cloak.valkyrie`): flat family (`f: { keep: [] }`) with `MDL_valkMat(hex, emissive)` — white sheet / feathers with a soft
+  self-light (glow class 0); lighter, broader feather tips. Before it read as a grey see-through mesh (cloth weave texture, shaded side).
+
+## v6 final fix
+- Leather body: the alternate skirt panels (`MDL_tassets`) use `MDL_variant('leather', 0xc89f78)` (same leather family) instead of
+  `leatherDark`, which the family collapse turned into two near-black holes beside the buckle.
+- Walkürenumhang: `MDL_valkMat` drops the cloth map (the flat-family collapse multiplied white by the cloth texture average → grey);
+  sheet 0xf6f4ee, rounder 7-sided feathers with pale silver tips (no dark spikes) in rows that stay inside the cloak outline and end
+  at the hem (hem width 0.86 instead of 1.0). Same families / draw count.

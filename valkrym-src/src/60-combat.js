@@ -52,7 +52,18 @@ const CMB_MOUNT = {
     nodeDmg: 500, yieldMult: 2.6, maxNodes: 10, branches: true, shake: 0.5, voice: 'trumpet', voiceP: 0.22, pitch: 0.55 },
   // v4 (§21.8): wolves are rideable as elementals (Schatten-Fenrir) — a quick single bite; remaining fields = CMB_MOUNT_DEFAULT
   wolf: { dmgMult: 1.6, reach: 1.6, arc: 0.9, maxHits: 1, knock: 4, stamina: 10, cooldown: 0.8, dur: 0, impact: 0.5,
-    nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.12, voice: null, voiceP: 0, pitch: 1 }
+    nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.12, voice: null, voiceP: 0, pitch: 1 },
+  // v6 (§23.10): the new rideable beasts (the troll is not rideable → no entry)
+  elk: { dmgMult: 1.0, reach: 2.0, arc: 1.0, maxHits: 2, knock: 6, stamina: 14, cooldown: 1.2, dur: 0.9, impact: 0.55,
+    nodeDmg: 40, yieldMult: 1.2, maxNodes: 3, branches: false, shake: 0.2, voice: 'elk', voiceP: 0.25, pitch: 1 },
+  sabretooth: { dmgMult: 1.3, reach: 1.8, arc: 0.9, maxHits: 2, knock: 5, stamina: 12, cooldown: 0.9, dur: 0.6, impact: 0.45,
+    nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.14, voice: 'sabre', voiceP: 0.3, pitch: 1 },
+  panther: { dmgMult: 1.4, reach: 1.6, arc: 0.9, maxHits: 1, knock: 4, stamina: 10, cooldown: 0.8, dur: 0.55, impact: 0.42,
+    nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.12, voice: 'panther', voiceP: 0.3, pitch: 1 },
+  griffin: { dmgMult: 1.2, reach: 2.0, arc: 1.0, maxHits: 2, knock: 6, stamina: 14, cooldown: 1.1, dur: 0.8, impact: 0.5,
+    nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.16, voice: 'griffin', voiceP: 0.3, pitch: 1 },
+  iceboar: { dmgMult: 1.1, reach: 1.8, arc: 0.9, maxHits: 2, knock: 7, stamina: 14, cooldown: 1.2, dur: 0.7, impact: 0.45,
+    nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.18, voice: 'boar', voiceP: 0.3, pitch: 0.75 }
 };
 const CMB_MOUNT_DEFAULT = { dmgMult: 1, reach: 1.4, arc: 0.8, maxHits: 1, knock: 3, stamina: 10, cooldown: 1.2, dur: 0, impact: 0.5,
   nodeDmg: 0, yieldMult: 1, maxNodes: 0, branches: false, shake: 0.12, voice: null, voiceP: 0, pitch: 1 };
@@ -242,7 +253,47 @@ function CMB_glowTexture(ring) {
 }
 
 function CMB_isWoodNode(type) { return type === 'tree' || type === 'apple_tree'; }
-function CMB_isStoneNode(type) { return type === 'rock' || type === 'iron'; }
+// v6 (§23.10): every stone / ore check goes through GEAR.mineNode (rock, iron, ore_copper, ore_tin, ore_silver, ore_rune);
+// without the core table (older core) only rock and iron count.
+function CMB_isStoneNode(type) {
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.mineNode === 'function') return !!GEAR.mineNode(type);
+  return type === 'rock' || type === 'iron';
+}
+// ORES row of a node type (or null)
+function CMB_ore(type) {
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.mineNode === 'function') { const o = GEAR.mineNode(type); return o || null; }
+  return null;
+}
+// Mining tier a node needs (rock / iron / copper / tin 1, silver 2, rune 3)
+function CMB_oreTier(type) { const o = CMB_ore(type); return o && o.tier > 1 ? o.tier : 1; }
+// Pickaxe tier of a hand item (ITEMS entry or CMB_FIST): 0 for anything that is no pick
+function CMB_pickTier(item) {
+  if (!item || item.tool !== 'pick') return 0;
+  if (typeof item.id === 'string' && typeof GEAR !== 'undefined' && GEAR && typeof GEAR.pickTier === 'function') {
+    const t = GEAR.pickTier(item.id);
+    if (t > 0) return t;
+  }
+  return item.pickTier > 0 ? item.pickTier : 1;
+}
+// Upgrade factor of an instance slot (+8 % per level), 1 without GEAR / without `up`
+function CMB_upMult(slot) {
+  const up = slot && slot.up > 0 ? slot.up : 0;
+  if (!up) return 1;
+  if (typeof GEAR !== 'undefined' && GEAR && typeof GEAR.upMult === 'function') return CMB_num(GEAR.upMult(up), 1);
+  return 1 + 0.08 * Math.min(5, up | 0);
+}
+// Chip palette of an ore vein (band + patina + stone), built once per type
+const CMB_PAL_ORE = {};
+function CMB_orePal(type) {
+  let pal = CMB_PAL_ORE[type];
+  if (pal) return pal;
+  const o = CMB_ore(type);
+  if (!o || !(o.band >= 0)) return null;
+  pal = CMB_PAL_ORE[type] = [o.band, o.patina >= 0 ? o.patina : 0x6e7074, o.band, 0x6e7074, 0x8b8d90];
+  return pal;
+}
+// „Rubin gefunden!“ — float text of a gem found while mining
+const CMB_GEM_TEXT = { gem_ruby: 'Rubin gefunden!', gem_sapphire: 'Saphir gefunden!', gem_emerald: 'Smaragd gefunden!' };
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // Pooled particles: one InstancedMesh per look (chips, glowing sparks, soft puffs). No allocation after creation.
@@ -398,7 +449,15 @@ class CombatSystem {
     this._dropAge = 0;
 
     // throttled hints: key → time of the last notification
-    this._hints = { axe: -100, pick: -100, full: -100, tired: -100, noammo: -100, swap: -100, mtired: -100, dodge: -100, alpha: -100 };
+    this._hints = { axe: -100, pick: -100, full: -100, tired: -100, noammo: -100, swap: -100, mtired: -100, dodge: -100, alpha: -100,
+      tier: -100 };
+
+    // v6 (§23.10) — reused objects (no allocation per hit)
+    this._hOpts = { torpor: 0, source: 'player', knockback: 0, dirX: 0, dirZ: 0 };   // melee → G.creatures.damage
+    this._mdOpts = { torpor: 0, source: null, knockback: 0, dirX: 0, dirZ: 0 };      // mount blow (non-elemental)
+    this._mhOpts = { source: null };                                                  // a hit on the ridden mount
+    this._bagSlot = { id: '', count: 0 };                                             // overflow → G.world.dropBag
+    this._bagList = [this._bagSlot];
 
     // scratch buffers
     this._nodeBuf = [];
@@ -665,6 +724,13 @@ class CombatSystem {
     return it && (it.type === 'tool' || it.type === 'weapon') && it.cooldown > 0 ? it : CMB_FIST;
   }
 
+  // v6: the live slot object of the selected hotbar slot (carries `up` / `gem`), read only
+  _heldSlot(p) {
+    if (p && typeof p.heldSlot === 'function') return p.heldSlot();
+    const inv = G.inv;
+    return p && inv && inv.slots ? inv.slots[p.hotbarIndex] || null : null;
+  }
+
   // Camera-flat attack direction into CMB_v1 (falls back to the model's facing).
   _forward(p) {
     const f = p.getForward(CMB_v1);
@@ -693,7 +759,19 @@ class CombatSystem {
     if (left > 0 && spill && typeof spill.add === 'function') left = spill.add(id, left);
     const took = count - left;
     if (took > 0) this._queueDrop(id, took);
-    if (left > 0 && this._hint('full', 'Inventar voll', 'warn', 3)) CMB_sfx('error', 0.5);
+    if (left > 0) {
+      // v6 (§23.10): what fits neither the pack nor the spill lands in a loot bag at the player's feet
+      const p = G.player, w = G.world;
+      let bag = null;
+      if (p && p.pos && w && typeof w.dropBag === 'function') {
+        const bs = this._bagSlot;
+        bs.id = id; bs.count = left;
+        bag = w.dropBag(p.pos.x, p.pos.y, p.pos.z, this._bagList);
+        bs.id = ''; bs.count = 0;
+      }
+      if (bag) { if (this._hint('full', 'Inventar voll – der Rest liegt im Beutebeutel zu deinen Füßen.', 'warn', 3)) CMB_sfx('error', 0.5); }
+      else if (this._hint('full', 'Inventar voll', 'warn', 3)) CMB_sfx('error', 0.5);
+    }
     return took;
   }
 
@@ -862,7 +940,7 @@ class CombatSystem {
       const aimed = along > 0 && perp < r + 0.3;
       let suited;
       if (CMB_isWoodNode(type)) suited = tool === 'axe' || (type === 'apple_tree' && n.fruit !== false);
-      else if (CMB_isStoneNode(type)) suited = tool === 'pick';
+      else if (CMB_isStoneNode(type)) suited = tool === 'pick' && CMB_pickTier(item) >= CMB_oreTier(type);   // v6: too weak a pick is not suited
       else suited = true;
       const score = edge + ang * 1.6 - (aimed ? 2.5 : 0) - (suited ? 0.9 : 0);
       if (score < bestScore) { bestScore = score; best = n; }
@@ -878,7 +956,9 @@ class CombatSystem {
   playerAttack(quiet = false) {
     const p = G.player;
     this.refusal = 'busy';
-    if (!p || p.dead || p.mount || p.boat || p.swimming || p.rolling) return false;
+    if (!p || p.dead || p.boat || p.swimming || p.rolling) return false;
+    // v6 (§23.10): from the saddle only the bow works (every other item → the mount attacks, 40-player)
+    if (p.mount && this._weapon(p).tool !== 'bow') return false;
     if (this.cooldown > CMB_BUFFER) {
       if (this.cooldown <= CMB_QUEUE) { this._queued = true; this._queuedQuiet = quiet; this.refusal = ''; return true; }   // buffered click: fires when the cooldown ends
       return false;
@@ -942,6 +1022,10 @@ class CombatSystem {
     if (d > 1e-4) { dx /= d; dz /= d; } else { dx = fx; dz = fz; }
     const bonus = CMB_num(G.craft.skillBonus('weapons'), 1);
     let dmg = CMB_num(item.dmg, 0) * CMB_num(p.attr && p.attr.melee, 1) * bonus * this._meleeBuff() * (0.94 + Math.random() * 0.12);
+    // v6 (§23.10): upgrade level of the held weapon × gear (sets: melee, ruby: dmg); flat frost stays unscaled
+    if (item !== CMB_FIST) dmg *= CMB_upMult(this._heldSlot(p));
+    const gear = p.gear;
+    if (gear) dmg *= Math.max(0, 1 + CMB_num(gear.melee, 0) + CMB_num(gear.dmg, 0));
     const crit = item !== CMB_FIST && Math.random() < CMB_CRIT_CHANCE;
     if (crit) dmg *= CMB_CRIT_MULT;
     // rune weapons: flat frost damage on top (not scaled by attribute, skill, buff or crit — the tooltip number is what bites)
@@ -949,7 +1033,9 @@ class CombatSystem {
     const total = dmg + frost;
     const torpor = item.torpor > 0 ? item.torpor * bonus : 0;
     const ko = c.state === 'unconscious';
-    const res = G.creatures.damage(c, total, { torpor, source: 'player', knockback: CMB_num(item.knockback, 0), dirX: dx, dirZ: dz });
+    const ho = this._hOpts;
+    ho.torpor = torpor; ho.source = 'player'; ho.knockback = CMB_num(item.knockback, 0); ho.dirX = dx; ho.dirZ = dz;
+    const res = G.creatures.damage(c, total, ho);
 
     const hx = c.pos.x - dx * r * 0.7, hz = c.pos.z - dz * r * 0.7;
     const hy = c.pos.y + (ko ? r * 0.7 : CMB_hgt(c, 1.4) * 0.6);
@@ -1015,13 +1101,30 @@ class CombatSystem {
       dmg *= 1 + 0.5 * (CMB_num(G.craft.skillBonus('woodcutting'), 1) - 1);
       if (item.woodMult > 0 && item.woodMult < 1) dmg *= item.woodMult;
     }
-    const res = G.world.damageNode(n, dmg, item.tool, mult > 0 ? mult : 1);
+    // v6 (§23.6 / §23.10): pickaxe tiers — a vein of tier T needs a pick of tier ≥ T. Checked here as well, so a world
+    // without tier support never yields ore to a too weak pick; the world's own refusal (res.tierLow) gives the same hint.
+    const pickTier = CMB_pickTier(item);
+    const ore = stone ? CMB_ore(type) : null;
+    let tierLow = 0;
+    let res = null;
+    if (stone && item.tool === 'pick' && CMB_oreTier(type) > pickTier) tierLow = CMB_oreTier(type);
+    else {
+      res = G.world.damageNode(n, dmg, item.tool, mult > 0 ? mult : 1, pickTier > 0 ? pickTier : 1);
+      if (res && !res.effective && res.tierLow > 0) tierLow = res.tierLow;
+    }
     if (!res || !res.effective) {
       // wrong tool: dull thud, a little dust, and a hint once in a while
       CMB_sfx('hit', 0.3, 0.65, hx, hy, hz);
       this._burstPuffs(hx, hy, hz, 1, CMB_PAL_DUST, 0.14, 0.1);
       CMB_shake(0.05);
-      if (wood) this._hint('axe', 'Dafür brauchst du eine Axt', 'warn', 4);
+      if (tierLow > 0) {
+        const names = typeof GEAR !== 'undefined' && GEAR && GEAR.PICK_NAMES ? GEAR.PICK_NAMES : null;
+        const pick = (names && names[tierLow]) || 'stärkere Spitzhacke';
+        const what = (ore && ore.name) || itemName(type);
+        // the stone ringing off the pick: a few sparks, no chips
+        this._burstSparks(hx, hy, hz, ux, uz, 3, CMB_PAL_SPARK, 2.6);
+        if (this._hint('tier', 'Zu hart: ' + what + ' braucht mindestens eine ' + pick + '.', 'warn', 2)) CMB_sfx('error', 0.5);
+      } else if (wood) this._hint('axe', 'Dafür brauchst du eine Axt', 'warn', 4);
       else if (stone) this._hint('pick', 'Dafür brauchst du eine Spitzhacke', 'warn', 4);
       return;
     }
@@ -1042,18 +1145,49 @@ class CombatSystem {
       CMB_shake(destroyed ? 0.2 : 0.09);
     } else {
       const iron = type === 'iron';
-      CMB_sfx(res.sound || 'mine', 1, (iron ? 0.86 : 0.96) + Math.random() * 0.14, hx, hy, hz);
-      this._burstChips(hx, hy, hz, ux, uz, destroyed ? 14 : 6, iron ? CMB_PAL_IRON : CMB_PAL_STONE, 2.8, 0.065);
-      this._burstSparks(hx, hy, hz, ux, uz, iron ? 10 : 6, CMB_PAL_SPARK, 4.2);
+      const vein = !!(ore && ore.ore && !iron);                // v6: copper / tin / silver / rune veins
+      const pal = vein ? (CMB_orePal(type) || CMB_PAL_IRON) : (iron ? CMB_PAL_IRON : CMB_PAL_STONE);
+      CMB_sfx(res.sound || 'mine', 1, (iron || vein ? 0.86 : 0.96) + Math.random() * 0.14, hx, hy, hz);
+      this._burstChips(hx, hy, hz, ux, uz, destroyed ? 14 : 6, pal, 2.8, 0.065);
+      this._burstSparks(hx, hy, hz, ux, uz, iron || vein ? 10 : 6, CMB_PAL_SPARK, 4.2);
       if (destroyed) {
         CMB_sfx('mine', 0.9, 0.58, hx, hy, hz);                 // the boulder crumbles
         this._burstPuffs(hx, n.pos.y + 0.4, hz, 4, CMB_PAL_DUST, 0.4, 1.0);
       }
-      G.craft.addXP(destroyed ? (iron ? 9 : 6) : (iron ? 2 : 1));
-      G.craft.addSkillXP('mining', (destroyed ? 8 : 2) + (iron ? 1 : 0));
+      if (vein && ore.xp && ore.skill) {
+        // v6 (§23.6): XP per hit / destroy = xp[0] / xp[1], mining skill XP = skill[0] / skill[1]
+        G.craft.addXP(CMB_num(destroyed ? ore.xp[1] : ore.xp[0], destroyed ? 6 : 1));
+        G.craft.addSkillXP('mining', CMB_num(destroyed ? ore.skill[1] : ore.skill[0], destroyed ? 8 : 2));
+      } else {
+        G.craft.addXP(destroyed ? (iron ? 9 : 6) : (iron ? 2 : 1));
+        G.craft.addSkillXP('mining', (destroyed ? 8 : 2) + (iron ? 1 : 0));
+      }
       CMB_shake(destroyed ? 0.22 : 0.1);
+      // v6 (§23.10): gems found by this hit — big float in the gem colour + sound; the item itself comes with res.drops
+      const gems = res.gems;
+      if (gems && gems.length) {
+        for (let i = 0; i < gems.length; i++) {
+          const g = gems[i];
+          if (typeof g !== 'string' || !ITEMS[g]) continue;
+          const gd = typeof GEAR !== 'undefined' && GEAR && GEAR.GEMS ? GEAR.GEMS[g] : null;
+          const txt = CMB_GEM_TEXT[g] || (itemName(g) + ' gefunden!');
+          CMB_float(n.pos.x + (Math.random() - 0.5) * 0.3, hy + 0.9 + 0.42 * i, n.pos.z + (Math.random() - 0.5) * 0.3, txt,
+            (gd && gd.color) || ITEMS[g].color || '#ffffff');
+          if (i === 0) CMB_sfx('gem', 0.9, 1, hx, hy, hz);
+          this._burstSparks(hx, hy + 0.2, hz, ux, uz, 6, CMB_PAL_SPARK, 2.4);
+          // a world that reports the gem only in res.gems (not in drops) → hand it over here
+          if (!this._inDrops(res.drops, g)) this._give(g, 1, null);
+        }
+      }
     }
     this._giveAll(res.drops, null, destroyed);
+  }
+
+  // Is `id` among the drop records? (no allocation)
+  _inDrops(drops, id) {
+    if (!drops) return false;
+    for (let i = 0; i < drops.length; i++) { const d = drops[i]; if (d && d.id === id && d.count > 0) return true; }
+    return false;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -1095,7 +1229,7 @@ class CombatSystem {
   // The string is loosed: take the arrow out of the quiver and send it to where the crosshair points.
   _releaseBow() {
     const p = G.player, item = this._pendItem;
-    if (!p || !item || p.dead || p.mount || p.boat || p.swimming) return;
+    if (!p || !item || p.dead || p.boat || p.swimming) return;
     if (this._weapon(p) !== item) return;
     let ammo = this._pendAmmo;
     if (!G.inv.remove(ammo, 1)) {
@@ -1105,11 +1239,17 @@ class CombatSystem {
     const def = ITEMS[ammo];
     const bonus = CMB_num(G.craft.skillBonus('weapons'), 1);
     const speed = CMB_num(item.projectileSpeed, 45);
+    // v6 (§23.10): upgrade level of the held bow and the gear's weapon damage (ruby in the bow)
+    const gear = p.gear;
+    const gearDmg = gear ? CMB_num(gear.dmg, 0) : 0;
+    const gearMult = Math.max(0, 1 + gearDmg) * CMB_upMult(this._heldSlot(p));
 
     // arrow leaves at chest height, slightly to the right (bow hand side) and in front of the archer
     const f = this._forward(p);
     const fx = f.x, fz = f.z;
-    const origin = CMB_v2.set(p.pos.x + fx * 0.55 - fz * 0.18, p.pos.y + 1.42, p.pos.z + fz * 0.55 + fx * 0.18);
+    const origin = p.mount
+      ? CMB_v2.set(p.pos.x + fx * 0.45 - fz * 0.18, p.pos.y + 1.0, p.pos.z + fz * 0.45 + fx * 0.18)     // v6: from the saddle
+      : CMB_v2.set(p.pos.x + fx * 0.55 - fz * 0.18, p.pos.y + 1.42, p.pos.z + fz * 0.55 + fx * 0.18);
     const aim = this._aimPoint(p, CMB_v3);
     const dir = CMB_v1.copy(aim).sub(origin);
     const dist = dir.length();
@@ -1128,7 +1268,7 @@ class CombatSystem {
     else dir.set(fx, 0, fz);
 
     this.spawnArrow(origin, dir, {
-      tranq: ammo === 'tranq_arrow', dmg: (CMB_num(def.dmg, 0) + CMB_num(item.dmg, 0)) * bonus,
+      tranq: ammo === 'tranq_arrow', dmg: (CMB_num(def.dmg, 0) + CMB_num(item.dmg, 0)) * bonus * gearMult,
       torpor: CMB_num(def.torpor, 0) * bonus, speed, source: 'player', recover: true
     });
     CMB_sfx('bow', 0.9, 0.96 + Math.random() * 0.1);
@@ -1174,7 +1314,7 @@ class CombatSystem {
           if (!n || !n.alive || !n.pos) continue;
           const type = n.type;
           let t = -1;
-          if (type === 'rock' || type === 'iron') {
+          if (CMB_isStoneNode(type)) {
             t = CMB_segSphere(qx, qy, qz, dx * step, dy * step, dz * step, n.pos.x, n.pos.y + n.radius * 0.35, n.pos.z, n.radius * 0.95);
           } else if (type === 'tree' || type === 'apple_tree') {
             t = CMB_segCircle(qx, qz, dx * step, dz * step, n.pos.x, n.pos.z, n.radius * 0.8);
@@ -1358,7 +1498,7 @@ class CombatSystem {
         if (!n || !n.alive || !n.pos) continue;
         const type = n.type;
         let t = -1;
-        if (type === 'rock' || type === 'iron') {
+        if (CMB_isStoneNode(type)) {
           t = CMB_segSphere(ox, oy, oz, sx, sy, sz, n.pos.x, n.pos.y + n.radius * 0.35, n.pos.z, n.radius * 0.95);
         } else if (type === 'tree' || type === 'apple_tree') {
           t = CMB_segCircle(ox, oz, sx, sz, n.pos.x, n.pos.z, n.radius * 0.8);
@@ -1440,7 +1580,7 @@ class CombatSystem {
     a.node = null;
     a.recover = a.canRecover && Math.random() < CMB_RECOVER_MISS;
     if (kind === 2) {
-      const stone = hitN.type === 'rock' || hitN.type === 'iron';
+      const stone = CMB_isStoneNode(hitN.type);
       CMB_sfx('arrowHit', 0.8, stone ? 1.3 : 0.95 + Math.random() * 0.1, hx, hy, hz);
       if (stone) {                                              // shatters on rock
         this._burstSparks(hx, hy, hz, bx, bz, 4, CMB_PAL_SPARK, 3.5);
@@ -1592,7 +1732,11 @@ class CombatSystem {
         const o = this._mOpts;
         o.torpor = 0; o.source = m; o.knockback = cfg.knock; o.dirX = dx; o.dirZ = dz; o.float = false;
         res = this.elementalStrike(m, c, dmg, o);
-      } else res = G.creatures.damage(c, dmg, { torpor: 0, source: m, knockback: cfg.knock, dirX: dx, dirZ: dz });
+      } else {
+        const o = this._mdOpts;
+        o.torpor = 0; o.source = m; o.knockback = cfg.knock; o.dirX = dx; o.dirZ = dz;
+        res = G.creatures.damage(c, dmg, o);
+      }
       CMB_sfx('hit', 1, clamp(1.05 - mr * 0.2, 0.55, 1) * (0.94 + Math.random() * 0.12), hx, hy, hz);
       this._burstHit(hx, hy, hz, dx, dz, c.def, false, clamp(dmg / 25, 0.5, 2));
       this._floatDamage(c, res && res.crit ? 0 : dmg, 0, false, res);
@@ -2114,7 +2258,7 @@ class CombatSystem {
               if (!n || !n.alive || !n.pos) continue;
               const type = n.type, nr = n.radius > 0 ? n.radius : 0.3;
               let t = -1;
-              if (type === 'rock' || type === 'iron') {
+              if (CMB_isStoneNode(type)) {
                 t = CMB_segSphere(qx, qy, qz, sx, sy, sz, n.pos.x, n.pos.y + nr * 0.35, n.pos.z, nr * 0.95);
               } else if (type === 'tree' || type === 'apple_tree') {
                 t = CMB_segCircle(qx, qz, sx, sz, n.pos.x, n.pos.z, nr * 0.8);
@@ -2373,11 +2517,32 @@ class CombatSystem {
     amount = CMB_num(amount, 0);
     if (!p || p.dead || !(amount > 0)) return 0;
 
-    // riding: the mount takes the hit
+    // riding: the mount takes the hit — v6 (§23.10): through H1 (preHit) and H3 (absorbHit: thorns, Frostschild) first.
+    // Rider armour, shield and avatar armour never protect the mount (its own barding applies in G.creatures.damage).
     if (p.mount) {
       const m = p.mount;
-      if (G.creatures && typeof G.creatures.damage === 'function') G.creatures.damage(m, amount, { source });
-      CMB_shake(clamp(amount / 90, 0.06, 0.3));
+      let dirX = 0, dirZ = 0;
+      const msp = source && typeof source === 'object' ? (source.pos || source) : null;
+      if (msp && typeof msp.x === 'number' && typeof msp.z === 'number') {
+        const dx = msp.x - p.pos.x, dz = msp.z - p.pos.z, d = Math.sqrt(dx * dx + dz * dz);
+        if (d > 1e-3 && d === d) { dirX = dx / d; dirZ = dz / d; }
+      }
+      const mmg = G.magic;
+      if (mmg && typeof mmg.preHit === 'function') {
+        const v = CMB_num(mmg.preHit(amount, source), amount);
+        amount = v > 0 ? v : 0;
+      }
+      if (amount > 0 && mmg && typeof mmg.absorbHit === 'function') {
+        const v = CMB_num(mmg.absorbHit(amount, source, dirX, dirZ), amount);
+        amount = v > 0 ? v : 0;
+      }
+      if (amount > 0) {
+        const o = this._mhOpts;
+        o.source = source;
+        if (G.creatures && typeof G.creatures.damage === 'function') G.creatures.damage(m, amount, o);
+        o.source = null;
+        CMB_shake(clamp(amount / 90, 0.06, 0.3));
+      }
       return 0;
     }
     if (p.invulnerable) {
@@ -2404,18 +2569,21 @@ class CombatSystem {
     }
     const yaw = p.yaw || 0, faceX = Math.sin(yaw), faceZ = Math.cos(yaw);
 
-    // shield
+    // shield — v6 (§23.10): block share from the gear cache (upgrades add block points), stamina × (1 + blockStamina)
     let dmg = amount, blocked = false, broken = false;
+    const gear = p.gear || null;
     const shield = p.blocking && p.equip && p.equip.shield ? ITEMS[p.equip.shield] : null;
-    if (shield && shield.block > 0) {
+    const blockK = shield ? (gear && gear.block > 0 ? CMB_num(gear.block, 0) : CMB_num(shield.block, 0)) : 0;
+    if (shield && blockK > 0) {
       // an attacker standing inside the player counts as "in front"
       const front = hasDir ? (dirX * faceX + dirZ * faceZ) >= Math.cos(CMB_BLOCK_HALF) : !!source;
       if (front) {
-        const cost = CMB_num(shield.stamina, 8) * clamp(amount / 20, 0.6, 2.2) * G.craft.staminaCostMult();
-        if (p.useStamina(cost)) { dmg *= 1 - clamp(shield.block, 0, 1); blocked = true; }
+        const bsMult = gear ? Math.max(0, 1 + CMB_num(gear.blockStamina, 0)) : 1;
+        const cost = CMB_num(shield.stamina, 8) * clamp(amount / 20, 0.6, 2.2) * G.craft.staminaCostMult() * bsMult;
+        if (p.useStamina(cost)) { dmg *= 1 - clamp(blockK, 0, 1); blocked = true; }
         else {
           p.useStamina(cost, true);                             // guard broken: drains what is left
-          dmg *= 1 - clamp(shield.block, 0, 1) * 0.4;
+          dmg *= 1 - clamp(blockK, 0, 1) * 0.4;
           blocked = true; broken = true;
         }
         const bx = p.pos.x + faceX * 0.55, by = p.pos.y + 1.2, bz = p.pos.z + faceZ * 0.55;
@@ -2426,13 +2594,16 @@ class CombatSystem {
       }
     }
 
-    // armor: body + head, capped
+    // armor — v6 (§23.10): the whole loadout from the gear cache (7 slots, upgrades, sets); old body + head sum without it
     let armor = 0;
-    const eq = p.equip;
-    if (eq) {
-      const body = eq.body ? ITEMS[eq.body] : null, head = eq.head ? ITEMS[eq.head] : null;
-      if (body && body.armor > 0) armor += body.armor;
-      if (head && head.armor > 0) armor += head.armor;
+    if (gear && typeof gear.armor === 'number' && gear.armor === gear.armor) armor = gear.armor > 0 ? gear.armor : 0;
+    else {
+      const eq = p.equip;
+      if (eq) {
+        const body = eq.body ? ITEMS[eq.body] : null, head = eq.head ? ITEMS[eq.head] : null;
+        if (body && body.armor > 0) armor += body.armor;
+        if (head && head.armor > 0) armor += head.armor;
+      }
     }
     // v5 H2 (§22.10): the rune magic may raise armour and its cap (Winterhaut, Gletscher-Avatar)
     if (mg && typeof mg.armorMod === 'function') {

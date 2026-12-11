@@ -14,13 +14,23 @@
     <div id="hud-left">
       <div id="hud-buffs"></div>
       <div id="hud-status"></div>
-      <div id="hud-mount" class="ui-hidden">
-        <div class="mount-head"><span id="hud-mount-icon"></span><span id="hud-mount-name"></span><span id="hud-mount-lvl"></span></div>
-        <div id="hud-mount-bars"></div>
-        <div id="hud-mount-ability"><kbd>Leertaste</kbd><span id="hud-mount-ability-name"></span><div class="cd"><i></i></div></div>
-      </div>
       <div id="hud-bars"></div>
+      <!-- v6: companion panel (replaces the v3 mount block) — the shown companion: ridden mount > active companion > summoned elemental -->
+      <div id="hud-comp" class="ui-hidden">
+        <div class="hc-head"><span id="hud-comp-icon"></span><span id="hud-comp-name"></span><span id="hud-comp-elem" class="ui-hidden"></span><span id="hud-comp-lvl"></span>
+          <button id="hud-comp-bag" type="button" tabindex="-1" data-tip="text:Satteltaschen [N]|Öffnet Inventar, Panzerung und Verhalten des Gefährten. Mit gehaltenem Alt anklickbar." aria-label="Satteltaschen"></button></div>
+        <div id="hud-comp-bars"></div>
+        <div id="hud-comp-xp"><i></i></div>
+        <div id="hud-comp-ability" class="ui-hidden"><kbd>Leertaste</kbd><span id="hud-comp-ability-name"></span><div class="cd"><i></i></div></div>
+        <div class="hud-stance"></div>
+      </div>
     </div>
+
+    <!-- v6: carry weight (bottom right) + free-cursor hint (Alt held) -->
+    <div id="hud-weight" data-tip="text:Traglast|Angelegte Ausrüstung zählt nicht. Ab 80 % gelb; über 100 % überladen: langsamer, kein Sprint.">
+      <span class="hw-ico"></span><span id="hud-weight-text">0 / 0 kg</span><div class="hw-bar"><i id="hud-weight-fill"></i></div>
+    </div>
+    <div id="hud-cursor" class="ui-hidden"><kbd>Alt</kbd> Mauszeiger frei</div>
 
     <div id="hud-bottom">
       <div id="hud-prompt" class="ui-hidden"></div>
@@ -89,9 +99,13 @@
                   <path d="M33 51.500c5 4 11 5.500 17 5.500s12-1.500 17-5.500M37 80h26M48 80l2-2 2 2-2 2zM33.500 94h33M35.200 108h11.300M53.500 108h11.300" stroke="#5d5038"/>
                 </g>
                 </svg>
-                <div class="eslot head"><div class="slot" data-inv="e" data-idx="head"><span class="slot-icon"></span></div><b>Kopf</b></div>
+                <div class="eslot head"><div class="slot" data-inv="e" data-idx="head"><span class="slot-icon"></span></div><b>Helm</b></div>
+                <div class="eslot talisman"><div class="slot" data-inv="e" data-idx="talisman"><span class="slot-icon"></span></div><b>Talisman</b></div>
+                <div class="eslot cloak"><div class="slot" data-inv="e" data-idx="cloak"><span class="slot-icon"></span></div><b>Umhang</b></div>
+                <div class="eslot body"><div class="slot" data-inv="e" data-idx="body"><span class="slot-icon"></span></div><b>Brustpanzer</b></div>
                 <div class="eslot shield"><div class="slot" data-inv="e" data-idx="shield"><span class="slot-icon"></span></div><b>Schild</b></div>
-                <div class="eslot body"><div class="slot" data-inv="e" data-idx="body"><span class="slot-icon"></span></div><b>Körper</b></div>
+                <div class="eslot legs"><div class="slot" data-inv="e" data-idx="legs"><span class="slot-icon"></span></div><b>Beinschienen</b></div>
+                <div class="eslot feet"><div class="slot" data-inv="e" data-idx="feet"><span class="slot-icon"></span></div><b>Stiefel</b></div>
               </div>
             </div>
             <div class="inv-stats" id="inv-stats"></div>
@@ -132,6 +146,15 @@
         <div class="view ui-hidden" id="view-summon"></div>
       </div>
       <div id="ui-foot"></div>
+    </div>
+    <!-- v6: drop dialog (Shift+Rechtsklick / „Abwerfen“) — sits above the panel, Escape closes only the dialog -->
+    <div id="ui-drop" class="ui-hidden">
+      <div class="ud-box vk-panel">
+        <div class="ud-head"><span class="ico" id="ui-drop-ico"></span><div><div class="ud-title">Abwerfen</div><div class="ud-name" id="ui-drop-name"></div></div></div>
+        <div class="ud-row"><input type="range" id="ui-drop-range" min="1" max="1" step="1" value="1"><input type="number" id="ui-drop-n" min="1" max="1" step="1" value="1"></div>
+        <div class="ud-hint">Landet als Beutebeutel vor dir · zerfällt nach 3 Tagen</div>
+        <div class="ud-btns"><button class="vk-btn sm" type="button" data-act="drop-all">Alle</button><button class="vk-btn sm primary" type="button" data-act="drop-ok">Abwerfen</button><button class="vk-btn sm" type="button" data-act="drop-cancel">Abbrechen</button></div>
+      </div>
     </div>
   </div>
 
@@ -262,11 +285,12 @@
       <span><kbd>E</kbd> Interagieren</span>
       <span><kbd>Linksklick</kbd> Angriff · Ernten</span>
       <span><kbd>Rechtsklick</kbd> Blocken</span>
-      <span><kbd>1</kbd>–<kbd>8</kbd> Schnellleiste</span>
+      <span><kbd>1</kbd>–<kbd>8</kbd> / <kbd>Rad</kbd> Schnellleiste</span>
       <span><kbd>Tab</kbd> Inventar · Handwerk</span>
       <span><kbd>B</kbd> Bauen</span>
       <span><kbd>V</kbd> Schnittansicht</span>
       <span><kbd>F</kbd> Gefährten-Befehl</span>
+      <span><kbd>J</kbd> Verhalten</span>
       <span><kbd>M</kbd> Karte</span>
       <span><kbd>H</kbd> Elementar</span>
       <span><kbd>Z</kbd><kbd>U</kbd><kbd>G</kbd><kbd>Y</kbd> Zauber</span>

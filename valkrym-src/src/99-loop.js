@@ -242,7 +242,8 @@ function LOOP_villageWayFull() { return LOOP_villageWay('Der Kattegat-Außenpost
 
 // Where G.debug.village(spot) puts the player: fills LOOP_SPOT (stand position + point to face) or returns null for an
 // unknown spot / missing data. Pure geometry on G.world.village plus getHeight() for "same floor" checks.
-function LOOP_villageSpot(v, spot, index) {
+// v6: `npcDist` (optional) = metres in front of an NPC (default LOOP_NPC_DIST; G.debug.smith uses 2.0).
+function LOOP_villageSpot(v, spot, index, npcDist) {
   const o = LOOP_SPOT;
   const gates = Array.isArray(v.gates) ? v.gates : null;
   const stone = LOOP_point(v.questStone);
@@ -318,12 +319,13 @@ function LOOP_villageSpot(v, spot, index) {
   }
   if (!npc) return null;
   const yaw = LOOP_num(npc.yaw, 0);
+  const nd = LOOP_fin(npcDist) && npcDist > 0.3 ? npcDist : LOOP_NPC_DIST;
   const floor = LOOP_fin(npc.y) ? npc.y : LOOP_groundY(npc.x, npc.z);
-  o.x = npc.x + Math.sin(yaw) * LOOP_NPC_DIST;
-  o.z = npc.z + Math.cos(yaw) * LOOP_NPC_DIST;
+  o.x = npc.x + Math.sin(yaw) * nd;
+  o.z = npc.z + Math.cos(yaw) * nd;
   for (let i = 0; i < LOOP_NPC_TRY.length; i++) {
     const a = yaw + LOOP_NPC_TRY[i];
-    const x = npc.x + Math.sin(a) * LOOP_NPC_DIST, z = npc.z + Math.cos(a) * LOOP_NPC_DIST;
+    const x = npc.x + Math.sin(a) * nd, z = npc.z + Math.cos(a) * nd;
     const h = LOOP_groundY(x, z);
     if (h === h && floor === floor && Math.abs(h - floor) > 0.7) continue;
     if (LOOP_blocked(x, h === h ? h : floor, z)) continue;          // a hearth, table or rail stands there
@@ -359,6 +361,46 @@ function LOOP_tpFront(o, dist) {
 
 // v5: G.debug.spellTarget – directions tried around the camera forward (radians, in this order) for a dry, free spot
 const LOOP_TARGET_TRY = [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.9, -1.9, 2.5, -2.5, 3.1416];
+
+// ── v6 – equipment, mining, beasts, loot bags (contract §23.20) ─────────────────────────────
+const LOOP_ORE_GAP = 0.9;                  // G.debug.ore: metres between the vein's surface and the viking (pick reach ≥ 1.4)
+const LOOP_SMITH_DIST = 2.0;               // G.debug.smith: metres in front of Brokk (nearSmith ≤ 6 m, his [E] prompt reaches)
+const LOOP_BAG_FRONT = 1.2;                // G.debug.bag: metres in front of the viking (bag [E] reach 1.8 m)
+const LOOP_BEAST_KEYS = ['level', 'alpha', 'yaw', 'name'];               // spawn options G.debug.beast passes through (never tamed)
+
+// true when the v6 core table GEAR (with the helper `fn`) is there
+function LOOP_gear(fn) { return typeof GEAR !== 'undefined' && !!GEAR && typeof GEAR === 'object' && (!fn || typeof GEAR[fn] === 'function'); }
+
+// A known creature species (CREATURE_DEFS) — the creature system warns about unknown ones, the debug helpers return null.
+function LOOP_species(sp) { return typeof CREATURE_DEFS !== 'undefined' && !!CREATURE_DEFS && typeof sp === 'string' && !!CREATURE_DEFS[sp]; }
+
+// Node type of an ore name: 'ore_silver' | 'silver' (→ 'ore_silver') | 'iron' | 'rock'. Unknown → the string itself.
+function LOOP_oreType(type) {
+  const t = String(type === undefined || type === null ? 'ore_copper' : type);
+  if (typeof ORES !== 'undefined' && ORES && typeof ORES === 'object' && !ORES[t] && ORES['ore_' + t]) return 'ore_' + t;
+  return t;
+}
+
+// Debug bag contents → slot objects: [{ id, count, up?, gem? } | [id, count] | id, …] or one of them. Unknown ids are dropped.
+function LOOP_bagItems(items) {
+  if (items === undefined || items === null) items = [{ id: 'stone', count: 5 }];
+  if (!Array.isArray(items) || (items.length === 2 && typeof items[0] === 'string' && typeof items[1] === 'number')) items = [items];
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    let e = items[i], s = null;
+    if (typeof e === 'string') s = { id: e, count: 1 };
+    else if (Array.isArray(e) && typeof e[0] === 'string') s = { id: e[0], count: Math.floor(LOOP_num(+e[1], 1)) };
+    else if (e && typeof e === 'object' && typeof e.id === 'string') {
+      s = { id: e.id, count: Math.floor(LOOP_num(+e.count, 1)) };
+      if ((e.up | 0) > 0) s.up = e.up | 0;
+      if (typeof e.gem === 'string' && e.gem) s.gem = e.gem;
+    }
+    if (!s || !ITEMS[s.id] || !(s.count > 0)) continue;
+    if (LOOP_gear('slotCopy')) { const c = GEAR.slotCopy(s, s.count); if (c) out.push(c); }
+    else out.push(s);
+  }
+  return out;
+}
 
 function LOOP_errText(err) {
   if (!err) return 'unbekannter Fehler';
@@ -965,6 +1007,10 @@ class GameLoop {
       this._applySize();
       this._warming = true;                                // lets step() run although the game is not "ready" yet
       this.step(1 / 60);
+      // v6 (§23.22): the gear tier materials (Viking armour families, metal/cloth × map/no map × single/double side) compile
+      // here, attached for the warm-up frames only (8 tiny never-culled meshes, removed again below).
+      let LOOP_gearWarm = null;
+      try { if (typeof Models !== 'undefined' && Models && typeof Models.createGearWarmup === 'function' && G.scene) { LOOP_gearWarm = Models.createGearWarmup(); if (LOOP_gearWarm) G.scene.add(LOOP_gearWarm); } } catch (e) { LOOP_gearWarm = null; }
       let cost = 0;
       for (let i = 0; i < 3; i++) {
         const w0 = LOOP_now();
@@ -973,6 +1019,7 @@ class GameLoop {
         cost = LOOP_now() - w0;
         if (i > 0 && cost < 50) break;                     // a fast machine needs no third frame
       }
+      if (LOOP_gearWarm && LOOP_gearWarm.parent) LOOP_gearWarm.parent.remove(LOOP_gearWarm);
       this.warmMs = Math.round(cost);
       this._drawLag = Math.min(1, cost / 1000);
       this._warming = false;
@@ -1426,6 +1473,7 @@ class GameLoop {
 
       // Spawns a wild creature near the player (offset in metres). Returns the Creature (or null).
       spawn(species, dx = 6, dz = 0) {
+        if (!LOOP_species(species) || !G.creatures) return null;
         const p = G.player.pos;
         return G.creatures.spawn(species, p.x + LOOP_num(+dx, 6), p.z + LOOP_num(+dz, 0), {});
       },
@@ -1515,12 +1563,15 @@ class GameLoop {
 
       // Spawns a wild alpha beast near the player (a plain animal in a build without alphas). Returns the Creature.
       alpha(species = 'wolf', dx = 8, dz = 0) {
+        if (!LOOP_species(species) || !G.creatures) return null;
         const p = G.player.pos;
         return G.creatures.spawn(species, p.x + LOOP_num(+dx, 8), p.z + LOOP_num(+dz, 0), { alpha: true });
       },
 
-      // Spawns a tamed (and, if rideable, saddled) companion near the player.
+      // Spawns a tamed (and, if rideable, saddled) companion near the player. v6: every species of CREATURE_DEFS (the
+      // creature system saddles only species with a saddle: the Fels-Troll stays unsaddled); unknown species → null.
       tame(species, dx = 5, dz = 0) {
+        if (!LOOP_species(species) || !G.creatures) return null;
         const p = G.player.pos;
         return G.creatures.spawn(species, p.x + LOOP_num(+dx, 5), p.z + LOOP_num(+dz, 0), { tamed: true, saddled: true, level: 5 });
       },
@@ -1570,6 +1621,26 @@ class GameLoop {
         if (mg && typeof mg.pointsAvailable === 'function') {
           try { out.talentPoints = mg.pointsAvailable(); } catch (err) { /* magic not ready */ }
         }
+        // v6 (§23.20): carried weight (worn gear excluded), capacity, gear armour (before the cap), the active companion
+        if (p && p.pos) {
+          let wt = typeof p.carryWeight === 'function' ? p.carryWeight() : NaN;            // fresh (P.weight is refreshed lazily)
+          if (!LOOP_fin(wt)) wt = LOOP_fin(p.weight) ? p.weight : (G.inv && typeof G.inv.weight === 'function' ? G.inv.weight() : NaN);
+          out.weight = LOOP_fin(wt) ? Math.round(wt * 1000) / 1000 : null;
+          out.carry = p.attr && LOOP_fin(p.attr.carry) ? p.attr.carry : null;
+          out.armor = p.gear && LOOP_fin(p.gear.armor) ? Math.round(p.gear.armor * 10000) / 10000 : null;
+        }
+        const cr = G.creatures;
+        let comp = null;
+        if (cr && typeof cr.activeCompanion === 'function') {
+          try { comp = cr.activeCompanion(); } catch (err) { comp = null; }
+        }
+        out.stance = comp && typeof comp.stance === 'string' ? comp.stance : null;
+        out.companion = comp ? {
+          id: comp.id, species: comp.species, name: typeof comp.displayName === 'function' ? comp.displayName() : comp.name,
+          level: comp.level, xp: LOOP_fin(comp.xp) ? comp.xp : null, stance: out.stance, mode: comp.mode || null, elem: comp.elem || null,
+          hp: LOOP_fin(comp.hp) ? Math.round(comp.hp * 10) / 10 : null, ridden: !!(p && p.mount === comp), saddled: !!comp.saddled,
+          armor: comp.armor || null
+        } : null;
         return out;
       },
 
@@ -1699,56 +1770,130 @@ class GameLoop {
       // water, inside the village or blocked), idle, and the camera aimed at its body centre (crosshair ray through it).
       // Runs a few simulation steps for the camera; the creature is held in place meanwhile. Returns the Creature | null.
       spellTarget(species = 'boar', dist = 12) {
-        const cr = G.creatures, p = G.player, w = G.world;
-        if (!cr || typeof cr.spawn !== 'function' || !p || !p.pos || !w) return null;
-        if (typeof CREATURE_DEFS === 'undefined' || !CREATURE_DEFS[species]) return null;
-        dist = clamp(LOOP_num(+dist, 12), 2, 80);
-        const base = LOOP_num(p.camYaw, LOOP_num(p.yaw, 0));
-        let bx = NaN, bz = NaN;
+        return front(species, dist, { level: 1 }, true);
+      },
+
+      // ── v6 (contract §23.20) ──────────────────────────────────────────────────────────────────
+      // Adds n items with instance data (up 1..5 / gem, validated through GEAR.cleanInst: an id that cannot carry it gets
+      // a plain stack). Gear never stacks → n separate slots. Returns the number actually added.
+      giveInst(id, inst, n = 1) {
+        if (!ITEMS[id] || !G.inv) return 0;
+        n = Math.floor(LOOP_num(+n, 1));
+        if (!(n > 0)) return 0;
+        const o = inst && typeof inst === 'object' ? inst : {};
+        let up = Math.floor(LOOP_num(+o.up, 0)), gem = typeof o.gem === 'string' && o.gem ? o.gem : null;
+        if (LOOP_gear('cleanInst')) { const c = GEAR.cleanInst(id, up, gem); up = c && c.up > 0 ? c.up | 0 : 0; gem = c && c.gem ? c.gem : null; }
+        if (!(up > 0) && !gem) return G.debug.give(id, n);
+        const s = { id, count: n };
+        if (up > 0) s.up = up;
+        if (gem) s.gem = gem;
+        const left = typeof G.inv.addSlot === 'function' ? G.inv.addSlot(s) : G.inv.add(id, n, s);
+        return n - LOOP_num(left, 0);
+      },
+
+      // Gives + equips the pieces of a GEAR.SETS set (the rune set's cloak included) and the tier's shield
+      // (`<set>_shield` when it exists: iron / steel / rune), each at upgrade level `up` (pieces that cannot be upgraded
+      // stay +0). A piece already worn exactly like that is skipped; a worn different piece goes back into the bag.
+      // Returns P.gear (current right after the call) or null (no such set / no v6 player).
+      gear(set = 'steel', up = 0) {
+        const p = G.player;
+        if (!LOOP_gear('slotOf') || !GEAR.SETS || !p || typeof p.equipFromInventory !== 'function' || !p.equip || !G.inv) return null;
+        const S = GEAR.SETS[set];
+        if (!S || !Array.isArray(S.members)) return null;
+        const want = clamp(Math.floor(LOOP_num(+up, 0)), 0, LOOP_num(GEAR.UP_MAX, 5));
+        const ids = S.members.slice();
+        const sh = set + '_shield';
+        if (ITEMS[sh] && GEAR.slotOf(sh) === 'shield') ids.push(sh);
+        for (let k = 0; k < ids.length; k++) {
+          const id = ids[k], slot = ITEMS[id] ? GEAR.slotOf(id) : null;
+          if (!slot) continue;
+          const u = LOOP_gear('cleanInst') ? (GEAR.cleanInst(id, want, null).up | 0) : 0;
+          const m = p.equipMeta ? p.equipMeta[slot] : null;
+          if (p.equip[slot] === id && (m ? m.up | 0 : 0) === u && !(m && m.gem)) continue;
+          if (G.debug.giveInst(id, u > 0 ? { up: u } : null, 1) < 1) continue;          // bag full
+          const sl = G.inv.slots;
+          let at = -1;
+          for (let i = sl.length - 1; i >= 0; i--) {
+            const s = sl[i];
+            if (s && s.id === id && (s.up | 0) === u && !s.gem) { at = i; break; }
+          }
+          if (at >= 0) p.equipFromInventory(at);
+        }
+        return p.gear || null;                                      // equipFromInventory recomputes P.gear at once (§23.9)
+      },
+
+      // Teleports next to the nearest alive node of an ore type ('ore_copper' | 'copper' | 'ore_tin' | 'ore_silver' |
+      // 'ore_rune' | 'iron' | 'rock'): LOOP_ORE_GAP m from its surface on the side the viking comes from (another side
+      // when that one is water, too steep or blocked), facing it. Returns the node or null.
+      ore(type = 'ore_copper') {
+        const w = G.world, p = G.player;
+        if (!w || !Array.isArray(w.nodes) || !p || !p.pos) return null;
+        const t = LOOP_oreType(type);
+        let best = null, bd = Infinity;
+        for (let i = 0; i < w.nodes.length; i++) {
+          const n = w.nodes[i];
+          if (!n || n.type !== t || !n.alive || !n.pos) continue;
+          const dx = n.pos.x - p.pos.x, dz = n.pos.z - p.pos.z, d2 = dx * dx + dz * dz;
+          if (d2 < bd) { bd = d2; best = n; }
+        }
+        if (!best) return null;
+        const nx = best.pos.x, nz = best.pos.z, ny = LOOP_num(best.pos.y, LOOP_groundY(nx, nz));
+        const r = LOOP_num(best.radius, 0.6) + LOOP_ORE_GAP;
+        let base = Math.atan2(p.pos.x - nx, p.pos.z - nz);
+        if (!LOOP_fin(base) || bd < 1e-6) base = 0;
+        let sx = nx + Math.sin(base) * r, sz = nz + Math.cos(base) * r;
         for (let i = 0; i < LOOP_TARGET_TRY.length; i++) {
           const a = base + LOOP_TARGET_TRY[i];
-          const x = p.pos.x + Math.sin(a) * dist, z = p.pos.z + Math.cos(a) * dist;
+          const x = nx + Math.sin(a) * r, z = nz + Math.cos(a) * r;
           const h = LOOP_groundY(x, z);
-          if (!(h > WATER_LEVEL + 0.3)) continue;
+          if (!(h > WATER_LEVEL + 0.2)) continue;
           if (typeof w.isWater === 'function' && w.isWater(x, z)) continue;
-          if (typeof w.inSafeZone === 'function' && w.inSafeZone(x, z)) continue;
-          if (LOOP_blocked(x, h, z)) continue;
-          bx = x; bz = z;
+          if (ny === ny && Math.abs(h - ny) > 1.5) continue;                             // pick reach: dy ∈ [−2.6, 2.2]
+          if (LOOP_blocked(x, h, z)) continue;                                           // another rock / tree / piece there
+          sx = x; sz = z;
           break;
         }
-        if (!(bx === bx)) { bx = p.pos.x + Math.sin(base) * dist; bz = p.pos.z + Math.cos(base) * dist; }
-        const c = cr.spawn(species, bx, bz, { level: 1 });
-        if (!c) return null;
-        const cx = c.pos.x, cy = c.pos.y, cz = c.pos.z;     // (spawn may have moved it out of the village)
-        const hold = () => {
-          c.pos.set(cx, cy, cz);
-          c.state = 'idle'; c.sub = ''; c.target = null; c.speed = 0; c.stateT = 10;
-          if (typeof c.kx === 'number') { c.kx = 0; c.kz = 0; }
-        };
-        hold();
-        const def = CREATURE_DEFS[species];
-        const ty = cy + LOOP_num(c.hgt, LOOP_num(def.height, 1.4)) * 0.55;   // body centre as 60-combat aims at it
-        const f = Math.atan2(cx - p.pos.x, cz - p.pos.z);
-        p.yaw = f; p.camYaw = f;
-        if (!G.state.ready || G.state.paused || typeof p.getAimOrigin !== 'function' || typeof p.getAimDir !== 'function') return c;
-        loop.step(1 / 30); hold();
-        loop.step(1 / 30); hold();
-        const o = aimO, d = aimD;
-        for (let i = 0; i < 40; i++) {
-          p.getAimOrigin(o); p.getAimDir(d);
-          const tx = cx - o.x, tyy = ty - o.y, tz = cz - o.z, tl = Math.sqrt(tx * tx + tyy * tyy + tz * tz);
-          if (!(tl > 0.05)) break;
-          let dy = Math.atan2(tx, tz) - Math.atan2(d.x, d.z);
-          while (dy > Math.PI) dy -= 2 * Math.PI;
-          while (dy < -Math.PI) dy += 2 * Math.PI;
-          const de = Math.asin(clamp(tyy / tl, -1, 1)) - Math.asin(clamp(d.y, -1, 1));
-          if (Math.sqrt(dy * dy + de * de) < 0.003) break;
-          p.camYaw += dy;
-          p.camPitch = clamp(LOOP_num(p.camPitch, 0.24) - de, -0.65, 1.25);
-          p.yaw = p.camYaw;
-          loop.step(1 / 30); hold();
+        G.debug.tp(sx, sz);
+        const dx = nx - p.pos.x, dz = nz - p.pos.z;
+        if (dx * dx + dz * dz > 1e-6) { const f = Math.atan2(dx, dz); p.yaw = f; p.camYaw = f; }
+        return best;
+      },
+
+      // Teleports LOOP_SMITH_DIST m in front of Brokk Eisenhand (Waffenschmied, npc id 'smith'), facing him. Returns the
+      // position or null (no village).
+      smith() {
+        const v = LOOP_village(), p = G.player;
+        if (!v || !p || !p.pos) return null;
+        const s = LOOP_villageSpot(v, 'smith', 0, LOOP_SMITH_DIST);
+        if (!s) return null;
+        const at = G.debug.tp(s.x, s.z);
+        const dx = s.tx - p.pos.x, dz = s.tz - p.pos.z;
+        if (dx * dx + dz * dz > 1e-6) { const a = Math.atan2(dx, dz); p.yaw = a; p.camYaw = a; }
+        return at;
+      },
+
+      // A WILD creature of any species `dist` m in front of the camera (spot rules and camera aim as spellTarget). opts:
+      // { level, alpha, yaw, name } go to spawn() (no level → the species' own wild level roll); { aim: false } skips the
+      // camera aim (no simulation steps). Returns the Creature or null.
+      beast(species = 'wolf', dist = 12, opts) {
+        const o = opts && typeof opts === 'object' ? opts : null, so = {};
+        for (let i = 0; o && i < LOOP_BEAST_KEYS.length; i++) {
+          const k = LOOP_BEAST_KEYS[i];
+          if (o[k] !== undefined && o[k] !== null) so[k] = o[k];
         }
-        return c;
+        return front(species, dist, so, !(o && o.aim === false));
+      },
+
+      // Drops a loot bag LOOP_BAG_FRONT m in front of the viking (G.world.dropBag; a bag within 2.5 m with room takes the
+      // items). items: [{ id, count, up?, gem? } | [id, count] | id, …] (default 5× Stein). Returns the bag or null.
+      bag(items) {
+        const w = G.world, p = G.player;
+        if (!w || typeof w.dropBag !== 'function' || !p || !p.pos) return null;
+        const list = LOOP_bagItems(items);
+        if (!list.length) return null;
+        const yaw = LOOP_num(p.yaw, 0);
+        const x = p.pos.x + Math.sin(yaw) * LOOP_BAG_FRONT, z = p.pos.z + Math.cos(yaw) * LOOP_BAG_FRONT;
+        try { return w.dropBag(x, p.pos.y, z, list) || null; } catch (err) { return null; }
       },
 
       // Fills the mana pool (player.maxMana()). Returns the mana value.
@@ -1763,6 +1908,61 @@ class GameLoop {
 
       showStats(on = true) { return loop.showStats(on); }
     };
+
+    // v5 spellTarget / v6 beast: a wild creature `dist` m along the camera forward (another direction close to it when
+    // that spot is water, inside the village or blocked), idle, held in place; `aim` → the camera aimed at its body centre.
+    function front(species, dist, spawnOpts, aim) {
+      const cr = G.creatures, p = G.player, w = G.world;
+      if (!cr || typeof cr.spawn !== 'function' || !p || !p.pos || !w) return null;
+      if (!LOOP_species(species)) return null;
+      dist = clamp(LOOP_num(+dist, 12), 2, 80);
+      const base = LOOP_num(p.camYaw, LOOP_num(p.yaw, 0));
+      let bx = NaN, bz = NaN;
+      for (let i = 0; i < LOOP_TARGET_TRY.length; i++) {
+        const a = base + LOOP_TARGET_TRY[i];
+        const x = p.pos.x + Math.sin(a) * dist, z = p.pos.z + Math.cos(a) * dist;
+        const h = LOOP_groundY(x, z);
+        if (!(h > WATER_LEVEL + 0.3)) continue;
+        if (typeof w.isWater === 'function' && w.isWater(x, z)) continue;
+        if (typeof w.inSafeZone === 'function' && w.inSafeZone(x, z)) continue;
+        if (LOOP_blocked(x, h, z)) continue;
+        bx = x; bz = z;
+        break;
+      }
+      if (!(bx === bx)) { bx = p.pos.x + Math.sin(base) * dist; bz = p.pos.z + Math.cos(base) * dist; }
+      const c = cr.spawn(species, bx, bz, spawnOpts);
+      if (!c) return null;
+      const cx = c.pos.x, cy = c.pos.y, cz = c.pos.z;     // (spawn may have moved it out of the village)
+      const hold = () => {
+        c.pos.set(cx, cy, cz);
+        c.state = 'idle'; c.sub = ''; c.target = null; c.speed = 0; c.stateT = 10;
+        if (typeof c.kx === 'number') { c.kx = 0; c.kz = 0; }
+      };
+      hold();
+      const def = CREATURE_DEFS[species];
+      const ty = cy + LOOP_num(c.hgt, LOOP_num(def.height, 1.4)) * 0.55;   // body centre as 60-combat aims at it
+      const f = Math.atan2(cx - p.pos.x, cz - p.pos.z);
+      p.yaw = f; p.camYaw = f;
+      if (!aim || !G.state.ready || G.state.paused || typeof p.getAimOrigin !== 'function' || typeof p.getAimDir !== 'function') return c;
+      loop.step(1 / 30); hold();
+      loop.step(1 / 30); hold();
+      const o = aimO, d = aimD;
+      for (let i = 0; i < 40; i++) {
+        p.getAimOrigin(o); p.getAimDir(d);
+        const tx = cx - o.x, tyy = ty - o.y, tz = cz - o.z, tl = Math.sqrt(tx * tx + tyy * tyy + tz * tz);
+        if (!(tl > 0.05)) break;
+        let dy = Math.atan2(tx, tz) - Math.atan2(d.x, d.z);
+        while (dy > Math.PI) dy -= 2 * Math.PI;
+        while (dy < -Math.PI) dy += 2 * Math.PI;
+        const de = Math.asin(clamp(tyy / tl, -1, 1)) - Math.asin(clamp(d.y, -1, 1));
+        if (Math.sqrt(dy * dy + de * de) < 0.003) break;
+        p.camYaw += dy;
+        p.camPitch = clamp(LOOP_num(p.camPitch, 0.24) - de, -0.65, 1.25);
+        p.yaw = p.camYaw;
+        loop.step(1 / 30); hold();
+      }
+      return c;
+    }
   }
 }
 

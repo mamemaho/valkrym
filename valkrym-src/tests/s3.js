@@ -52,7 +52,7 @@ INFO.block = { blocked, behind };
 await shot('s3-armored');
 // roll i-frames via real key
 G.debug.heal(); P.stamina = P.attr.maxStamina; step(2);
-keyDown('ControlLeft'); step(2); keyUp('ControlLeft');
+keyDown('ControlLeft'); step(2); keyUp('ControlLeft'); step(1);   // v6 final fix: Ctrl rolls on the release of a tap (Ctrl + wheel = zoom)
 ok('rolling + invulnerable', P.rolling && P.invulnerable, { rolling: P.rolling, inv: P.invulnerable });
 h1 = P.hp; const lostRoll = G.combat.damagePlayer(30, wolfD);
 ok('roll i-frames dodge the hit', P.hp === h1 && lostRoll === 0, { lostRoll });

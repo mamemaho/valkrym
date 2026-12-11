@@ -74,7 +74,8 @@ ok('E on the altar opens modal ritual (menuOpen)', UI.modal === 'ritual' && G.st
   INFO.ritualTitle = [t, sub];
   ok('ritual view title „Seelen-Ritual“ / sub „Runen-Opferaltar“', t === 'Seelen-Ritual' && /Runen-Opferaltar/.test(sub || ''), INFO.ritualTitle);
   const empty = vr && vr.querySelector('.rt-empty');
-  ok('empty state text + 4 form previews', empty && /Führe ein gezähmtes Pferd, einen Wolf, Bären oder ein Mammut an den Altar \(höchstens 12 m\)\./.test(empty.textContent) && vr.querySelectorAll('.rt-form').length === 4,
+  // v6 (§23.17): ten species can take the ritual — new empty-state text, 10 form previews
+  ok('empty state text + 10 form previews', empty && /Führe ein gezähmtes Pferd, Wolf, Bär, Mammut, Urzeit-Elch, Säbelzahntiger, Schatten-Panther, Frost-Greif, Eis-Keiler oder einen Fels-Troll zum Altar\./.test(empty.textContent) && vr.querySelectorAll('.rt-form').length === 10,
     empty && empty.textContent.slice(0, 120));
   ok('ritual view is the visible view', vr && vr.offsetParent !== null && !vr.classList.contains('ui-hidden'));
 }
@@ -138,6 +139,7 @@ const ritualFor = async (sp, idx) => {
     ok(sp + ': full tribute → every row ok (have n+2 / n), card ok, button enabled', card() && card().classList.contains('ok') && R.every((r) => r.cls === 'ok') && ids.every((id) => R.some((r) => r.item === id && r.have === String(cost.items[id] + 2))) && btn() && !btn().disabled, rowsS(R));
     if (idx === 0) await shotUI('g6-ritual-ready');
     const xp0 = XP.length, nn = NOTES.length, n0 = EV.ritualDone.length, ec0 = EV.elementalsChanged;
+    if (!btn()) { ok(sp + ': ritual card + button present', false, { modal: UI.modal, mount: P.mount && P.mount.species, d: r2(Math.hypot(c.pos.x - AX, c.pos.z - AZ)), cards: Array.from(view('view-ritual').querySelectorAll('.ritual-animal')).map((e) => e.dataset.cid), cid: c.id }); return c; }
     btn().click(); step(2);
     const fm = c.form();
     ok(sp + ': elem = ' + F.id + ', form() = ' + F.name, c.elem === F.id && fm && fm.id === F.id && fm.name === F.name && fm.species === sp, c.elem);
@@ -185,8 +187,11 @@ sec('H single');
   INFO.summon1 = s && { d: r2(d), h: r2(W.getHeight(s.pos.x, s.pos.z)), water: W.isWater(s.pos.x, s.pos.z) };
   ok('H (one bound, none summoned) summons it beside the player (≤ 9 m, on land, same id)', s && s.id === bound.horse && s.elem === 'fire' && d <= 9 && W.getHeight(s.pos.x, s.pos.z) > WATER_LEVEL + 0.1 && !W.isWater(s.pos.x, s.pos.z), INFO.summon1);
   ok('summon notify „<Name> erscheint aus dem Geisterreich.“', NOTES.slice(nn).some((n) => s && n.t === s.name + ' erscheint aus dem Geisterreich.'), NOTES.slice(nn).map((n) => n.t));
+  // v6 (§23.14.4): H summons with { mount: true } → mounted in the same frame at full size; E dismounts again
+  ok('v6: H summon auto-mounts the rideable elemental at full size', s && P.mount === s && Math.abs(s.model.group.scale.x - 1) < 0.02, { m: P.mount && P.mount.species, scl: s && s.model.group.scale.x });
+  if (P.mount) { key('KeyE'); step(3); }
   adv(0.6);
-  ok('summoned horse scales in to full size', s && Math.abs(s.model.group.scale.x - 1) < 0.02, s && s.model.group.scale.x);
+  ok('summoned horse scales in to full size', s && !P.mount && Math.abs(s.model.group.scale.x - 1) < 0.02, s && s.model.group.scale.x);
   horse = s;
 }
 
@@ -216,6 +221,12 @@ sec('H menu');
   INFO.hotbar = [hb0, P.hotbarIndex];
   const s = CR.summonedElemental();
   ok('Digit2 summons the second card, menu closed', s && second && s.id === second.id && UI.modal === null, { s: s && s.species, want: second && second.species, modal: UI.modal });
+  ok('v6: the summon menu auto-mounts too', s && P.mount === s, P.mount && P.mount.species);
+  if (P.mount) { adv(0.4); key('KeyE'); step(3); }
+  INFO.dismountAfterMenu = !P.mount;
+  if (P.mount) CR.dismount();
+  // after the auto-mount the summoned bear stands where the player stood (at the altar): step it back out of the altar prompt
+  if (s) { const q = atAltar(7.5, -2); s.pos.x = q.x; s.pos.z = q.z; s.pos.y = W.getHeight(q.x, q.z); s.ax = q.x; s.az = q.z; }
   ok('only one live elemental', liveElems().length === 1, liveElems().map((e) => e.species));
   ok('hotbar ignored the digit while the menu was open', P.hotbarIndex === hb0, INFO.hotbar);
   if (s && s.species === 'bear') bear = s;
@@ -601,7 +612,7 @@ toField();
   }
 }
 
-// ── 6. fix round: the saddle comes back at the ritual, the altar effect survives a dismiss, duplicate spirit packs ──
+// ── 6. fix round: (v6 §23.14.4: the saddle stays bound through the ritual), the altar effect survives a dismiss, duplicate spirit packs ──
 sec('fixround');
 toField();
 {
@@ -617,10 +628,10 @@ toField();
   step(1);
   const fx = [CR._fxA, CR._fxB, CR._fxC].filter(Boolean).map((f) => ({ v: f._crtVar, on: !!f.active }));
   INFO.fixRitual = { r, cur: !!cur, saddled: horse && horse.saddled, bag: sid ? G.inv.count(sid) - s0 : null, pack: sid && horse ? horse.inv.count(sid) - p0 : null, fx };
-  ok('ritual on a saddled horse: elem set, saddle off and returned (bag or pack)', !!r && r.ok && horse.elem === 'fire' && horse.saddled === false && INFO.fixRitual.bag + INFO.fixRitual.pack === 1, INFO.fixRitual);
+  ok('v6: ritual on a saddled horse: elem set, saddle stays bound (nothing returned)', !!r && r.ok && horse.elem === 'fire' && horse.saddled === true && INFO.fixRitual.bag + INFO.fixRitual.pack === 0, INFO.fixRitual);
   ok('ritual with another elemental out: three effects run, the altar „ritual“ one among them', !!cur && fx.length === 3 && fx.some((f) => f.on && f.v === 'ritual') && fx.some((f) => f.on && f.v === 'summon') && fx.some((f) => f.on && f.v === 'dismiss'), fx);
   const nn = NOTES.length;
-  ok('an elemental cannot be saddled again', horse && CR.equipSaddle(horse) === false && horse.saddled === false && NOTES.slice(nn).some((n) => /ohne Sattel/.test(n.t)));
+  ok('v6: the bound saddle cannot be taken off the elemental', horse && CR.unequipSaddle(horse) === false && horse.saddled === true && NOTES.slice(nn).some((n) => /fest an .* gebunden/.test(n.t)), NOTES.slice(nn).map((n) => n.t));
   adv(4);
   // a save whose spirit record repeats a live id: its pack joins the live animal instead of vanishing
   if (horse && horse.elem) {

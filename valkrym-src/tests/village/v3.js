@@ -5,19 +5,24 @@ W.chestGuards = false;                             // v5 (§22.13): no rune guar
 const label = () => (P.interactTarget && P.interactTarget.label) || '';
 G.debug.setTime(0.45);
 
-// ── treasure chest with a full bag stays closed, nothing is lost ─────────────────────────────────────────────
+// ── treasure chest with a full bag (v6 §23.12: the chest opens, the rest goes into a loot bag in front of it) ──────
 { const t = W.treasures[2] || W.treasures[0], rs = W.runestones.find((r) => r.id === t.id); if (rs) rs.read = true;
   const saved = G.inv.serialize();
   for (let i = 0; i < G.inv.slots.length; i++) G.inv.slots[i] = { id: 'spear', count: 1 };
   G.events.emit('invChanged', G.inv);
-  const s0 = C.silver, n0 = NOTES.length;
-  // (loot is random: a roll with only Hacksilber would legitimately open with a full bag → force item drops for this check)
+  const s0 = C.silver, n0 = NOTES.length, b0 = (W.bags || []).length;
+  // (loot is random: force item drops so the overflow path is taken)
   const rnd = Math.random; Math.random = () => 0.01;
   let r1; try { r1 = W._openTreasure(t); } finally { Math.random = rnd; }
-  ok('full bag: chest refuses to open, nothing handed out', r1 === false && !t.opened && C.silver === s0 && NOTES.slice(n0).some((n) => /schaffe erst Platz/.test(n.t)), NOTES.slice(n0).map((n) => n.t));
+  const bag = (W.bags || [])[(W.bags || []).length - 1];
+  INFO.fullChest = { r1, opened: t.opened, silver: C.silver - s0, bags: [b0, (W.bags || []).length], bagD: bag ? Math.round(Math.hypot(bag.x - t.pos.x, bag.z - t.pos.z) * 10) / 10 : null, notes: NOTES.slice(n0).map((n) => n.k + ':' + n.t) };
+  ok('v6 full bag: chest opens, currency paid, the item overflow lies in a loot bag beside the chest + warn', r1 === true && t.opened && C.silver > s0 && (W.bags || []).length === b0 + 1 && bag && bag.inv.slots.some((x) => x) && INFO.fullChest.bagD < 4 &&
+    NOTES.slice(n0).some((n) => n.k === 'warn' && n.t === 'Dein Gepäck ist voll – der Rest liegt im Beutebeutel neben der Truhe.'), INFO.fullChest);
   G.inv.deserialize(saved);
-  const r2 = W._openTreasure(t);
-  ok('with room: chest opens and pays', r2 === true && t.opened && C.silver > s0, C.silver - s0);
+  const t2 = W.treasures.find((x) => x !== t && !x.opened); const rs2 = t2 && W.runestones.find((r) => r.id === t2.id); if (rs2) rs2.read = true;
+  const s1 = C.silver, nb = (W.bags || []).length;
+  const r2 = t2 ? W._openTreasure(t2) : false;
+  ok('with room: chest opens and pays, no bag', r2 === true && t2.opened && C.silver > s1 && (W.bags || []).length === nb, C.silver - s1);
 }
 
 // ── rumour text survives save / load ──────────────────────────────────────────────────────────────────────────
