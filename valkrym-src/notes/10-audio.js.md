@@ -101,3 +101,46 @@ without `pos`, and for `renderOffline()`). No API change, nothing renamed. New t
 - Silent-safe: without Web Audio (`window.AudioContext` missing) `init()` returns `false`, `available = false`, and every
   `play()` of the new names returns `false` without throwing or logging (verified with tools/harness.cjs).
 - Deviation from §21.12: none.
+
+## v5 – Runenmagie (CONTRACT §22.17)
+
+Sixteen new one-shots, built like every other sound (`AUD_SOUNDS.<name>` + `AUD_DEFS.<name>`; valid for `play()` with or
+without `pos`, and for `renderOffline()`). No API change, nothing renamed. New top-level names (all `AUD_`): `AUD_GLASS`,
+`AUD_ICE_NOTES`, `AUD_SHIELD_NOTES`, `AUD_HEAL_NOTES`, `AUD_CHOIR_NOTES`, `AUD_CHOIR_FORM`, `AUD_CAW_FORM`, `AUD_SPIRIT_NOTES`,
+`AUD_PORTAL_NOTES` (constant tables, never allocated per play) and the helper `AUD_noiseSrc(v, kind, t, dur, dest)` (raw looping
+noise without an envelope, for the steady 5 s blizzard bed). Per play only the usual Web Audio nodes of one voice are created
+(the existing pattern); no arrays/objects are built inside the sound functions.
+
+| name | what you hear | length | gap | range | reverb | prio | vol |
+|---|---|---|---|---|---|---|---|
+| `spell_bolt` | snap + highpass crack, saw/square arc chopped by a 63 Hz square AM through a band-pass falling 3.8→0.9 kHz, zap 2.6→0.7 kHz, 5 sparks, small thump | ≈ 0.35 s | 0.08 s | 72 m (1.2) | 0.2 | 1 | 2.2 |
+| `spell_chain` | four zaps 65 ms apart (≈ the 0.06 s jump sequencing), each a little higher and quieter, AM sizzle tail + sparks | ≈ 0.65 s | 0.2 s | 72 m (1.2) | 0.25 | 1 | 2.2 |
+| `spell_nova` | crack, boom 110→32 Hz + sub, brown blast, pink "ring" rushing outwards 0.4→3.5 kHz, AM electric crackle, falling saw zap, 8 sparks | ≈ 1.1 s | 0.3 s | 96 m (1.6) | 0.4 | 2 | 0.9 |
+| `spell_storm` | gusting pink wind rising 300→1400 Hz + whistle, brown rumble rolling in (two LFOs), 42 Hz pressure, three distant snaps in the cloud | ≈ 3 s | 1.0 s | 120 m (2.0) | 0.6 | 2 | 0.85 |
+| `spell_lance` | icy whoosh (band-pass 1.8→7→3.5 kHz), airy hiss, glassy whistle 3.1→4.7 kHz, glint, 3 crystal ticks, release push | ≈ 0.4 s | 0.1 s | 60 m | 0.15 | 1 | 1.6 |
+| `ice_hit` | impact crack, glass-plate ring on one of C7/D7/E7/G7 + a fifth glint, 4 splinters, small thump | ≈ 0.55 s | 0.1 s | 60 m | 0.2 | 1 | 0.8 |
+| `spell_shield` | G–D open-fifth chord gliding up into tune with fast tremolo shimmer, 8 glints, ice crystallising ticks, frosty air, low 196 Hz ward hum | ≈ 1.3 s | 0.3 s | 60 m | 0.4 | 1 | 0.6 |
+| `shield_break` | snap + highpass shatter, falling band-pass spray, thump, 14 glass shards raining down over 0.6 s | ≈ 0.9 s | 0.2 s | 72 m (1.2) | 0.35 | 2 | 1.15 |
+| `spell_blizzard` | 5 s howling wind: two resonant pink-noise howls with slowly wandering centre (±30 %), gusting low-passed body, blown snow hiss, 16 ice pellets | ≈ 5 s | 1.0 s | 96 m (1.6) | 0.45 | 1 | 0.65 |
+| `spell_avatar` | deep ice crack (branching), glacier thump + groan, grinding creak, then a 4-voice D-minor "aah" choir swelling with vibrato, glints, cold breath | ≈ 2.8 s | 1.0 s | 96 m (1.6) | 0.6 | 2 | 0.85 |
+| `spell_heal` | rising harp run D–F#–A–d–f#–a–d' (triangle plucks + octave, pluck noise), shimmer, soft D/A pad | ≈ 1.5 s | 0.3 s | 60 m | 0.45 | 1 | 0.65 |
+| `spell_thorns` | low living-wood creak (stick-slip saw through moving band-pass), leaf rustle bed + 10 rustles, 3 thorns snapping out, growth swell | ≈ 1.1 s | 0.3 s | 60 m | 0.2 | 1 | 0.7 |
+| `spell_wolves` | two wolf howls (second a minor third up, +0.35 s) over a tremolo spirit shimmer (D–A–d), ghost breath | ≈ 3.2 s | 1.0 s | 120 m (2.0) | 0.6 | 2 | 0.22 |
+| `spell_ravens` | 5 rough caws (formant voice, AM 61–81 Hz), 9 wing beats, Valkyrie shimmer, chime | ≈ 2.2 s | 1.0 s | 84 m (1.4) | 0.45 | 2 | 0.6 |
+| `superconduct` | snap + crack + 5 branching zaps, AM buzzing arc, concussion thump, glass burst (highpass spray + 10 shards), G6 chime | ≈ 1.1 s | 0.15 s | 96 m (1.6) | 0.45 | 2 | 1.25 |
+| `portal_hum` | low pulsing saw drone (G1 49 Hz, beating, fifth, sub) through an opening/closing low-pass, 3.3 Hz pulse, faint violet overtones, air drawn through the ring | ≈ 2.6 s | 1.0 s | 60 m | 0.4 | 0 | 0.2 |
+
+- Prio/gap/range values the contract fixed are used as written (`spell_bolt` gap 0.08, `ice_hit` gap 0.1, prio 2 for
+  `spell_nova`, `spell_storm`, `spell_avatar`, `superconduct`, prio 0 for `portal_hum`). Open values chosen: the other ultimates
+  and summons (`spell_wolves`, `spell_ravens`) and `shield_break` prio 2 (feedback that must not be dropped at the voice cap); all
+  other spells prio 1. `spell_lance` gap 0.1 s is below the avatar lance spacing (≥ 0.2 s), so every avatar lance sounds.
+- Rate limits are intentional: a replay inside a sound's gap returns `false` (e.g. two `spell_storm` within 1 s).
+  The storm's per-strike `thunder` (§22.4, ≥ 0.3 s apart) uses the existing `thunder` (gap 0.35 s).
+- Mix checked offline (`renderOffline` through the full chain; loudest 100 ms window, dB): horn −8.7, thunder −10.7,
+  avatar −11.3, storm −11.6, nova −12.2, superconduct −14.1, wolves −15.2, ravens −17.4, shield_break −18.1, heal −18.6,
+  hit −18.7, thorns −19.3, shield −19.9, blizzard −21.2, bolt −21.6, chain −23.2, lance −23.4, ice_hit −23.4, portal_hum −23.3,
+  frost −24.3. The frequent spells (bolt, lance, ice_hit) sit at the level of `hit`/`mine`/`frost`; peaks ≤ 0.78, no NaN.
+- Verified in the built game (tools/smoke.cjs --eval): all 16 names start with and without `pos`, far `pos` (> range) returns
+  false, voices are released afterwards, no console errors/warnings. Silent-safe: without `window.AudioContext` `init()` returns
+  false and every `play()` of the new names returns false without throwing or logging (tools/harness.cjs).
+- Deviation from §22.17: none.

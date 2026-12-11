@@ -177,7 +177,9 @@ function CORE_noop() {}
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // 4.4 Inventory
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-const CORE_TYPE_ORDER = { tool: 0, weapon: 1, ammo: 2, shield: 3, armor: 4, saddle: 5, food: 6, drink: 7, resource: 8, currency: 9 };
+// v5 (§22.7): staff right after the weapons, runes and tomes between the resources and the currency
+const CORE_TYPE_ORDER = { tool: 0, weapon: 1, staff: 1.5, ammo: 2, shield: 3, armor: 4, saddle: 5, food: 6, drink: 7, resource: 8,
+  rune: 8.4, tome: 8.6, currency: 9 };
 
 // Sort rank of an item id: known types by CORE_TYPE_ORDER, known items of an unlisted type after them, unknown ids last.
 function CORE_typeRank(id) {
@@ -481,6 +483,42 @@ function CORE_isTypingTarget(t) {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable === true;
 }
 
+// v5 (§22.9): layout-aware characters. Physical code → its US-layout character: 'KeyQ' → 'q', 'Digit5' → '5'
+// (precomputed, so the lookup never allocates); every other code → null.
+const CORE_CODE_CHARS = new Map();
+(function CORE_fillCodeChars() {
+  const abc = 'abcdefghijklmnopqrstuvwxyz';
+  for (let i = 0; i < abc.length; i++) CORE_CODE_CHARS.set('Key' + abc[i].toUpperCase(), abc[i]);
+  for (let i = 0; i <= 9; i++) CORE_CODE_CHARS.set('Digit' + i, String(i));
+})();
+function CORE_codeChar(code) {
+  if (typeof code !== 'string') return null;
+  const ch = CORE_CODE_CHARS.get(code);
+  return ch === undefined ? null : ch;
+}
+// e.key as a lower-case letter a–z / ä ö ü (Shift / CapsLock 'Z' → 'z'), else null ('Dead', '©', 'Enter', non-Latin …)
+function CORE_keyLetter(key) {
+  if (typeof key !== 'string' || key.length !== 1) return null;
+  const c = key.charCodeAt(0);
+  if (c >= 97 && c <= 122) return key;                         // a–z
+  if (c >= 65 && c <= 90) return String.fromCharCode(c + 32);  // A–Z
+  if (c === 0xE4 || c === 0xF6 || c === 0xFC) return key;      // ä ö ü
+  if (c === 0xC4) return 'ä';                             // Ä
+  if (c === 0xD6) return 'ö';                             // Ö
+  if (c === 0xDC) return 'ü';                             // Ü
+  return null;
+}
+// final fix: physical keys bound to game actions never produce a character edge (layout-aware spell keys, §22.9/§22.20)
+const CORE_CHAR_RESERVED = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyF', 'KeyQ', 'KeyC', 'KeyT', 'KeyR', 'KeyV', 'KeyX',
+  'KeyK', 'KeyB', 'KeyH', 'KeyM', 'KeyI', 'KeyJ', 'KeyN', 'Tab', 'Space']);
+// the spell-bar characters (MAGIC.KEYS); a free key whose own letter is none of them falls back to its code character
+const CORE_SPELL_CHARS = 'zugy';
+// The character a keydown event stands for: the typed letter if it is one, else the fallback of its physical code.
+function CORE_keyChar(e) {
+  if (!e) return null;
+  return CORE_keyLetter(e.key) || CORE_codeChar(e.code);
+}
+
 const CORE_PREVENT_PLAIN = new Set(['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Quote', 'Slash',
   'Backspace', 'PageUp', 'PageDown', 'Home', 'End', 'AltLeft', 'AltRight', 'ContextMenu']);
 
@@ -506,6 +544,10 @@ class InputManager {
     // v4 (§21.2): mouse-look multiplier, 0.3..2.5 (default 1). Read by the player camera; the raw mouseDX/DY
     // accumulation (and its spike filter) stays unscaled. Set from the per-machine settings record by G.save.
     this.sensitivity = 1;
+    // v5 (§22.9): layout-aware characters. _codeChar remembers which character each physical key produced last
+    // (QWERTZ: KeyY → 'z', KeyZ → 'y'); _pressedChar holds the character edges of this frame.
+    this._codeChar = new Map();
+    this._pressedChar = new Set();
     this._bound = false;
     this._bind();
   }
@@ -522,13 +564,29 @@ class InputManager {
     return s.started && !s.paused && !s.menuOpen;
   }
 
+  // v5 (§22.9): character edges (the key LABELLED with ch went down this frame, whatever its physical code).
+  pressedChar(ch) { return this._pressedChar.has(ch); }
+  // Swallows the character edge AND the code edges of every key that produced ch, so nobody reacts to the same
+  // key press under its code as well. Returns whether the character edge was set. No allocation when not pressed.
+  consumeChar(ch) {
+    if (!this._pressedChar.delete(ch)) return false;
+    if (this._pressed.size) {
+      for (const [code, c] of this._codeChar) if (c === ch) this._pressed.delete(code);
+    }
+    return true;
+  }
+
   // ── programmatic input (tests, on-screen buttons) ──────────────────────────────────────────
-  press(code) { this._pressed.add(code); this._down.add(code); }
+  // ch: the character the key stands for (default: the US-layout character of the code, 'KeyZ' → 'z'; null = none).
+  press(code, ch = CORE_codeChar(code)) {
+    this._pressed.add(code); this._down.add(code);
+    if (ch) { this._codeChar.set(code, ch); this._pressedChar.add(ch); }
+  }
   release(code) { if (this._down.delete(code)) this._released.add(code); }
 
   // Releases everything that is held (focus loss etc.).
   reset() {
-    this._down.clear(); this._pressed.clear(); this._released.clear();
+    this._down.clear(); this._pressed.clear(); this._released.clear(); this._pressedChar.clear();
     this.mouseDX = 0; this.mouseDY = 0; this.wheel = 0;
   }
 
@@ -536,6 +594,7 @@ class InputManager {
   endFrame() {
     if (this._pressed.size) this._pressed.clear();
     if (this._released.size) this._released.clear();
+    if (this._pressedChar.size) this._pressedChar.clear();
     this.mouseDX = 0; this.mouseDY = 0; this.wheel = 0;
   }
 
@@ -643,6 +702,17 @@ class InputManager {
       if (code === 'Escape' && performance.now() < this._escMuteUntil) { this._down.add(code); return; }
       this._pressed.add(code);
       this._down.add(code);
+      // v5 (§22.9): the character edge (never with Ctrl / Cmd: those are shortcuts, not letters). A key without a
+      // letter of its own (Option / AltGr symbol, dead key, non-Latin layout) falls back to the letter this
+      // physical key produced before, else to its US-layout character.
+      // final fix: a physical key bound to another action (movement, E, F, Tab …) never yields a character — on AZERTY
+      // the letter z sits on KeyW (forward), so walking cast spell slot 0. A free key whose letter is no spell key
+      // (AZERTY KeyZ = 'w') stands for its US-layout character instead, so slot Z stays on the same physical key.
+      if (!e.ctrlKey && !e.metaKey && !CORE_CHAR_RESERVED.has(code)) {
+        let ch = CORE_keyLetter(e.key) || this._codeChar.get(code) || CORE_codeChar(code);
+        if (ch && CORE_SPELL_CHARS.indexOf(ch) < 0) { const cc = CORE_codeChar(code); if (cc && CORE_SPELL_CHARS.indexOf(cc) >= 0) ch = cc; }
+        if (ch) { this._codeChar.set(code, ch); this._pressedChar.add(ch); }
+      }
     });
 
     window.addEventListener('keyup', (e) => {
@@ -749,6 +819,7 @@ class InputManager {
   _releaseAll() {
     for (const code of this._down) this._released.add(code);
     this._down.clear();
+    this._pressedChar.clear();
   }
 }
 
@@ -1401,6 +1472,26 @@ const ITEMS = {
                     buff: { id: 'skald', duration: 600 },
                     desc: 'Dampfender Eintopf aus Wurzeln, Wild und Gerste – dazu ein Lied des Skalden. Wärmt Leib und Seele: Hunger und Durst plagen dich lange Zeit nur halb so schnell.' },
 
+  // ── rune magic (v5, §22.7) ─────────────────────────────────────────────────────────────────
+  // staff: equipped through G.magic (Charakter → Runenmagie), never a hand item; `sockets` = RUNE_STAFFS[id].sockets.
+  // rune: socketed into a staff at the Runen-Gelehrter (effects in SOCKET_RUNES). tome: raises a spell rank.
+  // mana_mead: food with `mana` (restored at once by the player) + the 'mana' buff (+50 % mana regeneration).
+  rune_staff_wood: { name: 'Holz-Runenstab', type: 'staff', stack: 1, weight: 2.0, color: '#8a6a42', sockets: 1,
+                     desc: 'Ein Eschenstab mit eingebrannten Runen und einem Sockel. Angelegt (Charakter → Runenmagie) wirkst du damit Runenzauber.' },
+  rune_staff_iron: { name: 'Eisen-Runenstab', type: 'staff', stack: 1, weight: 3.0, color: '#9aa3ad', sockets: 2,
+                     desc: 'Eisenbeschlagener Runenstab mit zwei Sockeln: +5 % Zauberschaden und +20 maximales Mana.' },
+  rune_thunder:    { name: 'Donner-Rune', type: 'rune', stack: 10, weight: 0.2, color: '#ffd35a',
+                     desc: 'Ein Runenstein, in dem Thors Donner grollt. Gesockelt: +1 Kettenblitz-Sprung, +10 % Blitzschaden.' },
+  rune_frost:      { name: 'Frost-Rune', type: 'rune', stack: 10, weight: 0.2, color: '#7fd0ff',
+                     desc: 'Eiskalter Runenstein aus Niflheim. Gesockelt: +1 s Verlangsamung und Unterkühlung, +10 % Frostschaden.' },
+  rune_soul:       { name: 'Seelen-Rune', type: 'rune', stack: 10, weight: 0.2, color: '#8fdc7a',
+                     desc: 'Ein grün schimmernder Runenstein voller Lebenskraft. Gesockelt: +20 % Mana-Regeneration, +10 % Heilung.' },
+  rune_tome:       { name: 'Uralter Runen-Foliant', type: 'tome', stack: 10, weight: 1.0, color: '#7a4fb0',
+                     desc: 'Ein brüchiges Buch voller vergessener Runenformeln. Damit steigerst du einen Zauber auf einen höheren Rang.' },
+  mana_mead:       { name: 'Mana-Met', type: 'food', stack: 10, weight: 0.4, color: '#5a6cff', hunger: 0, thirst: 10, hp: 0, mana: 60,
+                     buff: { id: 'mana', duration: 180 },
+                     desc: 'Tiefblauer Met mit Runenkräutern. Stellt sofort 60 Mana wieder her; danach fließt dein Mana 3 Minuten lang 50 % schneller.' },
+
   // ── drink ──────────────────────────────────────────────────────────────────────────────────
   waterskin_empty: { name: 'Leerer Trinkschlauch', type: 'drink', stack: 1, weight: 0.3, color: '#8a6a48', thirst: 0, becomes: null, drinkable: false,
                      desc: 'Ein Schlauch aus Leder. An einer Quelle füllen – oder Meerwasser schöpfen und am Feuer abkochen.' },
@@ -1513,6 +1604,9 @@ const RECIPES = {
   horse_saddle:    { count: 1, cost: { hide: 12, fiber: 16, wood: 4 }, station: 'workbench', engram: 'e_horse_saddle', xp: 35 },
   bear_saddle:     { count: 1, cost: { hide: 18, fur: 12, fiber: 24, iron_ingot: 6 }, station: 'workbench', engram: 'e_bear_saddle', xp: 50 },
   mammoth_saddle:  { count: 1, cost: { wood: 20, hide: 30, fur: 24, fiber: 40, iron_ingot: 14 }, station: 'workbench', engram: 'e_mammoth_saddle', xp: 90 },
+  // v5 (§22.7): rune staffs
+  rune_staff_wood: { count: 1, cost: { wood: 12, fiber: 6, flint: 4, hide: 2 }, station: 'workbench', engram: 'e_rune_staff', xp: 20 },
+  rune_staff_iron: { count: 1, cost: { iron_ingot: 6, wood: 8, hide: 3, wolf_pelt: 1 }, station: 'workbench', engram: 'e_rune_staff_iron', xp: 45 },
   // ── furnace ────────────────────────────────────────────────────────────────────────────────
   iron_ingot:      { count: 1, cost: { iron_ore: 2, wood: 1 }, station: 'furnace', engram: 'e_furnace', xp: 3 }
 };
@@ -1605,6 +1699,10 @@ const ENGRAMS = {
   e_horse_saddle:   { name: 'Pferdesattel', era: 2, level: 5, cost: 4, starter: false, requires: ['e_leather'],
                       recipes: ['horse_saddle'], pieces: [],
                       desc: 'Ein Ledersattel ganz ohne Eisen: Reite ein gezähmtes Wildpferd – das schnellste Tier der Insel.' },
+  // v5 (§22.7): the way into rune magic (appended at the end of era 2)
+  e_rune_staff:     { name: 'Runenstab', era: 2, level: 3, cost: 2, starter: false, requires: ['e_workbench'],
+                      recipes: ['rune_staff_wood'], pieces: [],
+                      desc: 'Ein Eschenstab mit Runensockel – der Schlüssel zur Runenmagie.' },
   // ── era 3 ──────────────────────────────────────────────────────────────────────────────────
   e_furnace:        { name: 'Eisenverhüttung', era: 3, level: 7, cost: 6, starter: false, requires: ['e_workbench'],
                       recipes: ['iron_ingot'], pieces: ['furnace'],
@@ -1622,6 +1720,10 @@ const ENGRAMS = {
   e_rune_altar:     { name: 'Runenritual', era: 3, level: 9, cost: 6, starter: false, requires: ['e_furnace'],
                       recipes: [], pieces: ['rune_altar'],
                       desc: 'Erbaue einen Runen-Opferaltar: das Seelen-Ritual verwandelt Pferd, Wolf, Bär und Mammut in Elementar-Gefährten.' },
+  // v5 (§22.7)
+  e_rune_staff_iron: { name: 'Eisen-Runenstab', era: 3, level: 9, cost: 5, starter: false, requires: ['e_furnace', 'e_rune_staff'],
+                      recipes: ['rune_staff_iron'], pieces: [],
+                      desc: 'Ein eisenbeschlagener Runenstab mit zwei Sockeln für mächtigere Runen.' },
   // ── era 4 ──────────────────────────────────────────────────────────────────────────────────
   e_karve:          { name: 'Bootsbau', era: 4, level: 10, cost: 8, starter: false, requires: ['e_furnace'],
                       recipes: [], pieces: ['karve'],
@@ -1758,6 +1860,328 @@ const ELEMENTALS = {
   }
 };
 
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// v5 (§22.2–§22.6): rune magic tables. Shared, read-only by convention (not frozen). Pure data; the rules and
+// formulas live in 65-magic (RuneMagicSystem).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MAGIC = {
+  KEYS: ['z', 'u', 'g', 'y'],          // spell-bar slot i ← character KEYS[i] (layout-aware, §22.9)
+  LABELS: ['Z', 'U', 'G', 'Y'],        // key caps shown in the HUD / tab
+  BAR: 4, GCD: 0.5, AVATAR_LANCE_GAP: 0.4,   // final fix (balance): 0.2 → 0.4
+  MANA_BASE: 100, MANA_PER_LEVEL: 2,   // maxMana = 100 + 2·(level−1) + stats.maxMana
+  REGEN_OOC: 4, REGEN_COMBAT: 1.5, MANA_BUFF: 1.5,   // per second; in combat = G.combat.inCombat()
+  LEVEL_DMG: 0.02,                     // levelMult = 1 + 0.02·(level−1) on spell damage, heals, absorbs
+  RANK_FX: [1, 1.2, 1.45, 1.75],       // FX scale per rank I..IV (also particle counts ×)
+  RANK_COST: [1, 1.1, 1.2, 1.3],       // mana cost × per rank
+  RANK_REQ: [null, null, { tomes: 1, level: 12 }, { tomes: 2, level: 22 }, { tomes: 3, level: 34 }],   // index = target rank
+  RANK_NAMES: ['I', 'II', 'III', 'IV'],
+  MAX_RANK: 4,
+  TIER_POINTS: 5,                      // tier t needs 5·(t−1) points spent in that tree (T7 = the 31st point)
+  TIERS: 7,
+  RESPEC_GOLD: [1, 3, 5, 10],          // n-th respec (respecs = 0,1,2,≥3) costs gold × 100 Hacksilber
+  SCHOLAR_REACH: 6,                    // socket / unsocket / respec only within 6 m of village.scholar (or opts.free)
+  CRIT_CAP: 0.6, COST_MIN: 0.4, COST_MAX: 1.5, CD_MIN: 0.5, SLOWK_MIN: 0.2, FALLOFF_MAX: 0.95,
+  ELEM_NAMES: { lightning: 'Blitz', frost: 'Frost', nature: 'Natur' },
+  BASE: { lightningDmg: 1, frostDmg: 1, natureDmg: 1, healPower: 1, allDmg: 1, crit: 0.05, lightningCrit: 0, frostCrit: 0,
+    critMult: 1.5, superMult: 1.0, superRadius: 4, costMult: 1, lightningCost: 0, maxMana: 0, regenMult: 1, combatRegen: 1,
+    cdMult: 1, lightningCdMult: 0, frostCdMult: 0, cd_bolt: 0, cd_heal: 0, lightningRange: 0, chainJumps: 3, chainFalloff: 0.8,
+    lightningStun: 0, overload: 0, novaRadius: 0, novaKnock: 1, stormT: 0, chillT: 5, slowK: 0.5, armorAdd: 0, chillWeaken: 0,
+    shieldMult: 1, shieldExplode: 0, blizzardRadius: 0, blizzardT: 0, avatarT: 0, thornsReflect: 0, thornsMana: 0,
+    elemHp: 1, elemDmg: 1, elemRegen: 0, wolfT: 0, wolfPower: 1, ravenT: 0, ravenHeal: 1 },
+  // shared UI text of the sealed rune portal (§22.5); set again by the post-pass
+  DUNGEON_HINT: 'Portal-Schlüssel wird geschmiedet – bald betretbar',
+  DUNGEON_SEALED: 'Versiegelt'
+};
+
+// talents: [ids, tier-major] is filled by the post-pass below
+const MAGIC_TREES = [
+  { id: 'thunder', name: 'Pfad des Donners', god: 'Thor', role: 'Zerstörung', sub: 'Thor · Zerstörung', color: '#ffd35a', hex: 0xffd35a,
+    elem: 'lightning', icon: 'tree_thunder', talents: [],
+    desc: 'Thors Zorn in deinen Runen: Blitze, die springen, Schockwellen und der Himmelssturm von Ragnarök.' },
+  { id: 'frost', name: 'Pfad des Frosts', god: 'Ymir', role: 'Kontrolle & Schutz', sub: 'Ymir · Kontrolle & Schutz', color: '#7fd0ff', hex: 0x7fd0ff,
+    elem: 'frost', icon: 'tree_frost', talents: [],
+    desc: 'Ymirs Eis bremst jeden Feind: Eislanzen, Frostschild, Blizzard und der Gletscher-Avatar.' },
+  { id: 'spirit', name: 'Pfad der Natur & Geister', god: 'Freyja & Odin', role: 'Heilung & Beschwörung', sub: 'Freyja & Odin · Heilung & Beschwörung',
+    color: '#8fdc7a', hex: 0x8fdc7a, elem: 'nature', icon: 'tree_spirit', talents: [],
+    desc: 'Freyjas Leben und Odins Geister: Heilung, Dornen, Geisterwölfe und Walküren-Raben.' }
+];
+
+// TALENTS[id] = { id, tree, tier 1..7, col 0..3, max, name, icon, spell, req (must be maxed), fx: [{ k, v, t, u }], desc }.
+// fx values are per rank; u: '%' → +v·100·rank %, 's' seconds, 'm' metres, '' plain. `flip: true` = shown with the
+// opposite sign (Raureif lowers the speed factor slowK, which reads as „+5 % Verlangsamung“). Column 1 is the spine of
+// the actives (T1, T3, T5, T7) and stays empty on T2 / T4 / T6. `id` / `tree` are stamped by the post-pass too.
+const TALENTS = {
+  // ── Pfad des Donners (T1–T6: 50 ranks) ─────────────────────────────────────────────────────
+  th_wrath:     { tree: 'thunder', tier: 1, col: 0, max: 5, name: 'Donnerzorn', icon: 'tal_power', spell: null, req: null,
+                  fx: [{ k: 'lightningDmg', v: 0.04, t: 'Blitzschaden', u: '%' }, { k: 'crit', v: 0.02, t: 'kritische Trefferchance', u: '%' }],
+                  desc: '+4 % Blitzschaden und +2 % kritische Trefferchance pro Rang.' },
+  th_bolt:      { tree: 'thunder', tier: 1, col: 1, max: 1, name: 'Blitzschlag', icon: 'spell_bolt', spell: 'bolt', req: null, fx: [],
+                  desc: 'Erlernt Blitzschlag: ein schneller Blitzstrahl auf dein Ziel.' },
+  th_swift:     { tree: 'thunder', tier: 1, col: 2, max: 3, name: 'Mjölnirs Eile', icon: 'tal_cd', spell: null, req: null,
+                  fx: [{ k: 'cd_bolt', v: -0.1, t: 'Abklingzeit Blitzschlag', u: 's' }],
+                  desc: 'Verkürzt die Abklingzeit von Blitzschlag um 0,1 s pro Rang.' },
+  th_focus:     { tree: 'thunder', tier: 2, col: 0, max: 3, name: 'Sturmfokus', icon: 'tal_mana', spell: null, req: null,
+                  fx: [{ k: 'lightningCost', v: -0.05, t: 'Manakosten der Blitzzauber', u: '%' }],
+                  desc: 'Deine Blitzzauber kosten 5 % weniger Mana pro Rang.' },
+  th_reach:     { tree: 'thunder', tier: 2, col: 2, max: 2, name: 'Weitblick der Asen', icon: 'tal_range', spell: null, req: null,
+                  fx: [{ k: 'lightningRange', v: 5, t: 'Reichweite der Blitze', u: 'm' }],
+                  desc: '+5 m Reichweite für Blitzschlag und Kettenblitz pro Rang.' },
+  th_charge:    { tree: 'thunder', tier: 2, col: 3, max: 5, name: 'Gewitterladung', icon: 'tal_mana', spell: null, req: null,
+                  fx: [{ k: 'maxMana', v: 6, t: 'maximales Mana', u: '' }],
+                  desc: '+6 maximales Mana pro Rang.' },
+  th_arc:       { tree: 'thunder', tier: 3, col: 0, max: 3, name: 'Springende Funken', icon: 'tal_range', spell: null, req: null,
+                  fx: [{ k: 'chainFalloff', v: 0.05, t: 'Schaden je Sprung', u: '%' }],
+                  desc: 'Kettenblitz verliert pro Sprung 5 % weniger Schaden pro Rang.' },
+  th_chain:     { tree: 'thunder', tier: 3, col: 1, max: 1, name: 'Kettenblitz', icon: 'spell_chain', spell: 'chain', req: 'th_bolt', fx: [],
+                  desc: 'Erlernt Kettenblitz: springt auf bis zu 3 weitere Gegner über.' },
+  th_static:    { tree: 'thunder', tier: 3, col: 2, max: 3, name: 'Statische Fessel', icon: 'tal_stun', spell: null, req: null,
+                  fx: [{ k: 'lightningStun', v: 0.15, t: 'Betäubung durch Blitze', u: 's' }],
+                  desc: 'Blitztreffer lähmen Gegner 0,15 s pro Rang.' },
+  th_storm:     { tree: 'thunder', tier: 4, col: 0, max: 5, name: 'Sturmgewalt', icon: 'tal_crit', spell: null, req: null,
+                  fx: [{ k: 'critMult', v: 0.1, t: 'kritischer Schaden', u: '%' }],
+                  desc: 'Kritische Treffer deiner Runenzauber verursachen 10 % mehr Schaden pro Rang.' },
+  th_overload:  { tree: 'thunder', tier: 4, col: 2, max: 3, name: 'Überladung', icon: 'tal_burst', spell: null, req: null,
+                  fx: [{ k: 'overload', v: 0.04, t: 'Chance auf Überladung', u: '%' }],
+                  desc: '4 % Chance pro Rang, dass ein Blitzzauber sein Mana zurückgibt.' },
+  th_conduit:   { tree: 'thunder', tier: 4, col: 3, max: 2, name: 'Leiter des Donners', icon: 'tal_range', spell: null, req: 'th_charge',
+                  fx: [{ k: 'chainJumps', v: 1, t: 'Kettenblitz-Sprünge', u: '' }],
+                  desc: '+1 Kettenblitz-Sprung pro Rang.' },
+  th_rumble:    { tree: 'thunder', tier: 5, col: 0, max: 3, name: 'Grollender Himmel', icon: 'tal_burst', spell: null, req: null,
+                  fx: [{ k: 'novaRadius', v: 1, t: 'Radius der Donnernova', u: 'm' }, { k: 'novaKnock', v: 0.15, t: 'Rückstoß', u: '%' }],
+                  desc: 'Donnernova: +1 m Radius und 15 % mehr Rückstoß pro Rang.' },
+  th_nova:      { tree: 'thunder', tier: 5, col: 1, max: 1, name: 'Donnernova', icon: 'spell_nova', spell: 'nova', req: 'th_chain', fx: [],
+                  desc: 'Erlernt Donnernova: eine elektrische Schockwelle um dich, die Feinde zurückstößt.' },
+  th_thunderer: { tree: 'thunder', tier: 5, col: 2, max: 2, name: 'Thors Segen', icon: 'tal_burst', spell: null, req: null,
+                  fx: [{ k: 'superMult', v: 0.25, t: 'Supraleiter-Bonusschaden', u: '%' }],
+                  desc: 'Supraleiter-Explosionen verursachen 25 % mehr kritischen Bonusschaden pro Rang.' },
+  th_echo:      { tree: 'thunder', tier: 6, col: 0, max: 3, name: 'Echo des Donners', icon: 'tal_cd', spell: null, req: null,
+                  fx: [{ k: 'lightningCdMult', v: -0.08, t: 'Abklingzeit der Blitzzauber', u: '%' }],
+                  desc: 'Alle Blitzzauber laden 8 % schneller pro Rang.' },
+  th_fury:      { tree: 'thunder', tier: 6, col: 2, max: 5, name: 'Asgards Wut', icon: 'tal_power', spell: null, req: null,
+                  fx: [{ k: 'lightningDmg', v: 0.03, t: 'Blitzschaden', u: '%' }, { k: 'stormT', v: 0.4, t: 'Dauer des Himmelssturms', u: 's' }],
+                  desc: '+3 % Blitzschaden pro Rang; Ragnarök tobt 0,4 s länger pro Rang.' },
+  th_ragnarok:  { tree: 'thunder', tier: 7, col: 1, max: 1, name: 'Ragnarök-Himmelssturm', icon: 'spell_storm', spell: 'storm', req: 'th_nova', fx: [],
+                  desc: 'Ultimative Kraft: ein gewaltiges Gewitter über dem Zielgebiet mit massiven Blitzeinschlägen.' },
+
+  // ── Pfad des Frosts (T1–T6: 50 ranks) ──────────────────────────────────────────────────────
+  fr_precision: { tree: 'frost', tier: 1, col: 0, max: 5, name: 'Eiskalte Präzision', icon: 'tal_mana', spell: null, req: null,
+                  fx: [{ k: 'costMult', v: -0.04, t: 'Manakosten', u: '%' }, { k: 'frostDmg', v: 0.03, t: 'Frostschaden', u: '%' }],
+                  desc: '−4 % Manakosten aller Runenzauber und +3 % Frostschaden pro Rang.' },
+  fr_lance:     { tree: 'frost', tier: 1, col: 1, max: 1, name: 'Eislanze', icon: 'spell_lance', spell: 'lance', req: null, fx: [],
+                  desc: 'Erlernt Eislanze: ein Eissplitter, der das Ziel unterkühlt und 5 s um 50 % verlangsamt.' },
+  fr_bite:      { tree: 'frost', tier: 1, col: 2, max: 3, name: 'Frostbiss', icon: 'tal_stun', spell: null, req: null,
+                  fx: [{ k: 'chillT', v: 0.5, t: 'Dauer der Unterkühlung', u: 's' }],
+                  desc: 'Unterkühlung und Verlangsamung halten 0,5 s länger pro Rang.' },
+  fr_rime:      { tree: 'frost', tier: 2, col: 0, max: 3, name: 'Raureif', icon: 'tal_stun', spell: null, req: null,
+                  fx: [{ k: 'slowK', v: -0.05, t: 'Verlangsamung', u: '%', flip: true }],
+                  desc: 'Deine Verlangsamung wird um 5 % pro Rang stärker.' },
+  fr_shards:    { tree: 'frost', tier: 2, col: 2, max: 5, name: 'Splitterndes Eis', icon: 'tal_crit', spell: null, req: null,
+                  fx: [{ k: 'frostCrit', v: 0.03, t: 'kritische Trefferchance (Frost)', u: '%' }],
+                  desc: '+3 % kritische Trefferchance für Frostzauber pro Rang.' },
+  fr_ward:      { tree: 'frost', tier: 2, col: 3, max: 3, name: 'Winterhaut', icon: 'tal_armor', spell: null, req: null,
+                  fx: [{ k: 'armorAdd', v: 0.03, t: 'Rüstung', u: '%' }],
+                  desc: '+3 % Rüstung pro Rang.' },
+  fr_glacier:   { tree: 'frost', tier: 3, col: 0, max: 3, name: 'Gletscherhaut', icon: 'tal_armor', spell: null, req: null,
+                  fx: [{ k: 'shieldMult', v: 0.15, t: 'Absorption des Frostschilds', u: '%' }],
+                  desc: 'Frostschild absorbiert 15 % mehr Schaden pro Rang.' },
+  fr_shield:    { tree: 'frost', tier: 3, col: 1, max: 1, name: 'Frostschild', icon: 'spell_shield', spell: 'shield', req: 'fr_lance', fx: [],
+                  desc: 'Erlernt Frostschild: ein Eispanzer, der Schaden absorbiert.' },
+  fr_shatter:   { tree: 'frost', tier: 3, col: 2, max: 2, name: 'Berstendes Eis', icon: 'tal_burst', spell: null, req: null,
+                  fx: [{ k: 'shieldExplode', v: 0.5, t: 'Explosionsschaden des Schilds', u: '%' }],
+                  desc: 'Zerbricht dein Frostschild, explodiert er und trifft Feinde im Umkreis von 6 m mit 50 % seiner Absorption pro Rang als Frostschaden (unterkühlt sie).' },
+  fr_cold:      { tree: 'frost', tier: 4, col: 0, max: 5, name: 'Klirrende Kälte', icon: 'tal_power', spell: null, req: null,
+                  fx: [{ k: 'frostDmg', v: 0.04, t: 'Frostschaden', u: '%' }],
+                  desc: '+4 % Frostschaden pro Rang.' },
+  fr_veins:     { tree: 'frost', tier: 4, col: 2, max: 3, name: 'Eisige Adern', icon: 'tal_cd', spell: null, req: null,
+                  fx: [{ k: 'frostCdMult', v: -0.06, t: 'Abklingzeit der Frostzauber', u: '%' }],
+                  desc: 'Alle Frostzauber laden 6 % schneller pro Rang.' },
+  fr_permafrost: { tree: 'frost', tier: 4, col: 3, max: 2, name: 'Permafrost', icon: 'tal_armor', spell: null, req: 'fr_ward',
+                  fx: [{ k: 'chillWeaken', v: 0.10, t: 'weniger Schaden von Unterkühlten', u: '%' }],
+                  desc: 'Unterkühlte Gegner fügen dir 10 % weniger Schaden zu pro Rang.' },
+  fr_hail:      { tree: 'frost', tier: 5, col: 0, max: 3, name: 'Hagelsturm', icon: 'tal_burst', spell: null, req: null,
+                  fx: [{ k: 'blizzardRadius', v: 0.5, t: 'Radius des Blizzards', u: 'm' }, { k: 'blizzardT', v: 0.5, t: 'Dauer des Blizzards', u: 's' }],
+                  desc: 'Blizzard: +0,5 m Radius und +0,5 s Dauer pro Rang.' },
+  fr_blizzard:  { tree: 'frost', tier: 5, col: 1, max: 1, name: 'Blizzard – Zorn von Niflheim', icon: 'spell_blizzard', spell: 'blizzard', req: 'fr_shield', fx: [],
+                  desc: 'Erlernt Blizzard: 5 s Eissplitterregen über dem Zielgebiet.' },
+  fr_conduct:   { tree: 'frost', tier: 5, col: 2, max: 2, name: 'Kältebrücke', icon: 'tal_burst', spell: null, req: null,
+                  fx: [{ k: 'superRadius', v: 1, t: 'Radius der Supraleiter-Explosion', u: 'm' }, { k: 'superMult', v: 0.15, t: 'Supraleiter-Bonusschaden', u: '%' }],
+                  desc: 'Supraleiter: +1 m Explosionsradius und +15 % Bonusschaden pro Rang.' },
+  fr_heart:     { tree: 'frost', tier: 6, col: 0, max: 3, name: 'Ymirs Herz', icon: 'tal_mana', spell: null, req: null,
+                  fx: [{ k: 'avatarT', v: 1, t: 'Dauer des Gletscher-Avatars', u: 's' }, { k: 'maxMana', v: 5, t: 'maximales Mana', u: '' }],
+                  desc: 'Gletscher-Avatar hält 1 s länger, +5 maximales Mana pro Rang.' },
+  fr_eternal:   { tree: 'frost', tier: 6, col: 2, max: 5, name: 'Ewiges Eis', icon: 'tal_power', spell: null, req: null,
+                  fx: [{ k: 'frostDmg', v: 0.02, t: 'Frostschaden', u: '%' }, { k: 'armorAdd', v: 0.02, t: 'Rüstung', u: '%' }],
+                  desc: '+2 % Frostschaden und +2 % Rüstung pro Rang.' },
+  fr_avatar:    { tree: 'frost', tier: 7, col: 1, max: 1, name: 'Gletscher-Avatar', icon: 'spell_avatar', spell: 'avatar', req: 'fr_blizzard', fx: [],
+                  desc: 'Ultimative Kraft: 15 s lang ein eisgepanzerter Runenkrieger – +50 % Rüstung, Eislanzen ohne Abklingzeit.' },
+
+  // ── Pfad der Natur & Geister (T1–T6: 51 ranks) ─────────────────────────────────────────────
+  sp_bloom:     { tree: 'spirit', tier: 1, col: 0, max: 5, name: 'Freyjas Gabe', icon: 'tal_heal', spell: null, req: null,
+                  fx: [{ k: 'healPower', v: 0.05, t: 'Heilung', u: '%' }],
+                  desc: '+5 % Heilung pro Rang.' },
+  sp_heal:      { tree: 'spirit', tier: 1, col: 1, max: 1, name: 'Heilende Runen', icon: 'spell_heal', spell: 'heal', req: null, fx: [],
+                  desc: 'Erlernt Heilende Runen: stellt sofort Leben und Ausdauer wieder her.' },
+  sp_soul:      { tree: 'spirit', tier: 1, col: 2, max: 5, name: 'Seelenstärke', icon: 'tal_soul', spell: null, req: null,
+                  fx: [{ k: 'elemHp', v: 0.06, t: 'Leben der Gefährten', u: '%' }, { k: 'elemDmg', v: 0.06, t: 'Schaden der Gefährten', u: '%' }],
+                  desc: '+6 % Leben und Schaden für beschworene Elementar-Gefährten und Geisterwölfe pro Rang.' },
+  sp_wellspring: { tree: 'spirit', tier: 2, col: 0, max: 3, name: 'Quelle des Mímir', icon: 'tal_regen', spell: null, req: null,
+                  fx: [{ k: 'regenMult', v: 0.10, t: 'Mana-Regeneration', u: '%' }],
+                  desc: '+10 % Mana-Regeneration pro Rang.' },
+  sp_bark:      { tree: 'spirit', tier: 2, col: 2, max: 3, name: 'Rindenhaut', icon: 'tal_thorns', spell: null, req: null,
+                  fx: [{ k: 'thornsReflect', v: 0.05, t: 'Reflexion der Dornen-Aura', u: '%' }],
+                  desc: 'Die Dornen-Aura reflektiert 5 % mehr Schaden pro Rang.' },
+  sp_bond:      { tree: 'spirit', tier: 2, col: 3, max: 3, name: 'Seelenband', icon: 'tal_soul', spell: null, req: null,
+                  fx: [{ k: 'elemRegen', v: 0.005, t: 'Regeneration der Gefährten /s', u: '%' }],
+                  desc: 'Dein Elementar-Gefährte und deine Geisterwölfe regenerieren 0,5 % ihres Lebens pro Sekunde pro Rang – auch im Kampf.' },
+  sp_leech:     { tree: 'spirit', tier: 3, col: 0, max: 3, name: 'Blutrunen', icon: 'tal_regen', spell: null, req: null,
+                  fx: [{ k: 'thornsMana', v: 1, t: 'Mana pro erlittenem Treffer', u: '' }],
+                  desc: 'Die Dornen-Aura gibt dir 1 Mana mehr pro erlittenem Treffer pro Rang.' },
+  sp_thorns:    { tree: 'spirit', tier: 3, col: 1, max: 1, name: 'Lebensentzug – Dornen-Aura', icon: 'spell_thorns', spell: 'thorns', req: 'sp_heal', fx: [],
+                  desc: 'Erlernt die Dornen-Aura: reflektiert Nahkampfschaden, entzieht Leben und schenkt dir im Kampf Mana.' },
+  sp_renew:     { tree: 'spirit', tier: 3, col: 2, max: 3, name: 'Erneuerung', icon: 'tal_cd', spell: null, req: null,
+                  fx: [{ k: 'cd_heal', v: -1, t: 'Abklingzeit Heilende Runen', u: 's' }],
+                  desc: 'Verkürzt die Abklingzeit von Heilende Runen um 1 s pro Rang.' },
+  sp_grove:     { tree: 'spirit', tier: 4, col: 0, max: 5, name: 'Hain der Vanir', icon: 'tal_power', spell: null, req: null,
+                  fx: [{ k: 'healPower', v: 0.03, t: 'Heilung', u: '%' }, { k: 'natureDmg', v: 0.03, t: 'Naturschaden', u: '%' }],
+                  desc: '+3 % Heilung und +3 % Naturschaden pro Rang.' },
+  sp_pack:      { tree: 'spirit', tier: 4, col: 2, max: 3, name: 'Rudelführer', icon: 'tal_summon', spell: null, req: null,
+                  fx: [{ k: 'wolfT', v: 2, t: 'Dauer der Geisterwölfe', u: 's' }, { k: 'wolfPower', v: 0.05, t: 'Stärke der Geisterwölfe', u: '%' }],
+                  desc: 'Geisterwölfe bleiben 2 s länger und sind 5 % stärker pro Rang.' },
+  sp_ancestors: { tree: 'spirit', tier: 4, col: 3, max: 2, name: 'Ruf der Ahnen', icon: 'tal_soul', spell: null, req: 'sp_bond',
+                  fx: [{ k: 'elemHp', v: 0.05, t: 'Leben der Gefährten', u: '%' }, { k: 'elemDmg', v: 0.05, t: 'Schaden der Gefährten', u: '%' }],
+                  desc: '+5 % Leben und Schaden für Elementar-Gefährten und Geisterwölfe pro Rang.' },
+  sp_moon:      { tree: 'spirit', tier: 5, col: 0, max: 3, name: 'Mondlicht', icon: 'tal_regen', spell: null, req: null,
+                  fx: [{ k: 'combatRegen', v: 0.2, t: 'Mana-Regeneration im Kampf', u: '%' }],
+                  desc: '+20 % Mana-Regeneration im Kampf pro Rang.' },
+  sp_wolves:    { tree: 'spirit', tier: 5, col: 1, max: 1, name: 'Ruf der Geisterwölfe', icon: 'spell_wolves', spell: 'wolves', req: 'sp_thorns', fx: [],
+                  desc: 'Erlernt Ruf der Geisterwölfe: zwei leuchtende Geisterwölfe kämpfen 25 s an deiner Seite.' },
+  sp_fenrir:    { tree: 'spirit', tier: 5, col: 2, max: 2, name: 'Fenrirs Blut', icon: 'tal_summon', spell: null, req: null,
+                  fx: [{ k: 'wolfPower', v: 0.15, t: 'Stärke der Geisterwölfe', u: '%' }],
+                  desc: 'Geisterwölfe haben 15 % mehr Leben und Schaden pro Rang.' },
+  sp_valkyrie:  { tree: 'spirit', tier: 6, col: 0, max: 3, name: 'Walkürenruf', icon: 'tal_summon', spell: null, req: null,
+                  fx: [{ k: 'ravenT', v: 1, t: 'Dauer des Rabenschwarms', u: 's' }, { k: 'ravenHeal', v: 0.1, t: 'Heilung der Raben', u: '%' }],
+                  desc: 'Rabenschwarm: +1 s Dauer und +10 % Heilung pro Rang.' },
+  sp_odin:      { tree: 'spirit', tier: 6, col: 2, max: 5, name: 'Odins Weisheit', icon: 'tal_mana', spell: null, req: null,
+                  fx: [{ k: 'maxMana', v: 5, t: 'maximales Mana', u: '' }, { k: 'healPower', v: 0.02, t: 'Heilung', u: '%' }],
+                  desc: '+5 maximales Mana und +2 % Heilung pro Rang.' },
+  sp_ravens:    { tree: 'spirit', tier: 7, col: 1, max: 1, name: 'Odins Rabenschwarm & Seelenpakt', icon: 'spell_ravens', spell: 'ravens', req: 'sp_wolves', fx: [],
+                  desc: 'Ultimative Kraft: Walküren-Rabengeister greifen deine Feinde an und heilen dich und deine Gefährten unablässig.' }
+};
+
+// SPELLS[id] = { id, name, tree, talent, elem, elemName, kind, icon, color, glow, css, cost, cd, range, snd, desc, …values }.
+// A value field is either a number (all ranks) or a 4-array indexed by rank − 1 (I..IV). Base values only: talents,
+// staff and runes (stats, §22.2) and the formulas of §22.4 are applied by 65-magic (spellValue).
+// Field names follow the spellValue keys: dmg, heal, absorb, radius, dur, range, jumps, reflect, count, stamina.
+const SPELLS = {
+  bolt: {
+    name: 'Blitzschlag', tree: 'thunder', talent: 'th_bolt', elem: 'lightning', kind: 'beam', icon: 'spell_bolt',
+    color: 0xcfe8ff, glow: 0xffe27a, css: '#ffe27a', cost: 12, cd: 1.2, range: 40,
+    dmg: [28, 38, 50, 64], knock: 1, snd: 'spell_bolt',
+    desc: 'Ein schneller Blitzstrahl schlägt in dein Ziel ein.'
+  },
+  chain: {
+    name: 'Kettenblitz', tree: 'thunder', talent: 'th_chain', elem: 'lightning', kind: 'chain', icon: 'spell_chain',
+    color: 0xcfe8ff, glow: 0xffe27a, css: '#ffe27a', cost: 26, cd: 6, range: 35,
+    dmg: [34, 46, 60, 76], jumps: 3, jumpRange: 10, falloff: 0.8, jumpDelay: 0.06, snd: 'spell_chain',
+    desc: 'Ein Blitz, der von Feind zu Feind springt.'
+  },
+  nova: {
+    name: 'Donnernova', tree: 'thunder', talent: 'th_nova', elem: 'lightning', kind: 'nova', icon: 'spell_nova',
+    color: 0xcfe8ff, glow: 0xffe27a, css: '#ffe27a', cost: 35, cd: 12, range: 0,
+    radius: [8, 9, 10, 11], dmg: [40, 55, 72, 92], minFall: 0.5, knock: 14, stun: 0.6, snd: 'spell_nova',
+    desc: 'Eine elektrische Schockwelle um dich, die Feinde zurückschleudert und kurz lähmt.'
+  },
+  storm: {
+    name: 'Ragnarök-Himmelssturm', tree: 'thunder', talent: 'th_ragnarok', elem: 'lightning', kind: 'storm', icon: 'spell_storm',
+    color: 0xcfe8ff, glow: 0xffe27a, css: '#ffe27a', cost: 80, cd: 90, range: 45,
+    radius: [12, 13, 14, 15], dur: [7, 7.5, 8, 9], first: 0.8, interval: 0.45, dmg: [45, 60, 78, 100],
+    splashR: 2.5, splash: 0.5, knock: 6, boltHeight: 18.5, memory: 2, shakeR: 25, shake: 0.25,
+    snd: 'spell_storm', strikeSnd: 'thunder', strikeSndGap: 0.3,
+    desc: 'Ein gewaltiges Gewitter über dem Zielgebiet: Blitz um Blitz schlägt in deine Feinde ein.'
+  },
+  lance: {
+    name: 'Eislanze', tree: 'frost', talent: 'fr_lance', elem: 'frost', kind: 'projectile', icon: 'spell_lance',
+    color: 0x8fd8ff, glow: 0x8fd8ff, css: '#8fd8ff', cost: 10, cd: 1.0, range: 45,
+    dmg: [24, 33, 44, 56], speed: 38, snd: 'spell_lance', hitSnd: 'ice_hit',
+    desc: 'Ein Eissplitter, der unterkühlt und 5 s um 50 % verlangsamt.'
+  },
+  shield: {
+    name: 'Frostschild', tree: 'frost', talent: 'fr_shield', elem: 'frost', kind: 'shield', icon: 'spell_shield',
+    color: 0x8fd8ff, glow: 0x8fd8ff, css: '#8fd8ff', cost: 30, cd: 20, range: 0,
+    absorb: [60, 90, 125, 165], dur: 20, explodeR: 6, explodeKnock: 4, snd: 'spell_shield', breakSnd: 'shield_break',
+    desc: 'Ein Eispanzer, der Schaden absorbiert.'
+  },
+  blizzard: {
+    name: 'Blizzard – Zorn von Niflheim', tree: 'frost', talent: 'fr_blizzard', elem: 'frost', kind: 'zone', icon: 'spell_blizzard',
+    color: 0x8fd8ff, glow: 0x8fd8ff, css: '#8fd8ff', cost: 45, cd: 18, range: 40,
+    radius: [8, 8.5, 9, 10], dur: 5, tick: 0.5, dmg: [10, 14, 19, 25], snd: 'spell_blizzard',
+    desc: 'Niflheims Zorn: 5 s Eissplitterregen über dem Zielgebiet, der alle Feinde unterkühlt.'
+  },
+  avatar: {
+    name: 'Gletscher-Avatar', tree: 'frost', talent: 'fr_avatar', elem: 'frost', kind: 'avatar', icon: 'spell_avatar',
+    color: 0x8fd8ff, glow: 0x8fd8ff, css: '#8fd8ff', cost: 70, cd: 120, range: 0,
+    dur: [15, 16, 18, 20], armor: [0.5, 0.55, 0.6, 0.7], armorFlat: 0.1, armorCap: 0.85,
+    lanceGap: 0.4, lanceCost: 0.75, snd: 'spell_avatar',   // final fix (balance): was 0.2 s / × 0.5 (≈ 655 DPS at level 40)
+    desc: 'Du wirst zum eisgepanzerten Runenkrieger: +50 % Rüstung, Eislanzen ohne Abklingzeit.'
+  },
+  heal: {
+    name: 'Heilende Runen', tree: 'spirit', talent: 'sp_heal', elem: 'nature', kind: 'heal', icon: 'spell_heal',
+    color: 0x9fffb0, glow: 0x9fffb0, css: '#9fffb0', cost: 30, cd: 8, range: 0,
+    heal: [30, 45, 65, 90], stamina: [40, 60, 80, 100], snd: 'spell_heal',   // final fix (balance): was 45/70/100/140
+    desc: 'Runen der Freyja heilen dich sofort und schenken Ausdauer.'
+  },
+  thorns: {
+    name: 'Lebensentzug – Dornen-Aura', tree: 'spirit', talent: 'sp_thorns', elem: 'nature', kind: 'thorns', icon: 'spell_thorns',
+    color: 0x9fffb0, glow: 0x9fffb0, css: '#9fffb0', cost: 25, cd: 30, range: 0,
+    dur: [20, 24, 28, 32], reflect: [0.25, 0.30, 0.40, 0.50], leech: 0.5, manaHit: 4, manaSpell: 2, manaGap: 0.25, snd: 'spell_thorns',
+    desc: 'Eine Aura aus Dornen: Angreifer erleiden ihren eigenen Schaden, du trinkst ihr Leben und schöpfst Mana.'
+  },
+  wolves: {
+    name: 'Ruf der Geisterwölfe', tree: 'spirit', talent: 'sp_wolves', elem: 'nature', kind: 'wolves', icon: 'spell_wolves',
+    color: 0x9fffb0, glow: 0x9fffe0, css: '#9fffb0', cost: 55, cd: 60, range: 0,
+    count: 2, life: [25, 28, 32, 36], dur: [25, 28, 32, 36], power: [1, 1.2, 1.45, 1.75], snd: 'spell_wolves',
+    desc: 'Zwei leuchtende Geisterwölfe kämpfen an deiner Seite.'
+  },
+  ravens: {
+    name: 'Odins Rabenschwarm & Seelenpakt', tree: 'spirit', talent: 'sp_ravens', elem: 'nature', kind: 'ravens', icon: 'spell_ravens',
+    color: 0xb9a8ff, glow: 0xb9a8ff, css: '#b9a8ff', cost: 85, cd: 100, range: 0,
+    dur: [18, 20, 22, 25], count: [5, 6, 7, 8], ravens: [5, 6, 7, 8], dmg: [10, 14, 18, 24], strikeT: 1.2, reach: 14,
+    heal: [2, 3, 4, 5], healTick: 0.5,   // final fix (balance): was 4/6/8/11 per s diveT: 0.35, returnT: 0.4, snd: 'spell_ravens',
+    desc: 'Odins Walküren-Raben stürzen sich auf deine Feinde und heilen dich und deine Gefährten.'
+  }
+};
+
+// §22.5: staffs (keyed by item id), socket runes (keyed by item id), the sealed rune dungeons
+const RUNE_STAFFS = {
+  rune_staff_wood: { sockets: 1, fx: [], color: 0x9fd4ff },
+  rune_staff_iron: { sockets: 2, fx: [{ k: 'allDmg', v: 0.05, t: 'Zauberschaden', u: '%' }, { k: 'maxMana', v: 20, t: 'maximales Mana', u: '' }],
+                     color: 0xbfe6ff }
+};
+const SOCKET_RUNES = {
+  rune_thunder: { elem: 'lightning', color: 0xffd35a,
+                  fx: [{ k: 'chainJumps', v: 1, t: 'Kettenblitz-Sprung', u: '' }, { k: 'lightningDmg', v: 0.10, t: 'Blitzschaden', u: '%' }] },
+  rune_frost:   { elem: 'frost', color: 0x7fd0ff,
+                  fx: [{ k: 'chillT', v: 1, t: 'Verlangsamung & Unterkühlung', u: 's' }, { k: 'frostDmg', v: 0.10, t: 'Frostschaden', u: '%' }] },
+  rune_soul:    { elem: 'nature', color: 0x8fdc7a,
+                  fx: [{ k: 'regenMult', v: 0.20, t: 'Mana-Regeneration', u: '%' }, { k: 'healPower', v: 0.10, t: 'Heilung', u: '%' }] }
+};
+// prepared for the dungeon update; nothing reads `entry / bosses / rewards` yet. Portal keys are not in ITEMS.
+// status: 'sealed' | 'open' (reserved). elemName = German element label for the UI.
+const RUNE_DUNGEONS = [
+  { id: 'draugr_crypt', name: 'Versunkene Draugr-Gruft', elem: 'soul', elemName: 'Seele', icon: 'dungeon_draugr', level: 15,
+    keyItem: 'portal_key_draugr_crypt', keyName: 'Schlüssel der Draugr-Gruft', status: 'sealed', entry: null, bosses: [],
+    rewards: ['rune_tome', 'rune_soul'],
+    desc: 'Tief unter dem Moor ruhen die Draugr eines vergessenen Jarls – und die Runen, die sie bewachen.' },
+  { id: 'niflheim_caves', name: 'Niflheim-Eishöhlen', elem: 'frost', elemName: 'Frost', icon: 'dungeon_niflheim', level: 25,
+    keyItem: 'portal_key_niflheim_caves', keyName: 'Niflheim-Schlüssel', status: 'sealed', entry: null, bosses: [],
+    rewards: ['rune_tome', 'rune_frost'],
+    desc: 'Eisige Gänge am Rand der Nebelwelt, in denen Ymirs Kälte niemals schläft.' },
+  { id: 'muspelheim_cavern', name: 'Muspelheim-Kaverne', elem: 'fire', elemName: 'Feuer', icon: 'dungeon_muspelheim', level: 35,
+    keyItem: 'portal_key_muspelheim_cavern', keyName: 'Muspelheim-Schlüssel', status: 'sealed', entry: null, bosses: [],
+    rewards: ['rune_tome', 'rune_thunder'],
+    desc: 'Eine glühende Kaverne voller Lava, in der Surtrs Flammen gegen die Runen der Asen anbranden.' }
+];
+
 // Stamp ids into every table entry (key = id) and complete derived fields.
 (function CORE_finalizeTables() {
   for (const id in ITEMS) ITEMS[id].id = id;
@@ -1766,6 +2190,118 @@ const ELEMENTALS = {
   for (const id in ENGRAMS) ENGRAMS[id].id = id;
   for (const id in SKILLS) SKILLS[id].id = id;
   for (const id in CREATURE_DEFS) CREATURE_DEFS[id].id = id;
+})();
+
+// v5 (§22.6): rune-magic post-pass. Stamps ids / names, fills MAGIC_TREES[i].talents (sorted by tier, col) and runs a
+// console-free self-check of the tables: every problem is an (English) developer string in MAGIC.CHECK ([] = all fine).
+(function CORE_finalizeMagic() {
+  const errs = [];
+  const treeById = {};
+  for (let i = 0; i < MAGIC_TREES.length; i++) { MAGIC_TREES[i].talents = []; treeById[MAGIC_TREES[i].id] = MAGIC_TREES[i]; }
+  for (const id in TALENTS) {
+    const t = TALENTS[id];
+    t.id = id;
+    const tree = treeById[t.tree];
+    if (!tree) { errs.push('talent ' + id + ': unknown tree ' + t.tree); continue; }
+    tree.talents.push(id);
+    if (!Array.isArray(t.fx)) t.fx = [];
+    if (t.spell === undefined) t.spell = null;
+    if (t.req === undefined) t.req = null;
+  }
+  for (let i = 0; i < MAGIC_TREES.length; i++) {
+    MAGIC_TREES[i].talents.sort((a, b) => (TALENTS[a].tier - TALENTS[b].tier) || (TALENTS[a].col - TALENTS[b].col));
+  }
+  for (const id in SPELLS) {
+    const s = SPELLS[id];
+    s.id = id;
+    if (!s.elemName) s.elemName = MAGIC.ELEM_NAMES[s.elem] || '';
+  }
+  for (const id in RUNE_STAFFS) {
+    const s = RUNE_STAFFS[id];
+    s.id = id;
+    s.name = ITEMS[id] ? ITEMS[id].name : id;
+    if (!ITEMS[id] || ITEMS[id].type !== 'staff') errs.push('staff ' + id + ': no ITEMS entry of type staff');
+    else if (ITEMS[id].sockets !== s.sockets) errs.push('staff ' + id + ': socket count differs from ITEMS');
+  }
+  for (const id in SOCKET_RUNES) {
+    const s = SOCKET_RUNES[id];
+    s.id = id;
+    s.name = ITEMS[id] ? ITEMS[id].name : id;
+    if (!ITEMS[id] || ITEMS[id].type !== 'rune') errs.push('rune ' + id + ': no ITEMS entry of type rune');
+  }
+  if (!MAGIC.DUNGEON_HINT) MAGIC.DUNGEON_HINT = 'Portal-Schlüssel wird geschmiedet – bald betretbar';
+  if (!MAGIC.DUNGEON_SEALED) MAGIC.DUNGEON_SEALED = 'Versiegelt';
+
+  // ── self-check ───────────────────────────────────────────────────────────────────────────
+  const RANKS_T1_T6 = { thunder: 50, frost: 50, spirit: 51 };
+  const fxOk = (list, where) => {
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!f || !Object.prototype.hasOwnProperty.call(MAGIC.BASE, f.k)) errs.push(where + ': unknown stat ' + (f && f.k));
+      else if (!Number.isFinite(f.v)) errs.push(where + ': value of ' + f.k + ' not finite');
+    }
+  };
+  for (let i = 0; i < MAGIC_TREES.length; i++) {
+    const tree = MAGIC_TREES[i], ids = tree.talents;
+    if (ids.length !== 18) errs.push('tree ' + tree.id + ': ' + ids.length + ' talents (18 expected)');
+    const cells = {};
+    let ranks = 0, actives = 0;
+    for (let j = 0; j < ids.length; j++) {
+      const t = TALENTS[ids[j]];
+      const where = 'talent ' + t.id;
+      if (!(t.tier >= 1 && t.tier <= MAGIC.TIERS && Number.isInteger(t.tier))) errs.push(where + ': bad tier');
+      if (!(t.col >= 0 && t.col <= 3 && Number.isInteger(t.col))) errs.push(where + ': bad col');
+      if (!(t.max >= 1 && Number.isInteger(t.max))) errs.push(where + ': bad max');
+      const cell = t.tier + ':' + t.col;
+      if (cells[cell]) errs.push(where + ': cell ' + cell + ' already taken by ' + cells[cell]);
+      cells[cell] = t.id;
+      if (t.col === 1 && t.tier % 2 === 0) errs.push(where + ': col 1 must stay empty on tier ' + t.tier);
+      if (t.tier === MAGIC.TIERS && !t.spell) errs.push(where + ': tier 7 holds only the ultimate');
+      if (t.tier <= 6) ranks += t.max;
+      if (t.req !== null) {
+        const r = TALENTS[t.req];
+        if (!r) errs.push(where + ': req ' + t.req + ' does not exist');
+        else if (r.tree !== t.tree) errs.push(where + ': req ' + t.req + ' is in another tree');
+        else if (!(r.tier < t.tier)) errs.push(where + ': req ' + t.req + ' is not in an earlier tier');
+      }
+      if (t.spell !== null) {
+        actives++;
+        const s = SPELLS[t.spell];
+        if (!s) errs.push(where + ': spell ' + t.spell + ' does not exist');
+        else if (s.talent !== t.id) errs.push(where + ': spell ' + t.spell + ' points to talent ' + s.talent);
+        if (t.max !== 1 || t.fx.length) errs.push(where + ': an active talent has max 1 and no fx');
+        if (t.col !== 1) errs.push(where + ': actives sit on the spine (col 1)');
+      } else {
+        if (!t.fx.length) errs.push(where + ': a passive talent needs fx');
+        fxOk(t.fx, where);
+      }
+      if (typeof t.name !== 'string' || !t.name || typeof t.desc !== 'string' || !t.desc || typeof t.icon !== 'string') errs.push(where + ': text / icon missing');
+    }
+    if (ranks !== RANKS_T1_T6[tree.id]) errs.push('tree ' + tree.id + ': tiers 1..6 hold ' + ranks + ' ranks (' + RANKS_T1_T6[tree.id] + ' expected)');
+    if (actives !== 4) errs.push('tree ' + tree.id + ': ' + actives + ' actives (4 expected)');
+  }
+  for (const id in SPELLS) {
+    const s = SPELLS[id], where = 'spell ' + id;
+    const t = TALENTS[s.talent];
+    if (!t) errs.push(where + ': talent ' + s.talent + ' does not exist');
+    else {
+      if (t.spell !== id) errs.push(where + ': talent ' + s.talent + ' teaches ' + t.spell);
+      if (t.tree !== s.tree) errs.push(where + ': tree differs from its talent');
+    }
+    if (!MAGIC.ELEM_NAMES[s.elem]) errs.push(where + ': unknown elem ' + s.elem);
+    if (!(s.cost > 0) || !(s.cd > 0) || !(s.range >= 0)) errs.push(where + ': cost / cd / range');
+    for (const k in s) {
+      const v = s[k];
+      if (Array.isArray(v) && typeof v[0] === 'number' && v.length !== MAGIC.MAX_RANK) errs.push(where + ': ' + k + ' needs 4 ranks');
+    }
+  }
+  for (const id in RUNE_STAFFS) fxOk(RUNE_STAFFS[id].fx, 'staff ' + id);
+  for (const id in SOCKET_RUNES) fxOk(SOCKET_RUNES[id].fx, 'rune ' + id);
+  for (let i = 0; i < RUNE_DUNGEONS.length; i++) {
+    const d = RUNE_DUNGEONS[i];
+    if (!d || !d.id || !d.name || !d.keyName || !d.desc) errs.push('dungeon ' + i + ': fields missing');
+  }
+  MAGIC.CHECK = errs;
 })();
 
 // ── helpers ──────────────────────────────────────────────────────────────────────────────────
@@ -1837,7 +2373,7 @@ function CORE_utf8Over(text, max) {
 // required sections (null / undefined = missing) and optional ones (null / undefined = absent)
 const CORE_SAVE_REQUIRED = [['player', CORE_isPlain], ['inv', Array.isArray], ['craft', CORE_isPlain], ['world', CORE_isPlain]];
 const CORE_SAVE_OPTIONAL = [['creatures', CORE_isPlain], ['building', CORE_isObjOrArr], ['boats', CORE_isObjOrArr],
-  ['audio', CORE_isPlain], ['minimap', CORE_isPlain]];
+  ['audio', CORE_isPlain], ['minimap', CORE_isPlain], ['magic', CORE_isPlain]];   // v5 (§22.7): + magic
 
 const SaveFormat = {
   FORMAT: 'valkrym-save', VERSION: 1, GAME: 'VALKRYM', FILE_NAME: 'valkrym-save.json', MAX_BYTES: 8 * 1024 * 1024,
@@ -1934,6 +2470,7 @@ const G = {
   inv: null,                                          // player Inventory(32); slots 0..7 = hotbar
   audio: null, world: null, craft: null, player: null, creatures: null, boats: null,
   combat: null, building: null, minimap: null, ui: null, loop: null, save: null,
+  magic: null,                                        // v5 (§22): RuneMagicSystem, assigned by the bootstrap
   state: { ready: false, started: false, paused: false, menuOpen: false },
   debug: null                                         // set by loop (test helpers)
 };

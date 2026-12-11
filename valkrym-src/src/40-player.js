@@ -130,6 +130,8 @@ class PlayerController {
     this.model = null;
     this.torchLight = null;
     this.interactTarget = null;
+    // v5 (§22.11): mana is stored and clamped here; regen and every formula (max, costs) belong to G.magic
+    this.mana = 100;
 
     // ── extra read-only state (HUD / other systems may read it) ──────────────────────────────
     this.sprinting = false;
@@ -164,6 +166,8 @@ class PlayerController {
     this._tiredTold = false;                           // the "too exhausted" hint was shown for the current press
     this._eatCd = 0;
     this._faceCam = 0;
+    this._faceAim = 0;                                 // v5: bow stance after an attack (a spell cast turns the body, it does not draw the bow)
+    this._manaFill = false;                            // v5: fill mana to maxMana() at the next update (old save without mana / respawn)
     this._plunge = 0;
     this._stepPh = 0; this._stepAlt = false; this._swimPh = 0;
     this._xpAcc = 0; this._xpTimer = 0;
@@ -181,6 +185,8 @@ class PlayerController {
     this._eqDirty = true;
     this._eqState = { hand: null, body: null, head: null, shield: null };
     this._eqInit = false;
+    this._eqStaff = null;                              // v5: rune staff id shown on the back (model.setStaff)
+    this._eqStaffInit = false;
 
     // interaction
     this._it = { label: '', action: null, dist: 0 };
@@ -249,6 +255,9 @@ class PlayerController {
     G.events.on('equipChanged', () => { this._eqDirty = true; });
     G.events.on('hotbarChanged', () => { this._eqDirty = true; });
     G.events.on('loaded', () => this._afterLoad());
+    // v5: the rune staff on the back follows G.magic.staff; a respawn refills the mana
+    G.events.on('staffChanged', () => { this._eqDirty = true; });
+    G.events.on('playerRespawned', () => { this._fillMana(); });
 
     this.refreshModelEquipment();
     this.model.update(0, this._anim);
@@ -271,6 +280,7 @@ class PlayerController {
     else if (dt > 0.05) dt = 0.05;
     this._time += dt;
     if (this._time > 36000) this._time -= 36000;
+    this._clampMana();
 
     if (!G.state.started) {
       this._updateTitle(dt);
@@ -325,6 +335,7 @@ class PlayerController {
     if (this._useCd > 0) this._useCd -= dt;
     if (this._eatCd > 0) this._eatCd -= dt;
     if (this._faceCam > 0) this._faceCam -= dt;
+    if (this._faceAim > 0) this._faceAim -= dt;
     if (this._coldNoteCd > 0) this._coldNoteCd -= dt;
     if (this._sinceHurt < 999) this._sinceHurt += dt;
     if (this._sinceHit < 999) this._sinceHit += dt;
@@ -462,11 +473,12 @@ class PlayerController {
             this._useFails = 0;
             this._useCd = Math.max(0.1, (held && held.cooldown > 0 ? held.cooldown : 0.5) - 0.03);
             this._faceCam = 0.55;
+            this._faceAim = 0.55;
           } else this._attackRefused();
         }
       }
     }
-    this.aiming = !!held && held.tool === 'bow' && !this.swimming && (lmbDown || this._faceCam > 0);
+    this.aiming = !!held && held.tool === 'bow' && !this.swimming && (lmbDown || this._faceAim > 0);
 
     // ── dodge roll ───────────────────────────────────────────────────────────────────────────
     if (this._rollBuf > 0 && !this.rolling && this._rollCd <= 0 && !this.swimming && (this.onGround || this._coyote > 0)) {
@@ -1480,10 +1492,15 @@ class PlayerController {
     const bf = it.buff, cr = G.craft;
     const buff = !!bf && typeof bf.id === 'string' && bf.duration > 0 && !!cr && typeof cr.applyBuff === 'function';
     const solid = it.hunger > 0;                                   // something to chew (all v1 food) – mead is not
-    if (silent && (buff || (!solid && it.hp > 0 && !hurt))) return false;
-    const useful = buff || (solid && this.hunger < 99.5) || (it.thirst > 0 && this.thirst < 99.5) || (it.hp > 0 && hurt);
+    const manaGain = it.mana > 0 ? it.mana : 0;                    // v5: Mana-Met (§22.11)
+    if (silent && (buff || manaGain > 0 || (!solid && it.hp > 0 && !hurt))) return false;
+    const useful = buff || (solid && this.hunger < 99.5) || (it.thirst > 0 && this.thirst < 99.5) || (it.hp > 0 && hurt) ||
+      (manaGain > 0 && this.mana < this.maxMana() - 0.5);
     if (!useful) {
-      if (!silent) PLY_notify(solid ? 'Du bist satt.' : (it.hp > 0 ? 'Du bist weder verwundet noch durstig.' : 'Du bist nicht durstig.'), 'info');
+      if (!silent) {
+        PLY_notify(solid ? 'Du bist satt.' : (manaGain > 0 ? 'Dein Mana ist bereits voll.'
+          : (it.hp > 0 ? 'Du bist weder verwundet noch durstig.' : 'Du bist nicht durstig.')), 'info');
+      }
       return false;
     }
     if (!inv.removeAt(idx, 1)) return false;
@@ -1495,6 +1512,7 @@ class PlayerController {
       this._sinceHurt = 0;
       if (!silent) PLY_notify(it.name + ' schlägt dir auf den Magen.', 'warn');
     }
+    if (manaGain > 0) this.addMana(manaGain);
     if (buff) cr.applyBuff(bf.id, bf.duration);                    // after the meal itself; the craft system tells the player
     if (solid) PLY_sfx('eat', 0.9, rand(0.95, 1.05));
     else PLY_sfx('drink', 0.9, rand(0.96, 1.04));                  // a horn of mead is drunk, not chewed
@@ -1569,6 +1587,71 @@ class PlayerController {
     if (this.dead) return;
     n = PLY_num(n, 0);
     if (n > 0) this.hp = Math.min(this.attr.maxHp, this.hp + n);
+  }
+
+  // ── v5: mana (§22.11) — stored and clamped here; G.magic owns max / regen / costs ─────────────
+  maxMana() {
+    const m = G.magic;
+    if (m && typeof m.maxMana === 'function') {
+      let v = NaN;
+      try { v = m.maxMana(); } catch (e) { v = NaN; }        // magic not initialised yet → base pool
+      if (typeof v === 'number' && v > 0 && v < 1e6) return v;
+    }
+    return 100;
+  }
+
+  // false and nothing spent when the pool is too low (n ≤ 0 costs nothing → true)
+  spendMana(n) {
+    n = PLY_num(n, 0);
+    if (!(n > 0)) return true;
+    if (this._manaFill) this._clampMana();
+    if (!(this.mana >= n)) return false;
+    this.mana -= n;
+    return true;
+  }
+
+  // → the amount really added (clamped to [0, maxMana()]; negative n drains)
+  addMana(n) {
+    n = PLY_num(n, 0);
+    if (this._manaFill) this._clampMana();
+    const before = this.mana;
+    const max = this.maxMana();
+    let v = before + n;
+    if (v > max) v = max;
+    if (v < 0) v = 0;
+    if (v === before) return 0;
+    this.mana = v;
+    return v - before;
+  }
+
+  _fillMana() {
+    this.mana = this.maxMana();
+    this._manaFill = true;                             // G.magic may not be restored yet (load order): fill again next frame
+  }
+
+  // every frame (no allocation): pending fill, NaN guard, cap at maxMana()
+  _clampMana() {
+    const max = this.maxMana();
+    if (this._manaFill) { this._manaFill = false; this.mana = max; return; }
+    const m = this.mana;
+    if (!(m >= 0)) this.mana = 0;
+    else if (m > max) this.mana = max;
+  }
+
+  // v5: a spell was cast (called by G.magic on foot): cast pose, glowing hand, body turns to the camera
+  castAnim(colorHex) {
+    const md = this.model;
+    if (!md || this.dead || this.mount || this.boat || this.rolling) return false;
+    if (typeof md.play === 'function') md.play('cast', 0.55);
+    if (typeof md.castGlow === 'function') md.castGlow(PLY_num(colorHex, 0x9fd4ff), 0.5);
+    this.faceCamera(0.6);
+    return true;
+  }
+
+  // v5: turn the body towards the camera heading for at least t seconds (on foot)
+  faceCamera(t) {
+    t = PLY_num(t, 0);
+    if (t > this._faceCam) this._faceCam = t;
   }
 
   // Spends stamina if there is enough of it. `force` spends whatever is left (and still reports whether it sufficed).
@@ -1797,6 +1880,14 @@ class PlayerController {
     // rowing needs both hands — except for the torch, which stays lit in the fist (night sailing); nothing is held while swimming
     if (it && !this.swimming && (!this.boat || it.tool === 'torch') &&
       (it.type === 'tool' || it.type === 'weapon' || it.type === 'food' || it.type === 'drink')) hand = it.id;
+    // v5: the equipped rune staff rides on the back (not while swimming)
+    const mg = G.magic, ms = mg && mg.staff;
+    const staff = !this.swimming && ms && typeof ms.id === 'string' ? ms.id : null;
+    if ((!this._eqStaffInit || staff !== this._eqStaff) && typeof this.model.setStaff === 'function') {
+      this._eqStaff = staff;
+      this._eqStaffInit = true;
+      this.model.setStaff(staff);
+    }
     const eq = this.equip, st = this._eqState;
     const body = eq.body || null, head = eq.head || null, shield = eq.shield || null;
     if (this._eqInit && st.hand === hand && st.body === body && st.head === head && st.shield === shield) return;
@@ -1970,6 +2061,7 @@ class PlayerController {
       pos: [PLY_num(sx, 0), PLY_num(sy, 0), PLY_num(sz, 0)],
       yaw: PLY_num(this.yaw, 0), camYaw: PLY_num(this.camYaw, 0), camPitch: PLY_num(this.camPitch, 0.24), zoom: PLY_num(this.zoom, 1),
       hp: this.hp, stamina: this.stamina, hunger: this.hunger, thirst: this.thirst,
+      mana: Math.round(PLY_num(this.mana, 0) * 10) / 10,
       attr: { maxHp: a.maxHp, maxStamina: a.maxStamina, melee: a.melee, carry: a.carry },
       equip: { body: e.body || null, head: e.head || null, shield: e.shield || null },
       hotbarIndex: this.hotbarIndex,
@@ -2010,6 +2102,11 @@ class PlayerController {
     this.stamina = clamp(PLY_num(d.stamina, a.maxStamina), 0, a.maxStamina);
     this.hunger = clamp(PLY_num(d.hunger, 85), 0, 100);
     this.thirst = clamp(PLY_num(d.thirst, 80), 0, 100);
+    // v5: mana — a save without it (v4 and older) starts full; maxMana() depends on G.magic, which loads after the
+    // player, so the fill happens at the next update / 'loaded' (_manaFill)
+    const dm = PLY_num(d.mana, NaN);
+    if (dm === dm) { this.mana = clamp(dm, 0, 2000); this._manaFill = false; }
+    else this._fillMana();
 
     // ── equipment / hotbar ───────────────────────────────────────────────────────────────────
     const de = d.equip && typeof d.equip === 'object' ? d.equip : {};
@@ -2068,6 +2165,7 @@ class PlayerController {
     const a = this.attr;
     if (this.hp > a.maxHp) this.hp = a.maxHp;
     if (this.stamina > a.maxStamina) this.stamina = a.maxStamina;
+    this._clampMana();                                 // v5: G.magic is restored now → pending fill / cap with the real maxMana()
     this._weightDirty = true;
     this._eqDirty = true;
     if (!this.swimming && !this.dead) {

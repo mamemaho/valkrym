@@ -1,6 +1,7 @@
 // v3. Kattegat – review fixes: treasure chest with a full bag, rumour text after loading, v1 bases / boats inside the village.
 adv(1);
 const W = G.world, V = W.village, C = G.craft, B = G.building, CR = G.creatures;
+W.chestGuards = false;                             // v5 (§22.13): no rune guards rise at the chests opened here
 const label = () => (P.interactTarget && P.interactTarget.label) || '';
 G.debug.setTime(0.45);
 

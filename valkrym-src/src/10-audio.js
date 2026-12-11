@@ -27,6 +27,16 @@ const AUD_HORN_DETUNE = [-9, 0, 8];
 const AUD_SUMMON_NOTES = [293.66, 349.23, 440, 587.33];   // v4: D minor rune chord (summon / dismiss)
 const AUD_RITUAL_BELLS = [196, 220, 146.83];              // v4: three deep bell strokes of the Seelen-Ritual
 const AUD_CHANT_FORM = [400, 6, 1, 800, 7, 0.45, 2600, 8, 0.12];   // v4: low male "ooo" (formants open to "aah")
+// v5 (rune magic, §22.17) — note tables / partials / formants (shared, never allocated per play)
+const AUD_GLASS = [1, 2.32, 4.25];                          // thin glass / ice plate (inharmonic, bright)
+const AUD_ICE_NOTES = [2093, 2349.3, 2637, 3136];           // ice_hit: C7 D7 E7 G7, one picked per hit
+const AUD_SHIELD_NOTES = [783.99, 1174.66, 1567.98, 2349.3];   // frost shield: G5 D6 G6 D7 (open fifths)
+const AUD_HEAL_NOTES = [293.66, 369.99, 440, 587.33, 739.99, 880, 1174.66];   // harp run D – F# – A – d – f# – a – d'
+const AUD_CHOIR_NOTES = [146.83, 174.61, 220, 293.66];      // glacier avatar: D minor choir
+const AUD_CHOIR_FORM = [700, 6, 1, 1150, 7, 0.5, 2700, 9, 0.15];     // open "aah"
+const AUD_CAW_FORM = [1400, 3, 1, 2300, 4, 0.8, 3300, 5, 0.35];      // raven spirit caw (brighter than `raven`)
+const AUD_SPIRIT_NOTES = [587.33, 880, 1174.66];            // ghostly shimmer over the spirit wolves / ravens
+const AUD_PORTAL_NOTES = [392, 587.33];                     // the sealed portal's faint violet overtone
 
 // coast probing: 5 rings × 8 directions (odd rings rotated by 22.5°)
 const AUD_RINGS = [6, 14, 26, 42, 60];
@@ -364,6 +374,19 @@ function AUD_burst(v, kind, ftype, f0, f1, q, t, dur, peak, a, dest) {
   s.stop(t + dur + 0.03);
   v.add(s, t + dur + 0.03);
   return head;
+}
+
+// v5: raw looping noise ('white' | 'pink' | 'brown') from t for dur seconds → dest, no envelope (the caller shapes the
+// level with its own gains — for long, steady beds like the blizzard's howl where AUD_burst's decay would sag).
+function AUD_noiseSrc(v, kind, t, dur, dest) {
+  const buf = v.rig[kind], s = v.ctx.createBufferSource();
+  s.buffer = buf;
+  s.loop = true;
+  s.connect(dest || v.out);
+  s.start(t, Math.random() * (buf.duration - 0.05));
+  s.stop(t + dur + 0.03);
+  v.add(s, t + dur + 0.03);
+  return s;
 }
 
 // Low-frequency modulator → param (vibrato, tremolo, roughness). Returns the depth gain node.
@@ -1103,6 +1126,334 @@ const AUD_SOUNDS = {
     AUD_ring(v, t + 1.0, 1760 * p, 0.08, 0.8, AUD_CHIME);
   },
 
+  // ── v5: rune magic (§22.17) ──────────────────────────────────────────────────────────────────
+  spell_bolt(v, t, p) {                           // sharp crackling zap (~0.35 s)
+    AUD_burst(v, 'white', null, 0, 0, 0, t, 0.014, 0.55, 0.0002);                       // the snap
+    AUD_burst(v, 'white', 'highpass', 3000, 0, 0.7, t, 0.035, 0.7, 0.0003);
+    const e = AUD_gain(v, 0);
+    AUD_env(e.gain, t, 0.002, 0.8, 0.3);
+    const am = AUD_gain(v, 0.5, e);
+    AUD_lfo(v, 'square', 63 * p, 0.5, am.gain, t, 0.3);                               // crackling chop of the arc
+    const bp = AUD_filter(v, 'bandpass', 3800 * p, 1.4, am);
+    bp.frequency.setValueAtTime(AUD_hz(v, 3800 * p), t);
+    AUD_sweep(v, bp.frequency, 900 * p, t + 0.28);
+    AUD_src(v, 'sawtooth', 118 * p, t, 0.3, bp);
+    AUD_src(v, 'square', 179 * p, t, 0.3, AUD_gain(v, 0.5, bp));
+    AUD_tone(v, 'sine', 2600 * p, 700 * p, t, 0.16, 0.2, 0.001);                       // the zap
+    for (let i = 0; i < 5; i++) {                                                      // sparks
+      AUD_burst(v, 'white', 'bandpass', 2200 + Math.random() * 5000, 0, 3, t + 0.02 + Math.random() * 0.22,
+        0.006 + Math.random() * 0.01, 0.22 + Math.random() * 0.2, 0.0003);
+    }
+    AUD_thump(v, t, 150 * p, 60 * p, 0.08, 0.25);
+  },
+
+  spell_chain(v, t, p) {                          // zap cascade: four arcs jumping from foe to foe (~0.65 s)
+    for (let k = 0; k < 4; k++) {
+      const s = t + k * 0.065, g = 1 - k * 0.16, q = p * (1 + k * 0.06);
+      AUD_burst(v, 'white', 'highpass', 3200, 0, 0.7, s, 0.024, 0.6 * g, 0.0003);
+      const e = AUD_gain(v, 0);
+      AUD_env(e.gain, s, 0.002, 0.6 * g, 0.15);
+      const bp = AUD_filter(v, 'bandpass', 3200 * q, 1.6, e);
+      bp.frequency.setValueAtTime(AUD_hz(v, 3200 * q), s);
+      AUD_sweep(v, bp.frequency, 1100 * q, s + 0.14);
+      AUD_src(v, 'sawtooth', (110 + k * 14) * q, s, 0.15, bp);
+      AUD_tone(v, 'sine', 2400 * q, 900 * q, s, 0.09, 0.08 * g, 0.001);
+    }
+    const am = AUD_gain(v, 0.5);                                                       // the air still sizzles
+    AUD_lfo(v, 'square', 71 * p, 0.5, am.gain, t, 0.65);
+    AUD_burst(v, 'white', 'bandpass', 4200 * p, 2200 * p, 1.2, t + 0.05, 0.6, 0.2, 0.08, am);
+    for (let i = 0; i < 6; i++) {
+      AUD_burst(v, 'white', 'bandpass', 2000 + Math.random() * 5000, 0, 3, t + 0.03 + Math.random() * 0.5,
+        0.006 + Math.random() * 0.01, 0.18 + Math.random() * 0.18, 0.0003);
+    }
+    AUD_thump(v, t, 140 * p, 60 * p, 0.08, 0.2);
+  },
+
+  spell_nova(v, t, p) {                          // thunder nova: boom of the shock wave + electric crackle (~1.1 s)
+    AUD_burst(v, 'white', null, 0, 0, 0, t, 0.04, 0.7, 0.0003);                        // crack
+    AUD_burst(v, 'white', 'highpass', 2400, 0, 0.7, t, 0.12, 0.45, 0.0005);
+    AUD_thump(v, t, 110 * p, 32 * p, 0.7, 0.9);                                        // the boom
+    AUD_tone(v, 'sine', 70 * p, 28 * p, t, 1.0, 0.55, 0.005);                          // sub pressure
+    AUD_burst(v, 'brown', 'lowpass', 1200 * p, 150 * p, 0.8, t, 0.9, 0.8, 0.004);      // blast
+    const w = AUD_burst(v, 'pink', 'bandpass', 400 * p, 0, 1.1, t, 0.5, 0.35, 0.02);   // the ring rushing outwards
+    AUD_sweep(v, w.frequency, 3500 * p, t + 0.45);
+    const am = AUD_gain(v, 0.5);                                                       // electric crackle riding the wave
+    AUD_lfo(v, 'square', 47 * p, 0.5, am.gain, t, 0.95);
+    AUD_burst(v, 'white', 'bandpass', 2600 * p, 1200 * p, 1.3, t + 0.02, 0.9, 0.35, 0.03, am);
+    const bp = AUD_filter(v, 'bandpass', 1800 * p, 2, AUD_gain(v, 0.6));
+    AUD_tone(v, 'sawtooth', 220 * p, 55 * p, t, 0.5, 0.35, 0.002, bp);                 // the zap falling away
+    for (let i = 0; i < 8; i++) {
+      AUD_burst(v, 'white', 'bandpass', 1800 + Math.random() * 5000, 0, 3, t + 0.05 + Math.random() * 0.85,
+        0.006 + Math.random() * 0.012, 0.15 + Math.random() * 0.25, 0.0003);
+    }
+  },
+
+  spell_storm(v, t, p) {                          // Ragnarök: the wind rises, the sky starts to rumble (~3 s)
+    const d = 2.6;
+    const gust = AUD_gain(v, 0.7);                                                     // rising wind, gusting
+    AUD_lfo(v, 'sine', 0.9, 0.3, gust.gain, t, d);
+    const w = AUD_burst(v, 'pink', 'bandpass', 300 * p, 0, 1.4, t, d, 1.0, d * 0.7, gust);
+    AUD_sweep(v, w.frequency, 1400 * p, t + d * 0.8);
+    AUD_sweep(v, w.frequency, 900 * p, t + d);
+    const wh = AUD_burst(v, 'white', 'bandpass', 700 * p, 0, 8, t, d, 0.22, d * 0.6, gust);   // whistling
+    AUD_sweep(v, wh.frequency, 2200 * p, t + d * 0.85);
+    const roll = AUD_gain(v, 0.7);                                                     // the rumble rolls in
+    AUD_lfo(v, 'sine', 1.7, 0.22, roll.gain, t, d + 0.8);
+    AUD_lfo(v, 'sine', 0.6, 0.15, roll.gain, t, d + 0.8);
+    const r = AUD_burst(v, 'brown', 'lowpass', 420 * p, 0, 0.8, t + 0.3, d + 0.4, 1.0, 1.4, roll);
+    AUD_sweep(v, r.frequency, 140 * p, t + d + 0.7);
+    AUD_tone(v, 'sine', 42 * p, 33 * p, t + 0.4, d + 0.2, 0.4, 1.1);                   // pressure in the chest
+    const far = AUD_filter(v, 'lowpass', 1400, 0.7);                                   // distant snaps inside the cloud
+    for (let i = 0; i < 3; i++) {
+      AUD_burst(v, 'white', 'bandpass', 900 + Math.random() * 1500, 0, 1.2, t + 1.3 + i * 0.35 + Math.random() * 0.2,
+        0.05, 0.35 - i * 0.08, 0.002, far);
+    }
+  },
+
+  spell_lance(v, t, p) {                          // ice lance: an icy whoosh with a glassy whistle (~0.4 s)
+    const f = AUD_burst(v, 'white', 'bandpass', 1800 * p, 0, 2.2, t, 0.38, 0.55, 0.05);
+    AUD_sweep(v, f.frequency, 7000 * p, t + 0.12);
+    AUD_sweep(v, f.frequency, 3500 * p, t + 0.38);
+    AUD_burst(v, 'white', 'highpass', 6000, 0, 0.7, t, 0.2, 0.12, 0.02);                 // airy hiss
+    AUD_tone(v, 'sine', 3100 * p, 4700 * p, t, 0.22, 0.06, 0.01);                        // whistle
+    AUD_ring(v, t + 0.01, 2093 * p, 0.08, 0.35, AUD_GLINT);
+    for (let i = 0; i < 3; i++) {                                                        // crystal ticks
+      AUD_burst(v, 'white', 'highpass', 5000 + Math.random() * 2500, 0, 0.9, t + i * 0.03 + Math.random() * 0.02,
+        0.008 + Math.random() * 0.008, 0.25 - i * 0.05, 0.0003);
+    }
+    AUD_tone(v, 'sine', 900 * p, 420 * p, t, 0.06, 0.12, 0.002);                         // the push of the release
+  },
+
+  ice_hit(v, t, p) {                              // glassy chime of ice striking (~0.55 s)
+    const n = AUD_ICE_NOTES[(Math.random() * AUD_ICE_NOTES.length) | 0] * p;
+    AUD_burst(v, 'white', 'highpass', 4200, 0, 0.7, t, 0.025, 0.55, 0.0003);             // impact crack
+    AUD_ring(v, t, n, 0.24, 0.55, AUD_GLASS);
+    AUD_ring(v, t + 0.015, n * 1.5, 0.1, 0.35, AUD_GLINT);
+    for (let i = 0; i < 4; i++) {                                                        // splinters
+      AUD_burst(v, 'white', 'highpass', 5000 + Math.random() * 3000, 0, 0.9, t + 0.02 + Math.random() * 0.12,
+        0.006 + Math.random() * 0.008, 0.12 + Math.random() * 0.12, 0.0003);
+    }
+    AUD_thump(v, t, 180 * p, 100 * p, 0.06, 0.2);
+  },
+
+  spell_shield(v, t, p) {                         // frost shield: crystal shimmer, ice forming around you (~1.3 s)
+    for (let i = 0; i < 4; i++) {                                                        // rising open-fifth chord
+      const s = t + i * 0.06, f = AUD_SHIELD_NOTES[i] * p;
+      const g = AUD_gain(v, 0);
+      AUD_swell(g.gain, s, 0.25, 0.12 / (1 + i * 0.3), 0.35, 0.7);
+      const trem = AUD_gain(v, 0.65, g);
+      AUD_lfo(v, 'sine', 7 + i * 2.3, 0.35, trem.gain, s, 1.35);
+      const o = AUD_src(v, i & 1 ? 'triangle' : 'sine', f * 0.94, s, 1.35, trem);
+      AUD_sweep(v, o.frequency, f, s + 0.25);
+      o.detune.value = (Math.random() - 0.5) * 12;
+    }
+    for (let i = 0; i < 8; i++) {                                                        // glints on the surface
+      AUD_ring(v, t + 0.1 + Math.random() * 0.9, AUD_SPARK_NOTES[(Math.random() * 5) | 0] * p,
+        0.03 + Math.random() * 0.04, 0.45, AUD_GLINT);
+    }
+    for (let i = 0; i < 5; i++) {                                                        // ice crystallising
+      AUD_burst(v, 'white', 'highpass', 4500 + Math.random() * 3000, 0, 0.9, t + i * 0.05 + Math.random() * 0.04,
+        0.008 + Math.random() * 0.01, 0.22 - i * 0.03, 0.0003);
+    }
+    const f = AUD_burst(v, 'white', 'bandpass', 3000 * p, 0, 3, t, 1.1, 0.09, 0.4);     // frosty air
+    AUD_sweep(v, f.frequency, 7000 * p, t + 1.1);
+    const h = AUD_gain(v, 0);
+    AUD_swell(h.gain, t, 0.2, 0.12, 0.45, 0.6);
+    AUD_src(v, 'sine', 196 * p, t, 1.3, h);                                              // low hum of the ward
+  },
+
+  shield_break(v, t, p) {                        // frost shield shatters like glass (~0.9 s)
+    AUD_burst(v, 'white', null, 0, 0, 0, t, 0.03, 0.7, 0.0002);
+    AUD_burst(v, 'white', 'highpass', 3500, 0, 0.7, t, 0.25, 0.5, 0.0005);
+    const f = AUD_burst(v, 'white', 'bandpass', 6000 * p, 0, 1.2, t, 0.5, 0.3, 0.002);
+    AUD_sweep(v, f.frequency, 2500 * p, t + 0.5);
+    AUD_thump(v, t, 150 * p, 60 * p, 0.25, 0.6);
+    for (let i = 0; i < 14; i++) {                                                       // shards raining down
+      const s = t + 0.005 + Math.pow(Math.random(), 1.6) * 0.6;
+      const fr = (2000 + Math.random() * 1800) * p, g = 0.05 + Math.random() * 0.07;
+      AUD_ring(v, s, fr, g, 0.12 + Math.random() * 0.22, AUD_GLASS);
+      AUD_burst(v, 'white', 'highpass', 5000 + Math.random() * 3000, 0, 0.9, s, 0.006, g * 2.5, 0.0002);
+    }
+  },
+
+  spell_blizzard(v, t, p) {                       // Niflheim's wrath: howling wind with ice rattling in it (~5 s)
+    const d = 5.0;
+    const g = AUD_gain(v, 0);
+    AUD_swell(g.gain, t, 0.8, 1.0, d - 2.0, 1.2);
+    for (let k = 0; k < 2; k++) {                                                        // two howling resonances
+      const fc = (k ? 760 : 480) * p;
+      const bp = AUD_filter(v, 'bandpass', fc, k ? 7 : 9, AUD_gain(v, k ? 0.55 : 0.9, g));
+      AUD_lfo(v, 'sine', 0.23 + k * 0.17, fc * 0.3, bp.frequency, t, d);
+      AUD_noiseSrc(v, 'pink', t, d, bp);
+    }
+    const gust = AUD_gain(v, 0.6, g);                                                    // the body of the storm
+    AUD_lfo(v, 'sine', 0.6, 0.3, gust.gain, t, d);
+    AUD_lfo(v, 'sine', 1.45, 0.12, gust.gain, t, d);
+    AUD_noiseSrc(v, 'pink', t, d, AUD_filter(v, 'lowpass', 900 * p, 0.7, AUD_gain(v, 0.45, gust)));
+    AUD_noiseSrc(v, 'white', t, d, AUD_filter(v, 'highpass', 4500, 0.7, AUD_gain(v, 0.05, gust)));   // blown snow
+    for (let i = 0; i < 16; i++) {                                                       // ice pellets
+      AUD_burst(v, 'white', 'highpass', 4000 + Math.random() * 4000, 0, 0.9, t + 0.3 + Math.random() * (d - 0.8),
+        0.006 + Math.random() * 0.01, 0.06 + Math.random() * 0.1, 0.0003);
+    }
+    AUD_ring(v, t + 0.05, 1567.98 * p, 0.08, 0.6, AUD_CHIME);
+  },
+
+  spell_avatar(v, t, p) {                         // glacier avatar: deep ice crack, then a choir swells (~2.8 s)
+    AUD_burst(v, 'white', null, 0, 0, 0, t, 0.04, 0.75, 0.0003);
+    AUD_burst(v, 'white', 'highpass', 2000, 0, 0.7, t, 0.15, 0.45, 0.0005);
+    for (let i = 0; i < 6; i++) {                                                        // the crack runs through the ice
+      AUD_burst(v, 'white', 'bandpass', 2000 + Math.random() * 5000, 0, 1.5, t + 0.01 + i * 0.03 + Math.random() * 0.02,
+        0.025, 0.45 - i * 0.05, 0.0005);
+    }
+    AUD_thump(v, t, 80 * p, 30 * p, 0.9, 0.9);
+    AUD_tone(v, 'sine', 55 * p, 41 * p, t, 1.6, 0.45, 0.01);                              // the glacier groans
+    const ge = AUD_gain(v, 0);
+    AUD_swell(ge.gain, t + 0.02, 0.04, 1.3, 0.35, 0.25);
+    const gb = AUD_filter(v, 'bandpass', 600 * p, 5, ge);
+    const o = AUD_src(v, 'sawtooth', 40 * p, t + 0.02, 0.66, gb);
+    AUD_sweep(v, o.frequency, 28 * p, t + 0.66);
+    AUD_lfo(v, 'triangle', 6.1, 4, o.frequency, t + 0.02, 0.64);
+    for (let i = 0; i < 4; i++) {                                                        // the choir
+      const s = t + 0.35 + i * 0.07, f0 = AUD_CHOIR_NOTES[i] * p;
+      const x = AUD_vox(v, s, 2.4, 'sawtooth', f0, AUD_CHOIR_FORM, 0, 0);
+      x.o.detune.value = (Math.random() - 0.5) * 10;
+      AUD_lfo(v, 'sine', 4.8 + i * 0.35, f0 * 0.012, x.o.frequency, s + 0.4, 2.0);
+      AUD_swell(x.env, s, 0.6, 0.85 / (1 + i * 0.15), 0.85, 0.9);
+    }
+    for (let i = 0; i < 6; i++) {
+      AUD_ring(v, t + 0.4 + Math.random() * 1.6, AUD_SPARK_NOTES[(Math.random() * 5) | 0] * p,
+        0.03 + Math.random() * 0.04, 0.6, AUD_GLINT);
+    }
+    const a = AUD_burst(v, 'white', 'bandpass', 2500 * p, 0, 3, t + 0.3, 2.0, 0.07, 0.8); // cold breath
+    AUD_sweep(v, a.frequency, 6000 * p, t + 2.3);
+  },
+
+  spell_heal(v, t, p) {                           // Freyja's runes: a rising harp run (~1.5 s)
+    for (let i = 0; i < AUD_HEAL_NOTES.length; i++) {
+      const s = t + i * 0.055, f = AUD_HEAL_NOTES[i] * p;
+      AUD_tone(v, 'triangle', f, 0, s, 1.1 - i * 0.06, 0.15, 0.002);
+      AUD_tone(v, 'sine', f * 2, 0, s, 0.5, 0.045, 0.002);
+      AUD_burst(v, 'white', 'bandpass', f * 4, 0, 3, s, 0.012, 0.05, 0.0005);            // the pluck
+    }
+    const sh = AUD_burst(v, 'white', 'bandpass', 3000 * p, 0, 3, t + 0.2, 1.2, 0.05, 0.5);   // shimmer
+    AUD_sweep(v, sh.frequency, 8000 * p, t + 1.4);
+    const pad = AUD_gain(v, 0);
+    AUD_swell(pad.gain, t, 0.3, 0.12, 0.4, 0.8);
+    AUD_src(v, 'sine', 146.83 * p, t, 1.5, pad);
+    AUD_src(v, 'sine', 220 * p, t, 1.5, AUD_gain(v, 0.5, pad));
+  },
+
+  spell_thorns(v, t, p) {                         // thorn aura: branches creak and grow, leaves rustle (~1.1 s)
+    const d = 0.8;
+    const env = AUD_gain(v, 0);
+    AUD_swell(env.gain, t, 0.1, 1.4, 0.4, 0.25);
+    const bp = AUD_filter(v, 'bandpass', 260 * p, 6, env);
+    bp.frequency.setValueAtTime(AUD_hz(v, 260 * p), t);
+    AUD_sweep(v, bp.frequency, 480 * p, t + 0.4);
+    AUD_sweep(v, bp.frequency, 330 * p, t + d);
+    const bp2 = AUD_filter(v, 'bandpass', 900 * p, 5, AUD_gain(v, 0.3, env));
+    const o = AUD_src(v, 'sawtooth', 28 * p, t, d, bp);
+    o.connect(bp2);
+    AUD_sweep(v, o.frequency, 47 * p, t + 0.4);
+    AUD_sweep(v, o.frequency, 33 * p, t + d);
+    AUD_lfo(v, 'triangle', 6.1, 5, o.frequency, t, d);                                  // stick-slip of living wood
+    AUD_burst(v, 'pink', 'bandpass', 3500, 0, 0.8, t, 0.95, 0.12, 0.25);                // leaves
+    for (let i = 0; i < 10; i++) {
+      AUD_burst(v, 'pink', 'bandpass', 2500 + Math.random() * 3500, 0, 1.2, t + 0.05 + Math.random() * 0.8,
+        0.04 + Math.random() * 0.06, 0.12 + Math.random() * 0.14, 0.01);
+    }
+    for (let i = 0; i < 3; i++) {                                                        // thorns snapping out
+      AUD_burst(v, 'white', 'bandpass', (2000 + Math.random() * 1500) * p, 0, 3, t + 0.15 + i * 0.27 + Math.random() * 0.05,
+        0.015, 0.4, 0.0003);
+    }
+    AUD_tone(v, 'sine', 90 * p, 130 * p, t, 0.8, 0.15, 0.2);                             // the growth
+  },
+
+  spell_wolves(v, t, p) {                         // spirit wolves: two ghostly howls over a cold shimmer (~3.2 s)
+    AUD_howl(v, t, p, 2.8);
+    AUD_howl(v, t + 0.35, p * 1.19, 2.5);
+    for (let i = 0; i < AUD_SPIRIT_NOTES.length; i++) {
+      const s = t + 0.1 + i * 0.12;
+      const g = AUD_gain(v, 0);
+      AUD_swell(g.gain, s, 0.5, 0.06 / (1 + i * 0.3), 1.2, 1.0);
+      const trem = AUD_gain(v, 0.6, g);
+      AUD_lfo(v, 'sine', 5.5 + i * 1.7, 0.4, trem.gain, s, 2.8);
+      AUD_src(v, 'sine', AUD_SPIRIT_NOTES[i] * p, s, 2.8, trem);
+    }
+    const a = AUD_burst(v, 'white', 'bandpass', 1200 * p, 0, 2, t, 1.8, 0.06, 0.6);       // ghost breath
+    AUD_sweep(v, a.frequency, 4000 * p, t + 1.8);
+  },
+
+  spell_ravens(v, t, p) {                         // Odin's ravens: caws and beating wings (~2.2 s)
+    for (let i = 0; i < 5; i++) {
+      const s = t + 0.1 + i * 0.32 + Math.random() * 0.12, d = 0.16 + Math.random() * 0.08;
+      const f = (720 + Math.random() * 180) * p;
+      const x = AUD_vox(v, s, d, 'sawtooth', f, AUD_CAW_FORM, 61 + Math.random() * 20, 0.85);
+      AUD_sweep(v, x.o.frequency, f * 0.78, s + d);
+      AUD_swell(x.env, s, 0.015, 1.6 * (1 - i * 0.08), d * 0.4, d * 0.5);
+    }
+    for (let i = 0; i < 9; i++) {                                                        // wing beats
+      const s = t + i * 0.17 + Math.random() * 0.03, g = 1 - i * 0.07;
+      AUD_burst(v, 'pink', 'bandpass', (500 + Math.random() * 300) * p, 250 * p, 0.9, s, 0.13, 0.35 * g, 0.03);
+      AUD_tone(v, 'sine', 120 * p, 70 * p, s, 0.08, 0.1 * g, 0.01);
+    }
+    for (let i = 0; i < AUD_SPIRIT_NOTES.length; i++) {                                  // the Valkyrie shimmer
+      const g = AUD_gain(v, 0);
+      AUD_swell(g.gain, t + i * 0.1, 0.4, 0.045, 0.9, 0.8);
+      AUD_src(v, 'triangle', AUD_SPIRIT_NOTES[i] * 0.75 * p, t + i * 0.1, 2.1, g);
+    }
+    AUD_ring(v, t + 0.05, 1174.66 * p, 0.07, 0.8, AUD_CHIME);
+  },
+
+  superconduct(v, t, p) {                         // frost meets lightning: electric crack + bursting glass (~1.1 s)
+    AUD_burst(v, 'white', null, 0, 0, 0, t, 0.05, 0.85, 0.0002);
+    AUD_burst(v, 'white', 'highpass', 2500, 0, 0.7, t, 0.14, 0.6, 0.0005);
+    for (let i = 0; i < 5; i++) {
+      AUD_burst(v, 'white', 'bandpass', 1500 + Math.random() * 3500, 0, 1.5, t + i * 0.018 + Math.random() * 0.012,
+        0.03, 0.5 - i * 0.07, 0.0003);
+    }
+    const e = AUD_gain(v, 0);                                                            // buzzing arc
+    AUD_env(e.gain, t, 0.002, 0.4, 0.38);
+    const am = AUD_gain(v, 0.5, e);
+    AUD_lfo(v, 'square', 83 * p, 0.5, am.gain, t, 0.38);
+    const bp = AUD_filter(v, 'bandpass', 3000 * p, 1.4, am);
+    bp.frequency.setValueAtTime(AUD_hz(v, 3000 * p), t);
+    AUD_sweep(v, bp.frequency, 800 * p, t + 0.36);
+    AUD_src(v, 'sawtooth', 140 * p, t, 0.38, bp);
+    AUD_thump(v, t, 120 * p, 40 * p, 0.45, 0.8);                                         // concussion
+    AUD_burst(v, 'white', 'highpass', 4000, 0, 0.7, t + 0.04, 0.3, 0.35, 0.001);          // the glass bursts
+    for (let i = 0; i < 10; i++) {
+      const s = t + 0.04 + Math.pow(Math.random(), 1.5) * 0.55;
+      AUD_ring(v, s, (2000 + Math.random() * 1800) * p, 0.05 + Math.random() * 0.06, 0.12 + Math.random() * 0.2, AUD_GLASS);
+    }
+    AUD_ring(v, t + 0.05, 1567.98 * p, 0.14, 0.8, AUD_CHIME);
+  },
+
+  portal_hum(v, t, p) {                           // sealed rune portal: low throbbing drone (~2.6 s)
+    const d = 2.6;
+    const lp = AUD_filter(v, 'lowpass', 220 * p, 1.6);
+    lp.frequency.setValueAtTime(AUD_hz(v, 220 * p), t);
+    AUD_sweep(v, lp.frequency, 520 * p, t + 1.3);
+    AUD_sweep(v, lp.frequency, 240 * p, t + d);
+    const env = AUD_gain(v, 0, lp);
+    AUD_swell(env.gain, t, 0.7, 0.4, 0.9, 1.0);
+    const trem = AUD_gain(v, 0.8, env);                                                  // the seal pulses
+    AUD_lfo(v, 'sine', 3.3, 0.2, trem.gain, t, d);
+    AUD_src(v, 'sawtooth', 49 * p, t, d, AUD_gain(v, 0.6, trem));
+    AUD_src(v, 'sawtooth', 49.35 * p, t, d, AUD_gain(v, 0.5, trem));                     // slow beating
+    AUD_src(v, 'sawtooth', 73.5 * p, t, d, AUD_gain(v, 0.35, trem));
+    AUD_src(v, 'sine', 24.5 * p, t, d, AUD_gain(v, 0.8, trem));
+    for (let i = 0; i < AUD_PORTAL_NOTES.length; i++) {                                  // faint violet overtone
+      const g = AUD_gain(v, 0);
+      AUD_swell(g.gain, t + 0.3 + i * 0.2, 0.6, 0.03, 0.7, 0.8);
+      const tr = AUD_gain(v, 0.6, g);
+      AUD_lfo(v, 'sine', 4.1 + i * 1.3, 0.4, tr.gain, t, d);
+      AUD_src(v, 'sine', AUD_PORTAL_NOTES[i] * p, t + 0.3 + i * 0.2, d - 0.3 - i * 0.2, tr);
+    }
+    const a = AUD_burst(v, 'pink', 'bandpass', 300 * p, 0, 1.5, t, d, 0.08, 1.0);         // air drawn through the ring
+    AUD_sweep(v, a.frequency, 900 * p, t + d);
+  },
+
   // ── ambient wildlife (played by update(); extra names, also valid for play()) ────────────────
   farHowl(v, t, p) { AUD_howl(v, t, p, 3.1); },
 
@@ -1200,6 +1551,23 @@ const AUD_DEFS = {
   flame: AUD_def(0.6, 0.25, 0.05, 0.1, 0.15, 0),
   parchment: AUD_def(0.8, 0.12, 0, 0.08, 0.1, 1),
   travel: AUD_def(0.7, 0.5, 0.35, 0.02, 0.04, 2),
+  // v5: rune magic (§22.17)
+  spell_bolt: AUD_def(2.2, 0.08, 0.2, 0.06, 0.08, 1, 1.2),
+  spell_chain: AUD_def(2.2, 0.2, 0.25, 0.04, 0.06, 1, 1.2),
+  spell_nova: AUD_def(0.9, 0.3, 0.4, 0.04, 0.05, 2, 1.6),
+  spell_storm: AUD_def(0.85, 1.0, 0.6, 0.03, 0.04, 2, 2.0),
+  spell_lance: AUD_def(1.6, 0.1, 0.15, 0.06, 0.08, 1),
+  ice_hit: AUD_def(0.8, 0.1, 0.2, 0.08, 0.1, 1),
+  spell_shield: AUD_def(0.6, 0.3, 0.4, 0.02, 0.04, 1),
+  shield_break: AUD_def(1.15, 0.2, 0.35, 0.05, 0.06, 2, 1.2),
+  spell_blizzard: AUD_def(0.65, 1.0, 0.45, 0.03, 0.04, 1, 1.6),
+  spell_avatar: AUD_def(0.85, 1.0, 0.6, 0.01, 0.03, 2, 1.6),
+  spell_heal: AUD_def(0.65, 0.3, 0.45, 0.01, 0.04, 1),
+  spell_thorns: AUD_def(0.7, 0.3, 0.2, 0.05, 0.06, 1),
+  spell_wolves: AUD_def(0.22, 1.0, 0.6, 0.03, 0.04, 2, 2.0),
+  spell_ravens: AUD_def(0.6, 1.0, 0.45, 0.04, 0.05, 2, 1.4),
+  superconduct: AUD_def(1.25, 0.15, 0.45, 0.04, 0.05, 2, 1.6),
+  portal_hum: AUD_def(0.2, 1.0, 0.4, 0.02, 0.04, 0),
   farHowl: AUD_def(0.7, 2.0, 0.9, 0.08, 0.1, 0, 2.2),
   owl: AUD_def(0.6, 2.0, 0.4, 0.05, 0.1, 0),
   raven: AUD_def(0.5, 2.0, 0.3, 0.08, 0.1, 0),

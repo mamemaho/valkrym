@@ -2,6 +2,7 @@
 // treasure chest, alpha beast, save / load round trip of wallet, buffs, quests, chests and the rumour.
 adv(1);
 const W = G.world, V = W.village, C = G.craft, B = G.building, CR = G.creatures;
+W.chestGuards = false;                             // v5 (§22.13): no rune guards rise at the chests opened here
 const label = () => (P.interactTarget && P.interactTarget.label) || '';
 const pier = Array.isArray(V.pier) ? V.pier[0] : V.pier;
 const toward = (x, z) => { const a = Math.atan2(x - P.pos.x, z - P.pos.z); P.camYaw = a; P.yaw = a; };

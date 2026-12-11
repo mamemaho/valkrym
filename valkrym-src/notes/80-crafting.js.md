@@ -97,3 +97,15 @@ Schwert 280, Kettenhemd 450, Frostbiss-Axt 700 + 6 Eisenbarren. Stable: saddles 
 No offer can be resold or handed in to a gather quest for more than it costs (a bundle never pays for itself).
 
 **Needs from others:** `99-loop.js` must call `craft.update(dt)` (buff timers; the quest re-check also works through events without it).
+
+## v5 – Runenmagie (contract §22.15)
+- Inn: `{ give: { mana_mead: 1 }, price: 45 }` right after `skald_stew` (offer id `mana_mead`, name / desc from `ITEMS.mana_mead`; dropped
+  like every offer if core does not know the item).
+- Buff `CRF_BUFFS.mana` exactly as the contract („Runenfluss“, `buff_mana`, 180 s, `melee 1`, `drain 1`, desc „+50 % Mana-Regeneration“,
+  start „Runenfluss: Dein Mana kehrt 50 % schneller zurück.“ — `applyBuff` appends „ (3:00)“ like for the other buffs — end „Der Runenfluss
+  verebbt.“). `CRF_BUFF_IDS = ['berserker', 'skald', 'mana']`; `buffs` / `_buffTotal` / rows / `activeBuffs()` / save `buffs.mana {left,total}`
+  follow automatically; old saves without `buffs.mana` → 0. The +50 % itself is applied by 65-magic (`G.craft.hasBuff('mana')` →
+  `MAGIC.MANA_BUFF`); `meleeBuffMult` / `survivalDrainMult` ignore it. The player's existing `it.buff` path calls `applyBuff('mana', 180)`.
+- Level-up notify: „+1 Attributspunkt · +5 Engrammpunkte · +1 Talentpunkt“ / „+3 Attributspunkte · +13 Engrammpunkte · +3 Talentpunkte“
+  (talent points gained = levels gained; 65-magic derives the real count as `level − 1`). Engram points stay plural (always ≥ 3).
+- Respec uses the existing `canAfford(n)` / `spendSilver(n)`; no other crafting change.

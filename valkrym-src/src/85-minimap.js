@@ -1179,6 +1179,12 @@ const MAP_WM_HALO = 'rgba(244,230,196,0.82)';
 const MAP_WM_FONT = 'Georgia, "Times New Roman", "DejaVu Serif", serif';
 const MAP_COL_ALTAR = '#c49aff';
 const MAP_COL_ALTAR_STONE = '#4a3a5c';
+// v5 (§22.16): the sealed rune portal + Runen-Gelehrter — one small rune-ring glyph set into the village emblem
+const MAP_COL_PORTAL = '#b48cff';       // violet ring (the portal's keystones)
+const MAP_COL_PORTAL_FACE = '#2a1840';  // sealed surface
+const MAP_COL_PORTAL_CORE = '#7fd0ff';  // blue swirl
+const MAP_COL_PORTAL_KEY = '#e2c8ff';   // rune keystones
+const MAP_PORTAL_R = 3.3;               // outer (ink) radius of the glyph at k = 1
 const MAP_POP = (() => { const t = new Uint8Array(256); for (let i = 1; i < 256; i++) t[i] = (i & 1) + t[i >> 1]; return t; })();
 const MAP_WM_WORDS = ['valkrym', 'nordmeer', 'fjordland', 'sagaheim', 'kattegat'];
 
@@ -1578,6 +1584,32 @@ function MAP_altarGlyph(ctx) {
   ctx.stroke();
 }
 
+// v5 (§22.16): rune-ring glyph of the sealed portal (stone ring, violet runes, blue swirl), centred at (x, y), scale k,
+// spin = angle of the swirl. Allocation-free; leaves globalAlpha untouched.
+function MAP_portalGlyph(ctx, x, y, k, spin) {
+  ctx.beginPath(); ctx.arc(x, y, MAP_PORTAL_R * k, 0, MAP_TAU);
+  ctx.fillStyle = MAP_INK; ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, 2.6 * k, 0, MAP_TAU);
+  ctx.fillStyle = MAP_COL_PORTAL_FACE; ctx.fill();
+  ctx.lineWidth = 0.95 * k;
+  ctx.strokeStyle = MAP_COL_PORTAL;
+  ctx.beginPath(); ctx.arc(x, y, 2.2 * k, 0, MAP_TAU); ctx.stroke();
+  // the sealed swirl
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 0.7 * k;
+  ctx.strokeStyle = MAP_COL_PORTAL_CORE;
+  ctx.beginPath(); ctx.arc(x, y, 1.15 * k, spin, spin + 4.3); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, 0.35 * k, 0, MAP_TAU);
+  ctx.fillStyle = MAP_COL_PORTAL_CORE; ctx.fill();
+  // four rune keystones on the ring (N, O, S, W)
+  ctx.fillStyle = MAP_COL_PORTAL_KEY;
+  const h = 0.42 * k, r = 2.2 * k;
+  ctx.fillRect(x - h, y - r - h, h * 2, h * 2);
+  ctx.fillRect(x - h, y + r - h, h * 2, h * 2);
+  ctx.fillRect(x - r - h, y - h, h * 2, h * 2);
+  ctx.fillRect(x + r - h, y - h, h * 2, h * 2);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // MinimapRenderer
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1605,7 +1637,7 @@ class MinimapRenderer {
     this._cvW = 0; this._cvH = 0;       // backing-store size the frame / sprites were built for
     this._fitT = 0;
     this._fitLocked = false;
-    this._glowFire = null; this._glowRed = null; this._glowBlue = null; this._glowGold = null; this._cone = null;
+    this._glowFire = null; this._glowRed = null; this._glowBlue = null; this._glowGold = null; this._glowViolet = null; this._cone = null;
     this._lastX = 0; this._lastZ = 0; this._lastYaw = 0; this._lastCam = 0;
     this._rimLeft = 0;
     this._rimAng = new Float32Array(MAP_RIM_MAX);        // directions of the rim arrows placed this frame
@@ -1689,6 +1721,7 @@ class MinimapRenderer {
     this._glowBlue = MAP_glowSprite(s, 9, 90, 190, 255, 0.85);
     this._glowGold = MAP_glowSprite(s, 10, 255, 214, 110, 0.8);
     this._glowEmber = MAP_glowSprite(s, 11, 255, 96, 30, 0.95);
+    this._glowViolet = MAP_glowSprite(s, 9, 186, 120, 255, 0.85);   // v5: rune portal glyph
     this._cone = MAP_coneSprite(s, MAP_CONE_LEN, 0.56);
     this._dirty = true;
   }
@@ -2193,7 +2226,31 @@ class MinimapRenderer {
     ctx.globalAlpha = a;
     if (t > 0.02) MAP_pointer(ctx, x, y, this._vilUx, this._vilUy, MAP_VIL_R * sc, t, MAP_COL_VILLAGE);
     MAP_villageBadge(ctx, x, y, sc, a, (time * 0.9) % MAP_TAU);
+    // v5 (§22.16): the rune portal's glyph while the village itself is on the chart (emblem not clamped to the rim)
+    if (t <= 0.02) this._drawPortal(ctx, v, px, pz, k, x, y, a, time);
     ctx.globalAlpha = 1;
+  }
+
+  // v5 (§22.16): rune-ring glyph of the sealed portal at its true spot; under the emblem it moves out to the emblem's
+  // rim along its true bearing (zoomed out the portal lies inside the badge). (ex, ey) = emblem centre, a = its alpha.
+  _drawPortal(ctx, v, px, pz, k, ex, ey, a, time) {
+    const po = v ? v.portal : null;
+    if (!po || !Number.isFinite(po.x) || !Number.isFinite(po.z)) return;
+    const C = MAP_C, kg = 0.95;
+    let mx = C + (po.x - px) * k, my = C + (po.z - pz) * k;
+    const dx = mx - ex, dy = my - ey, dd = Math.sqrt(dx * dx + dy * dy), rim = MAP_VIL_R + 0.75 + MAP_PORTAL_R * kg * 0.7;
+    if (!(dd >= rim)) {
+      const ux = dd > 0.3 ? dx / dd : 0.83, uy = dd > 0.3 ? dy / dd : -0.55;
+      mx = ex + ux * rim; my = ey + uy * rim;
+    }
+    const lim = MAP_R_IN - 3.5;
+    const dp = Math.sqrt((mx - C) * (mx - C) + (my - C) * (my - C));
+    if (!(dp <= lim)) return;
+    let fa = (lim - dp) / 5; fa = fa > 1 ? 1 : fa;
+    ctx.globalAlpha = a * fa * (0.5 + 0.2 * Math.sin(time * 2.1 + 1.1));
+    ctx.drawImage(this._glowViolet || this._glowGold, mx - 6.5, my - 6.5, 13, 13);
+    ctx.globalAlpha = a * fa;
+    MAP_portalGlyph(ctx, mx, my, kg, (time * 1.6) % MAP_TAU);
   }
 
   // v2 – Kattegat: the alpha beast of the current rumour — ember glow, red and gold rings, skull (placed by _placeBadges).
@@ -2236,6 +2293,7 @@ class MinimapRenderer {
       const def = c.def || CREATURE_DEFS[c.species];
       const big = def ? (def.radius > 1.5 ? 1.5 : (def.radius > 0.9 ? 0.9 : (def.radius > 0.7 ? 0.45 : 0))) : 0;
       if (c.tamed) {
+        if (c.transient) continue;                        // v5: spirit wolves (transient summons) get no companion dot
         const dm = Math.sqrt(d2), dp = dm * k;
         if (dp <= edge - 2) {
           const mx = C + dx * k, my = C + dz * k;
@@ -2997,7 +3055,7 @@ class MinimapRenderer {
       const EL = typeof ELEMENTALS !== 'undefined' ? ELEMENTALS : null;
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
-        if (!c || !c.tamed || c.alive === false || c.state === 'dead' || !c.pos || !fin(c.pos.x) || !fin(c.pos.z)) continue;
+        if (!c || !c.tamed || c.transient || c.alive === false || c.state === 'dead' || !c.pos || !fin(c.pos.x) || !fin(c.pos.z)) continue;
         nudge(this._wmX(c.pos.x), this._wmY(c.pos.z));
         const mx = nx, my = ny;
         const form = c.elem && EL ? EL[c.species] : null;
@@ -3029,6 +3087,20 @@ class MinimapRenderer {
       MAP_villageBadge(ctx, 0, 0, 1, 1, -0.9);
       ctx.restore();
       ctx.globalAlpha = 1;
+      // v5 (§22.16): Runen-Gelehrter + sealed rune portal — one rune-ring glyph set into the emblem (inner edge of the
+      // face, along the portal's true bearing); two POIs (no travel) at the drawn spot
+      const po = v.portal, sch = v.scholar;
+      const poOk = !!po && fin(po.x) && fin(po.z), schOk = !!sch && fin(sch.x) && fin(sch.z);
+      if (poOk || schOk) {
+        const ox = poOk ? po.x : sch.x, oz = poOk ? po.z : sch.z;
+        const dx = ox - v.x, dz = oz - v.z, d = Math.sqrt(dx * dx + dz * dz);
+        const ux = d > 0.5 ? dx / d : 0.83, uy = d > 0.5 ? dz / d : -0.55;
+        const sk = g * 1.55, gx = mx + ux * 5.5 * sk, gy = my + uy * 5.5 * sk;
+        glow(gl.violet, gx, gy, 7 * g, 0.7);
+        MAP_portalGlyph(ctx, gx, gy, 0.82 * sk, -0.6);
+        if (schOk) { const p = add('scholar', 'scholar', sch.x, sch.z, 'Runen-Gelehrter', null); p.cx = gx / ratio; p.cy = gy / ratio; }
+        if (poOk) { const p = add('portal', 'portal', po.x, po.z, 'Runenportal (versiegelt)', null); p.cx = gx / ratio; p.cy = gy / ratio; }
+      }
       if (altar && fin(altar.x) && fin(altar.z)) {
         // the altar stands inside the outpost: under the badge it moves out to the badge's rim (true bearing)
         let ax = this._wmX(altar.x), ay = this._wmY(altar.z);

@@ -349,3 +349,76 @@ v4 final fix round:
   into the live animal's pack / the kept spirit record; currency → `G.craft.addCurrency`. Only edited / imported saves hit this.
 - `_purgeRefs`: a removed tamed creature (dismissed elemental) leaves `'player'` as the burn source of the creatures it set alight, so
   ember kills keep counting for the owner.
+
+
+## v5 – Runenmagie hooks (CONTRACT §22.12) — AS BUILT
+
+**Chill** (`Creature.chillT`, not saved): `applyStatus(c, 'chill', { t })` → `chillT = max(chillT, t)` (wild, alive only — tamed /
+transient / dead refused like slow and burn). Ticked in the shared timer block next to `slowT` (LOD step, also unconscious). One
+`_tint` flag: the frost tint is on while `slowT > 0 || chillT > 0`; `_endSlow` keeps it while chilled; the chill tick removes it
+when no slow is left. Chill does not slow. `hasStatus(c, 'slow'|'burn'|'chill')` (alive only), `clearStatus(c, kind) -> bool`
+(consumes; untints when nothing frosty is left; also works for 'slow' / 'burn'), `_clearStatus` clears chill too.
+
+**heal(c, n, opts) -> healed**: alive tamed creatures (spirit wolves included; not wild, not one queued for banish / vanish), capped
+at `maxHp`; green „+n“ float (`#8fdc7a`) only when ≥ 1 hp was restored and `opts.float !== false`.
+
+**Seelenstärke**: `setLevel` multiplies an elemental's `maxHp` by `G.magic.elemHpMult()` (next to `hpMult`), `dmgValue()` by
+`G.magic.elemDmgMult()`; `_restoreSpirit` uses the same formula. Both through `CRT_magicMult(fn)` (1 when `G.magic` / the
+method is missing, throws or returns nonsense). `'talentsChanged'` → `_refreshSoul(e)`: every live elemental re-runs
+`setLevel(level, false)`, hp keeps its share (emits `elementalsChanged` + `creaturesChanged` when a maximum changed). On
+`reason: 'load'` (65-magic loads after creatures, so the restore clamped hp against the old talents) the hp of the save
+(`c._loadHp`, kept by `_restore`) is re-applied instead of the ratio. Spirits in the realm take the new maximum on their next summon.
+
+**Spirit wolves** (`summonSpiritWolves(n, { life, level, power }) -> count`, `dismissSpiritWolves() -> count`, `spiritWolves()` =
+the live internal array): live ones fade first; n ≤ 6; each on a free `_summonSpot` (third arg `avoidN`: spots of the same summon
+are ≥ 1.6 m + 2·radius apart; fallback: at the player's heels if that is land), `spawn('wolf', x, z, { tamed: true, mode:
+'aggressive', name: 'Geisterwolf', level, transient: true, life, power })` — `transient` skips `_tamed`, `_reslot`, `_pickName`,
+saddle and `'creaturesChanged'`; `lifeT = life`, `spiritPower = clamp(power, 0.1, 10)` (maxHp × power, `dmgValue()` × power ×
+the usual beastmaster factor of tamed animals), look `Models.spiritLook(model, 0x9fffe0)` in `c._elemFx` (updated in the full-LOD
+path like an elemental look; disposed when the shrink ends), scale-in 0.5 s, summon fx 0x9fffe0 per wolf, sound `spell_wolves`
+once. Name tag in `#9fffe0`. Follow slots: `slot` = index at summon; behind-left / behind-right 2.5 m at ±0.8 rad (further pairs
+1.8 m behind), arrive 0.5 m / restart 1.4 m (the normal 3.4 m band let them idle in the camera lens); fetched to the player beyond
+60 m, and on `'playerTeleported'` (onto their slots). `lifeT` ticks in the timer block; `lifeT ≤ 0` or a lethal hit (result
+`{ killed: false, vanished: true }`) → `_queueVanish` (during the creature loop: `_banishQ` code 3, executed right after the loop;
+the wolf leaves `spiritWolves()` at once) → `_vanishSpirit`: removal like `_removeAt` + `_purgeRefs`, shrink + 'dismiss' fx
+(within 80 m) + a quiet `dismiss` sound — no corpse, loot, XP, notify or spirit record. `'playerDied'` dismisses them.
+Wild `_acquire` takes spirit wolves as prey like companions. Kills by a spirit wolf: loot into `G.inv` (overflow → the ridden
+mount's pack), player XP × 0.6 + beastmaster XP as a companion kill, the wolf itself never gains XP / levels.
+Transient guards: `serialize` (never saved), `_kill` (never a corpse: a direct `_kill` vanishes it; the tamed-death branch and the
+pack-return skip it), `getInteractable`, `mount`, `equipSaddle`, `setMode`, `rename`, `release`, `performRitual`, summon menu /
+`boundElementals` / `cycleMode` / `ritualCandidates` (not in `_tamed`), `_clear` (load: none restored).
+
+**Chest guards** `spawnGuards(x, z, { kind: 'wolves' | 'bear', n = 2, level }) -> Creature[]`: n wolves or n bears (n 1..6),
+level as given (else the usual random wild level), on land 5–9 m around (x, z) (not water, slope ≤ 0.9, not the safe zone,
+not inside a rock), facing outwards, `state 'idle'`, `guard = true`, one own pack with `guard = true` whose home is the chest.
+Guard packs behave like an alpha's ground: no drift, no recruits, not counted as population, never lead the night hunt. Not
+saved (a knocked-out guard is saved as an ordinary sleeping animal; tamed → `guard = false`). Extension: a living, wild, awake
+guard more than 300 m from the player fades silently (once per second) — they are no population.
+
+**Alpha rare loot**: `CRT_ALPHA.bear.rare` / `CRT_ALPHA.mammoth.rare` exactly as §22.12, rolled with `Math.random` in the alpha block
+of `_kill` (`_addDrop(…, false)`; min/max default 1), in the one aggregated loot notification. Never in `CREATURE_DEFS.drops`.
+
+**Deviations / notes**
+- `spawnGuards` kind `'bear'` spawns n bears (contract literal; the world passes 2–3). One bear would be the gentler reading.
+- `heal()` refuses wild animals (contract: "alive, tamed or transient").
+- Spirit wolves get `spiritPower` only (= `SPELLS.wolves.power × wolfPower × elemHp` from 65-magic, §22.8); `elemDmgMult` is not
+  applied on top (the contract formula has no elemDmg) — if Seelenstärke should also raise their damage, 65-magic can fold it
+  into `power` for damage or we add it here.
+- Test (private scratch scenario, 39/39): chill / tint / clear, heal, Seelenstärke ×1.3 + ratio + load, wolves (count, stats,
+  not tamed / not saved, no menu, vanish on lethal hit and after life, kill loot + XP, teleport, slots, playerDied), guards
+  (count, level, ring, pack, not saved), alpha rare loot with pinned rolls, normal bear no tome, light count, no console noise.
+  Regressions on the private build: smoke, g2, g5, g6 (one run: the timing-sensitive ember-trail burn check failed, passed on
+  rerun — 60-combat / test timing, not touched here), g7, 3, 4a, 4b, 7, v2, v3, r12, r13 (flaky once, passed on rerun), r16.
+
+### v5 fix pass
+- Spirit wolves are summoned front-right / front-left of the player first (`_summonSpot(…, front = true)`), so the summon runes play
+  in view instead of right in front of the camera; they then run to their heel slots. The vanish fx of a spirit wolf within 3.5 m of
+  the camera is skipped (sound still plays).
+
+### v5 final fix
+- Seelenstärke on spirit records: `_restoreSpirit` keeps the raw saved hp in `rec._loadHp` (creatures restore before magic, so the maximum is still
+  computed with the pre-load talents); `_refreshSoul` now walks `_spirits` too (`_spiritMaxHp(rec)`): on a load the saved hp is clamped to the new
+  maximum, otherwise the hp keeps its ratio. Learn / respec while banished updates the record's `maxHp` at once (companion / ritual panels).
+  `serialize` writes the raw hp while `_loadHp` is pending and never the field itself; `summonElemental` uses it too; the realm tick resolves a
+  leftover `_loadHp` (magic missing). Before: a level-5 wolf elemental with Seelenstärke 5 lost 262 → 202 hp on every session start.
+- Supraleiter immunity uses a field `_magSuperT` on wild creatures (written by 65-magic only; not saved).

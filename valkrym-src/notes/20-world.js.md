@@ -145,3 +145,59 @@ Written by the integrator: the world owner was interrupted before writing its no
   it decays linearly to 0 over 3 s (decay runs every frame, also beyond 150 m). Bad payloads are ignored. `deserialize` resets flare.
   Not a village fire (`village.fires` unchanged, 10 entries).
 - **Ground**: a worn spot (r 3.6) under the altar and a narrow footpath from the stone ring to its front in the village ground decal.
+
+## v5 – Runen-Gelehrter, Runenportal, Truhen (CONTRACT §22.13)
+- **Constants** (relative to the square `WLD_VX/VZ`): `WLD_PORTAL` rel (12, −8), yaw −0.983, r 2.6, w 4.0; `WLD_SCHOLAR` rel (12.7, −4.8),
+  yaw −1.206 (= portal-local (+3.0, +1.2)). Final values = candidate A of the contract, unchanged after the in-game check:
+  - `village.portal = { x: −88, y: 2.8, z: 361, yaw: −0.983, r: 2.6, w: 4.0 }` (front +Z local → quest stone).
+  - `village.scholar = { id: 'scholar', name: 'Eyvind Runenseher', title: 'Runen-Gelehrter', x: −87.3, y: 2.8, z: 364.2, yaw: −1.206 }`,
+    3.67 m from `village.travel`. Separate fields: **`village.npcs` stays 4** (v1 passes).
+  - Measured (private build, scratch scenario): clearance of the new solids from the centre lines: main road 2.8 m (half width 1.7),
+    smithy branch 3.1 m, stable branch 12.5 m, quest-stone ring path (r 5.6) 7.5 m. Nothing pushes on a 3.6 m ring around the portal
+    centre (except at the scholar). Routes walked with W: outside → land gate → travel spot → stone ring → smithy front → portal front →
+    left / back-left / back-right / right of the portal → behind the scholar → travel → harbour gate → back along the road → land gate.
+- **Solids**: the contract's fixed set (`WLD_PORTAL_SOLIDS`: posts at local (±2, 0) r 0.6, centre r 1.3), used with and without the
+  model (`_vilPortalSolids()`); the scholar `_addSolid(x, z, 0.45)`. Blockers come from `Models.createRunePortal().blockers` (if any).
+  The portal is its own object in the village group (never merged), built in try/catch; missing `createRunePortal` → no mesh, same solids.
+- **Scholar**: `Models.createVillager('scholar')` (try/catch; if it throws / returns no group — e.g. a half-finished model fragment —
+  `createVillager('inn')` stands in, so the solid is never invisible; a model without `update` gets a no-op); its record is pushed into
+  `_vil.npcs` (scene list), so the shared turn-to-player / talk animation runs. Nameplate `Models.createNameplate('Runen-Gelehrter',
+  'Eyvind Runenseher')` at y + 2.45, added to the village group; opacity from the **player's** horizontal distance (camera if no
+  player): 1 up to 24 m, linear fade to 0 at 30 m, hidden beyond (and while the village group is hidden). `setOpacity` is called only
+  when the value (quantised to 1/50) changes.
+- **Interaction** (village block of `getInteractable`): kind 9 scholar `d² ≤ 9.3`, |Δy| ≤ 1.6, `dist = max(0, d − 0.45)`, label
+  „[E] Eyvind Runenseher – Runen-Gelehrter“ → `G.ui.openScholar('respec')`; kind 10 portal: player in portal-local frame
+  `0.3 < lz < 4.2`, |lx| ≤ 2.2, |Δy| ≤ 2, `dist = max(0, d − 1.8)`, label „[E] Runenportal – Runen-Dungeons“ → sound `portal_hum`
+  (at the portal, y + 2) + `G.ui.openScholar('dungeons')`. Fallbacks without `openScholar` (notify info): „Eyvind Runenseher: „Die Runen
+  sprechen zu jenen, die zuhören. Komm wieder, wenn sie zu dir sprechen.““ / „Das Runenportal ist versiegelt – Portal-Schlüssel wird
+  geschmiedet.“ No prompt from behind the portal.
+- **Animation** (≤ 150 m block): `portal.update(dt, t, this._portalState)` with the reused `{ near, open: false }`, near = player within 14 m.
+- **Ground decal**: worn blob r 4.2 under the portal, a footpath from its front (local z 3.2) to the stone ring (z 8.9), a small
+  trodden spot at the scholar.
+- **Chests**: `_openTreasure` adds before `_lootFits`: `r() < 0.25` → `rune_tome`; `r() < 0.20` → `WLD_SOCKET_RUNES[floor(r()·3)]`;
+  `r() < 0.15` → `mana_mead` (an item missing in `ITEMS` is skipped, the rolls are always consumed). One aggregated notify as before.
+  `openedDay = this.day`. Chest records carry `openedDay` (−1 = unknown) and runtime-only `_guarded`.
+- **Slow tick** `_tickTreasures()` (inside the 0.5 s respawn tick of `_updateNodes`): an opened chest with `day ≥ openedDay + 2` closes
+  (`opened = false`, `_guarded = false`, lid animates shut over 4.5 s); a chest opened from outside without a day (−1) starts counting
+  today. Guards: `this.chestGuards` (runtime flag, default true, not saved) && `G.state.started` && player alive && `G.creatures.spawnGuards`
+  exists → for every unopened, unguarded chest within 30 m: `_guarded = true`, `spawnGuards(x, z, { kind: level < 6 || index even ?
+  'wolves' : 'bear', n: level ≥ 20 ? 3 : 2, level: clamp(level, 2, 40) })` (try/catch); the warn notify „Runenwächter erheben sich, um die
+  Truhe zu schützen!“ only when it returned ≥ 1 creature. `_guarded` is set even when the call returned nothing (no retry spam).
+- **Save**: `serialize().treasureDay = [id, day, …]` for opened chests; `deserialize` clears `openedDay`/`_guarded` first, restores the day
+  (clamped to ≤ the current day), a missing / non-finite day → current day.
+- Tests: `tests/village/v2.js` and `v3.js` set `G.world.chestGuards = false` at the top.
+- Not verified in game at the time of writing (30-models had not delivered `createRunePortal` / `createNameplate`, and its scholar
+  helpers were still undefined → the stand-in villager was used): portal mesh, blockers, nameplate fade, portal animation. The code paths
+  are guarded; the screenshots for the final look belong to g10/g11. The portal dais (0.25 m) is **not** walkable height in `getHeight`
+  (the contract does not ask for it; feet sink ≤ 0.25 m on the outer dais ring, the centre is solid anyway).
+- Note for test owners: chest 0 lies 58 m from the spawn point; any scenario that teleports within 30 m of an unopened chest (e.g.
+  tests/s7common.js reads runestone 0, whose chest is ≈ 2 m away) now raises 2 wolves (level 2) unless it sets
+  `G.world.chestGuards = false`.
+
+### v5 final fix
+- Chest guards no longer pile up: `spawnGuards`' result is kept on the chest (`c._guards`, runtime only); after a refill a new pack rises only when
+  none of the old guards is alive and still in `G.creatures.list` (`_chestGuardsAlive(c, r)` prunes the list).
+- Guarded chests are locked: while a living, conscious guard of the chest is within `WLD_CHEST_LOCK_R` = 30 m of it, `_openTreasure` refuses with
+  „Die Runenwächter lassen dich nicht an die Truhe!“ (warn + 'error'). Slay them or lure them away.
+- Prompt: within 1.6 m of Eyvind his prompt scores `dist` 0, so the portal's front box (which reaches past him) no longer wins there.
+- The world has 7 runestone chests (ids 0–6), not 8 (contract intro corrected).

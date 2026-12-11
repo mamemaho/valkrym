@@ -152,3 +152,31 @@ v4 final fix round:
   (`atan2(target − spot)`) instead of the requested yaw — the traveller looks at the bed / house and the camera behind him stays clear of its
   walls (beds travel with yaw 0). Exact arrivals (village travel point) keep the requested yaw. `_findTravelSpot` still has no line-of-sight
   check to the target (the contract asks only for a free standable spot within 8 m).
+
+## v5 – Mana, Mana-Met, cast animation, staff on the back (§22.11)
+- **Storage only:** `mana` (constructor 100). `maxMana()` → `G.magic.maxMana()` when it exists and returns a finite number in (0, 1e6)
+  (a throwing call – magic not initialised – counts as missing), else 100. Regen, costs and every formula stay in 65-magic.
+- `spendMana(n) -> bool`: false and unchanged when `mana < n`; `n ≤ 0` / NaN costs nothing and returns true.
+  `addMana(n) -> added`: clamps to [0, maxMana()], returns the real change (negative n drains; NaN → 0).
+  `update` (also on the title screen) runs `_clampMana()` first every frame: pending fill, NaN → 0, cap at `maxMana()`. No allocation.
+- **Save:** `serialize` writes `mana` rounded to 1 decimal (`v` stays 1). `deserialize`: finite → clamp [0, 2000]; missing / garbage → filled
+  to `maxMana()` and `_manaFill = true`, which fills again at the next `update` and in `_afterLoad` ('loaded') – by then `G.magic` (last in
+  `LOOP_LOAD_ORDER`) is restored, so the pool is the real one (v4 saves load with full mana). `_afterLoad` also caps with the real max.
+- **Respawn:** listener on `'playerRespawned'` → `_fillMana()` (same deferred fill). A save written dead → `respawn()` inside `deserialize` →
+  full mana.
+- **Mana-Met** (`_consumeSlot` food branch): `useful ||= it.mana > 0 && mana < maxMana() − 0.5`; the held-LMB auto-repeat skips any item with
+  `mana > 0` (one click per horn, like buffs); after hunger/thirst/hp `addMana(it.mana)`, then the existing `buff` path (`applyBuff`).
+  **Addition:** a mana item that is useless (no buff path, mana + thirst full) notifies „Dein Mana ist bereits voll.“ instead of „Du bist nicht durstig.“.
+- `castAnim(colorHex) -> bool`: only on foot (no mount / boat), alive, not rolling → `model.play('cast', 0.55)`, `model.castGlow(colorHex, 0.5)`
+  (each only if the model has it), `faceCamera(0.6)`; false otherwise. `faceCamera(t)`: `_faceCam = max(_faceCam, t)` – the body turns to
+  `camYaw` (rate 22) while `gameplay()` on foot.
+  **Deviation (internal):** the bow stance `aiming` no longer reads `_faceCam` but a new `_faceAim` timer set only by a successful attack
+  (same 0.55 s as before) – otherwise a spell cast with a bow selected would show the drawn-bow pose and slow walking to 70 % for 0.6 s.
+- **Staff on the model:** `refreshModelEquipment()` calls `model.setStaff(id | null)` (id = `G.magic.staff.id`, null while swimming) only when
+  the value changed (`_eqStaff`), and only if `model.setStaff` exists (older 30-models → nothing). `'staffChanged'` → `_eqDirty = true`;
+  entering / leaving water already sets it. The held-item rule is unchanged: a staff lying on the hotbar is not put in the hand
+  (equipping goes through `G.magic.equipStaff`, it is not a `player.equip` slot).
+- Verified (private build, scratch scenario, 35 checks, no G.magic yet → stub for the staff / max checks): spend/add/clamps, NaN guard,
+  serialize 1 decimal, deserialize finite / missing / garbage / > 2000 / negative, autosave carries `player.mana`, an autosave without it loads
+  full, respawn full, castAnim + faceCamera turn the body, refused while rolling, no bow aiming from a cast, staffChanged → `setStaff` once,
+  null on removal, throwing `maxMana` → 100. g4, g5, s1 pass (the only loop error was 20-world's unfinished `_tickTreasures`).

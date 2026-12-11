@@ -156,3 +156,46 @@ guarded (`typeof … === 'function'`), so a creatures module without v4 simply g
 
 v4 final fix round: the ember trail passes `'player'` as the burn source once its horse is no longer alive (dismissed / banished while
 patches still glow), so those burns still credit the owner instead of nobody.
+
+## v5 – Runenmagie (contract §22.10)
+
+New top-level names (all `CMB_`): `CMB_PAL_NATURE`, `CMB_SPELL_TEXT`, `CMB_SPELL_CRIT_TEXT`, `CMB_AIM_STEP`, `CMB_AIM_NODE_R`, `CMB_AIM_PAD`,
+`CMB_WAVE_DY`, `CMB_WAVE_MINH`. No new lights, no new pools, no per-call allocation (results go into caller-owned objects or reused
+objects of this system; option objects are only read). Every cross-module call is `typeof`-guarded; nothing here depends on 65-magic.
+
+- **Shared ray core `_castRay(o, d, s0, s1)`** (private): first hit along a unit ray for s ∈ [s0, s1] — wild creatures (alive, incl.
+  unconscious; never tamed, `transient` or the player's mount; the generous projectile body sphere `_bodyRadius/_bodyCenter`), solid
+  nodes (rock/iron spheres, tree/apple-tree trunks, as the arrows), terrain + sea (marched in 1.5 m steps with a node query per step,
+  6 bisections; a start below the surface = hit at s0; a terrain hit whose ground is below `WATER_LEVEL` is `'water'` with
+  `y = WATER_LEVEL`), built pieces `G.building.raycast(…, span, 0.03, 0)` and `G.world.raycastStatic`.
+- **`aimHit(maxDist, out) -> out`**: camera ray (`getAimOrigin/getAimDir`; falls back to chest height + `yaw` if missing / NaN). The
+  search starts 0.8 m beyond the player's projection on the ray (as `_aimPoint`) and ends `maxDist` metres past that projection.
+  **`out.dist` is measured along the ray from the player's projection** (≈ the distance from the player, not from the camera).
+  `'sky'` → the point at `maxDist`. Extension: `out.node` = the node hit (`kind 'node'`), else null. Without `out` a reused
+  internal object is returned (read immediately). `maxDist` is clamped to [0.1, 1000].
+- **`segmentHit(ox, oy, oz, ux, uy, uz, len, out) -> out | null`**: same target set, t ∈ [0, len], `dist` = t of the hit; the direction is
+  re-normalised defensively; NaN origin / zero direction / len ≤ 0 → null. Long segments are marched like the aim ray.
+- **`spellHit(c, dmg, opts) -> res`**: exactly as §22.10 (`G.creatures.damage(c, dmg, { torpor: 0, source: 'player', knockback, dirX, dirZ,
+  float: false })` with a reused options object; stun × 0.5 on alphas; number in the element colour, crit „<n>!“ `#ffb648`; sparks:
+  lightning `CMB_PAL_BOLT`, frost `_burstFrost`, nature `CMB_PAL_NATURE`). The number shown is the effective `res.amount` creatures
+  report. Missing / zero `dirX/dirZ` → direction away from the player. Returns a reused `{ killed, knockedOut, amount, banished, crit }`
+  (`amount` 0 and nothing happens for tamed / transient / dead creatures or without a damage API). Updates `lastHit` like melee hits.
+- **`shockwave(x, y, z, r, opts) -> hits`**: as §22.10 (body edge `d − rad ≤ r`, |dy| ≤ 6, falloff from the centre distance, knock along
+  the same falloff away from the centre; a victim exactly at the centre is pushed +Z). Free line from (x, y + 1, z) to the body
+  centre: `G.building.raycast(…, L, 0, 1.0)` — **deviation/detail**: free-standing pieces lower than 1 m (chests, beds, low furniture)
+  do not shelter (walls, palisades, doors, foundations, roofs do); and `G.world.raycastStatic`. A hit closer than `L − 0.05` blocks.
+  Victims get their number / sparks through `spellHit` (no ring / bolt FX — magic draws those). `minFall` clamped to [0, 1].
+- **`damagePlayer` hooks** (`G.magic` + `typeof` guarded; a non-finite hook result falls back to the unhooked value):
+  H1 `amount = G.magic.preHit(amount, source)` right after the invulnerable return (before the shield; the shield stamina cost uses
+  the reduced amount); H2 replaces the cap line: `armor = G.magic.armorMod(armor)` (defensively clamped to [0, 0.95]; without the
+  method `min(armor, 0.75)` as before); H3 `dmg = G.magic.absorbHit(dmg, source, dirX, dirZ)` right after `if (!(dmg > 0)) dmg = 0;`,
+  before the knockback (dirX/dirZ = unit direction from the player towards the attacker, 0/0 when unknown). The mounted branch and
+  every non-creature damage path (fall, hunger, cold, drowning go through `G.player.applyDamage` directly) bypass the hooks.
+  A fully absorbed hit still shoves the player (knockback) but plays no hurt sound / flash and returns 0.
+- `lightningShockwave` (thunder mammoth) is unchanged.
+
+### v5 final fix
+- `aimHit`: the camera-ray search still starts 0.8 m past the player, but built pieces (`G.building.raycast`, pad 0.03, minH 0) and
+  `G.world.raycastStatic` are now also tested on the line chest (player pos + 1.4) → hit point. Before, a wall the player stood against (its plane
+  ≈ 0.52 m from his centre) lay before the search start: bolt and chain struck a boar behind it for 62.8 / 76.3. The first structure on that line
+  wins (kind 'structure', `dist` = distance from the chest, creature / node null) when it is more than 0.15 m before the point.

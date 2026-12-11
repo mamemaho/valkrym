@@ -5,6 +5,7 @@
 //   r11 … r16 rfinal             regression scenarios   (prelude.js + regress/rcommon.js + regress/r<name>.js)
 //   v<name>                      village scenarios      (prelude.js + village/v<name>.js)
 //   g<name>                      gameplay scenarios     (prelude.js + gameplay/g<name>.js)
+//   <name>@<w>x<h>               any scenario at another viewport, e.g. g11@1024x640
 // One headless browser at a time. Prints one summary line per scenario; exit code 1 if anything failed.
 // Outputs: tests/out/<name>.full.js / .log, screenshots in tests/shots/ (both git-ignored).
 const fs = require('fs');
@@ -20,7 +21,14 @@ fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(SHOTS, { recursive: true });
 
 const read = (...p) => fs.readFileSync(path.join(T, ...p), 'utf8');
-const prelude = () => read('prelude.js').replace(/const SHOTS = '[^']*';/, 'const SHOTS = ' + JSON.stringify(SHOTS) + ';');
+// v5 (§22.19): keyAs(code, key, init) — like the prelude's key() (real DOM keydown → 1 step → keyup → 1 step), but with an
+// explicit KeyboardEvent.key, for the layout-aware spell keys: QWERTZ „Z“ = keyAs('KeyY', 'z'), QWERTY „Z“ = keyAs('KeyZ', 'z'),
+// QWERTZ „Y“ = keyAs('KeyZ', 'y'), Shift+Z = keyAs('KeyY', 'Z', { shiftKey: true }). Appended only if prelude.js has none.
+const KEYAS = "\nconst keyAs = (code, k, init) => { const ev = (type) => window.dispatchEvent(new KeyboardEvent(type, Object.assign({ code, key: k === undefined ? code.replace(/^Key|^Digit/, '').toLowerCase() : k, bubbles: true, cancelable: true }, init || {}))); ev('keydown'); step(1); ev('keyup'); step(1); };\n";
+const prelude = () => {
+  const src = read('prelude.js').replace(/const SHOTS = '[^']*';/, 'const SHOTS = ' + JSON.stringify(SHOTS) + ';');
+  return /\bkeyAs\b/.test(src) ? src : src + KEYAS;
+};
 
 function sourceFor(name) {
   if (name === '7') return prelude() + read('s7common.js') + read('s7.body.js');
@@ -34,20 +42,24 @@ const verbose = process.argv.includes('--verbose');
 const names = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 if (!names.length) { console.log('usage: node tests/local.cjs [--verbose] <name> ...'); process.exit(2); }
 let bad = 0;
-for (const name of names) {
+for (const arg of names) {
+  // optional viewport suffix: g11@1024x640 runs scenario g11 at 1024×640 (logs as g11@1024x640)
+  const vm = /^(.+)@(\d+)x(\d+)$/.exec(arg);
+  const name = vm ? vm[1] : arg, tag = vm ? arg.replace(/[^\w@.-]/g, '_') : name;
   const args = [SMOKE];
   if (process.env.VALKRYM_FILE) args.push('--file', path.resolve(process.env.VALKRYM_FILE));
+  if (vm) args.push('--w', vm[2], '--h', vm[3]);
   if (name === 'smoke') args.push('--seconds', '3');
   else {
-    const full = path.join(OUT, name + '.full.js');
+    const full = path.join(OUT, tag + '.full.js');
     fs.writeFileSync(full, sourceFor(name));
     args.push('--seconds', '1', '--eval', full);
   }
   const r = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const t = (r.stdout || '') + (r.stderr || '');
-  fs.writeFileSync(path.join(OUT, name + '.log'), t + '\nexit=' + r.status + '\n');
+  fs.writeFileSync(path.join(OUT, tag + '.log'), t + '\nexit=' + r.status + '\n');
   const smokeLine = (t.match(/\[smoke\] errors=\d+ warnings=\d+/) || ['[smoke] ?'])[0];
-  let line = name + ': ';
+  let line = tag + ': ';
   let fail = r.status !== 0 || !/errors=0 warnings=0/.test(smokeLine);
   if (name !== 'smoke') {
     try {

@@ -155,3 +155,25 @@ v4 final fix round: „Strand der Ankunft“ is anchored at spawn + 36 m (was + 
 saga). POIs may carry `hr` (CSS px, their drawn radius): the village badge `(MAP_VIL_R·1.55·g + 1.5)/ratio`, the rumour skull
 `9.5·1.3·g/ratio`; `worldMapHit` uses `max(MAP_WM_HIT, hr)` per POI, so the whole badge rim reacts on large windows. The first draw at a new
 size (≈ 40 ms at DPR 2 / 1920×1080, rebuilding the under/over layers) is left as a one-off hitch: steady-state redraws are 4–6 ms.
+
+## v5 – Runenmagie (CONTRACT §22.16)
+- **World map**: two POIs without travel, kind/id `scholar` („Runen-Gelehrter“) and `portal` („Runenportal (versiegelt)“), x/z = the world
+  position of `village.scholar` / `village.portal`. Both share ONE drawn glyph (`MAP_portalGlyph`: ink disc, dark violet sealed face, violet
+  ring with four light keystones, blue swirl) set into the village emblem at 5.5 badge units from its centre along the portal's true bearing
+  (NE: the inner edge of the face / the gold rim; the altar sits on the opposite SW rim). `cx/cy` of both = the glyph centre. Drawn right
+  after the badge (before the village altar, the rumour and the player). Missing `portal` → the glyph follows the scholar; neither → nothing.
+- Hit testing is unchanged: inside the badge the village POI (travel) still wins `worldMapHit`, so a click on the glyph offers the fast
+  travel to Kattegat as before; the scholar / portal POIs are reachable through `worldMapPois()` (and win only where no travel POI is in range).
+- **Corner minimap** (`_drawPortal`, called from `_drawVillage` right after the emblem): only while the emblem is NOT clamped to the rim
+  (`_vilT ≤ 0.02`, i.e. the village itself is on the chart). The glyph (scale 0.95, radius ≈ 3.1 logical px, violet glow sprite
+  `_glowViolet` built with the other sprites) sits at the portal's true spot; if that lies under the emblem (zoomed out) it moves out to the
+  emblem's rim along its true bearing. It fades with the emblem's alpha and towards the lip. No allocation.
+- **`transient` guard**: spirit wolves (`c.transient`, tamed but not companions) get no green dot / rim arrow on the corner minimap
+  (`_drawCreatures`: skipped entirely, not drawn as wild either) and no world-map POI. These are the only two `list` loops here that test
+  `c.tamed` (the `tg.tamed` test of a wild creature's target is left as is: a wild beast fighting a spirit wolf is still drawn red).
+- **Needs from others**: the world-map legend lives in 90-ui (`UI_WM_LEGEND`) — the row „Runen-Gelehrter & Runenportal“ (kind `portal`) must be
+  added there (after „Runen-Opferaltar“); an SVG matching the glyph: `<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="12" r="9.5"
+  fill="#140c06"/><circle cx="12" cy="12" r="7.6" fill="#2a1840"/><circle cx="12" cy="12" r="6.4" fill="none" stroke="#b48cff" stroke-width="2.2"/>
+  <path d="M12 8.6a3.4 3.4 0 1 1-3.2 2.3" fill="none" stroke="#7fd0ff" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="1.1"
+  fill="#7fd0ff"/><path d="M10.8 4.4h2.4v2.4h-2.4zM10.8 17.2h2.4v2.4h-2.4zM4.4 10.8h2.4v2.4H4.4zM17.2 10.8h2.4v2.4h-2.4z" fill="#e2c8ff"/></svg>`
+  (or `iconSVG('portal')`).

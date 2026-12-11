@@ -54,7 +54,8 @@ const { routeThree, arg, flag, launch } = require('./harness.cjs');
   }
   if (shot) { await page.screenshot({ path: shot }); console.log('[shot] ' + shot); }
   await browser.close();
-  console.log('[report] ' + JSON.stringify(report, null, 1));
-  console.log(`[smoke] errors=${errors.length} warnings=${warnings.length}`);
-  process.exit(errors.length || !ready ? 1 : 0);
+  // stdout to a pipe is asynchronous on macOS: exit only after the (possibly large) report has been flushed
+  const code = errors.length || !ready ? 1 : 0;
+  process.exitCode = code;
+  process.stdout.write('[report] ' + JSON.stringify(report, null, 1) + '\n' + `[smoke] errors=${errors.length} warnings=${warnings.length}\n`, () => process.exit(code));
 })();

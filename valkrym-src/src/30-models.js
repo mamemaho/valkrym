@@ -24,6 +24,7 @@ const MDL_a = new THREE.Vector3();
 const MDL_b = new THREE.Vector3();
 const MDL_c = new THREE.Vector3();
 const MDL_Y = new THREE.Vector3(0, 1, 0);
+const MDL_WHITE = new THREE.Color(0xffffff);
 
 // Cached clone of a Mats material with a colour tint (optionally brightened beyond 1) and/or double-sided rendering.
 function MDL_variant(name, hex, doubleSide, boost) {
@@ -405,8 +406,8 @@ class MDL_Builder {
   }
 }
 
-// Cached merged part → new Mesh sharing geometry + materials.
-function MDL_mesh(key, build, shadow, ox, oy, oz) {
+// Cached merged part { geometry, materials } (geometry local to (ox, oy, oz) when given).
+function MDL_geoEntry(key, build, ox, oy, oz) {
   let e = MDL_GEO.get(key);
   if (!e) {
     const b = new MDL_Builder();
@@ -417,10 +418,173 @@ function MDL_mesh(key, build, shadow, ox, oy, oz) {
     e.geometry.userData.mdlMats = e.materials;
     MDL_GEO.set(key, e);
   }
+  return e;
+}
+
+// Cached merged part → new Mesh sharing geometry + materials.
+function MDL_mesh(key, build, shadow, ox, oy, oz) {
+  const e = MDL_geoEntry(key, build, ox, oy, oz);
   const mesh = new THREE.Mesh(e.geometry, e.materials.length === 1 ? e.materials[0] : e.materials);
   mesh.castShadow = !!shadow;
   mesh.receiveShadow = false;
   return mesh;
+}
+
+// ── v5 draw-call diet (§22.20 Models): material families ──────────────────────────────────────
+// A merged part costs one draw call per material group. MDL_collapse folds the groups of one or more parts into
+// "families": every material whose base texture is in `keep` shares ONE vertex-coloured Lambert with that texture
+// (tint → vertex colour; `alias` maps a texture onto another, e.g. rock → stone, tone preserved); everything else
+// (small leather / wood / metal / hair details) becomes ONE untextured vertex-coloured Lambert (colour × the average
+// texel of its texture). Emissive materials keep their glow through a per-vertex emissive attribute `mdlGlow`
+// (rgb, a = pulse class 0 static / 1..3 → uniform mdlK.x..z), so glowing runes cost no extra call either.
+const MDL_AVG = new Map();                     // texture uuid → linear average texel colour
+const MDL_cl1 = new THREE.Color();
+const MDL_cl2 = new THREE.Color();
+function MDL_texAvg(tex) {
+  if (!tex) return MDL_WHITE;
+  let c = MDL_AVG.get(tex.uuid);
+  if (c) return c;
+  c = new THREE.Color(0.6, 0.6, 0.6);
+  try {
+    const img = tex.image;
+    const w = img && img.width | 0, h = img && img.height | 0;
+    let ctx = null;
+    if (w > 0 && h > 0) {
+      if (typeof img.getContext === 'function') ctx = img.getContext('2d');
+      else if (typeof document !== 'undefined') {
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        ctx = cv.getContext('2d');
+        if (ctx) ctx.drawImage(img, 0, 0);
+      }
+    }
+    if (ctx) {
+      const d = ctx.getImageData(0, 0, w, h).data, step = Math.max(1, Math.floor(w * h / 4096)) * 4;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < d.length; i += step) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+      if (n) c.setRGB(r / n / 255, g / n / 255, b / n / 255, tex.colorSpace === THREE.SRGBColorSpace ? THREE.SRGBColorSpace : THREE.LinearSRGBColorSpace);
+    }
+  } catch (e) { /* tainted / missing canvas: neutral grey */ }
+  MDL_AVG.set(tex.uuid, c);
+  return c;
+}
+
+function MDL_glowCompile(shader) {
+  shader.uniforms.mdlK = this.userData.mdlK;
+  shader.vertexShader = 'attribute vec4 mdlGlow;\nvarying vec4 vMdlGlow;\n' +
+    shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvMdlGlow = mdlGlow;');
+  shader.fragmentShader = 'uniform vec3 mdlK;\nvarying vec4 vMdlGlow;\n' + shader.fragmentShader.replace('#include <emissivemap_fragment>',
+    '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += vMdlGlow.rgb * ( vMdlGlow.a < 0.5 ? 1.0 : ( vMdlGlow.a < 1.5 ? mdlK.x : ' +
+    '( vMdlGlow.a < 2.5 ? mdlK.y : mdlK.z ) ) );');
+}
+
+// Family material (vertex colours + per-vertex glow); `k` = shared { value: Vector3 } pulse uniform.
+function MDL_glowMat(fam, k) {
+  const m = new THREE.MeshLambertMaterial({ map: fam.map || null, vertexColors: true, flatShading: true,
+    side: fam.double ? THREE.DoubleSide : THREE.FrontSide });
+  m.name = 'vc|' + (fam.map ? (fam.map.name || 'map') : 'flat');
+  m.userData.mdlK = k || { value: new THREE.Vector3(1, 1, 1) };
+  m.onBeforeCompile = MDL_glowCompile;
+  return m;
+}
+
+// parts: [{ e: { geometry, materials }, ox, oy, oz, bone }] (geometry local to (ox, oy, oz)); opts: { keep: { texName: 1 },
+// alias: { texName: texName }, flatInto: texName (no flat family: details join that texture's family), glow: Map(material →
+// 1..3), skin: bool } → { geometry, fams: [{ map, double }] }
+function MDL_collapse(parts, opts) {
+  const o = opts || MDL_NOSTATE;
+  const fams = [], famBy = new Map(), info = new Map();
+  const res = (m) => {
+    let r = info.get(m);
+    if (r) return r;
+    const base = String((m && m.name) || '').split('|')[0];
+    const kb = o.alias && o.alias[base] ? o.alias[base] : base;
+    let fm = o.keep && o.keep[kb] && m && m.isMeshLambertMaterial && m.map && Mats.has(kb) ? Mats.get(kb) : null, into = false;
+    if (!(fm && fm.map) && o.flatInto && Mats.has(o.flatInto) && Mats.get(o.flatInto).map) { fm = Mats.get(o.flatInto); into = true; }
+    const fk = fm && fm.map ? 'map|' + (into ? o.flatInto : kb) : 'flat';
+    let f = famBy.get(fk);
+    if (f === undefined) { f = fams.length; famBy.set(fk, f); fams.push({ map: fm ? fm.map : null, double: false, idx: [] }); }
+    if (m && m.side === THREE.DoubleSide) fams[f].double = true;
+    const c = MDL_cl1.setRGB(1, 1, 1), e = MDL_cl2.setRGB(0, 0, 0);
+    const cls = o.glow && o.glow.get(m) ? o.glow.get(m) : 0;
+    if (m && m.isMeshBasicMaterial) {
+      c.setRGB(0, 0, 0);
+      if (m.color) e.copy(m.color);
+    } else if (m) {
+      if (m.color) c.copy(m.color);
+      if (!fm || into) {
+        if (m.map) c.multiply(MDL_texAvg(m.map));
+        if (m.metalness > 0) c.multiplyScalar(1 - 0.5 * m.metalness);
+        if (into) {                                 // shown through the family texture: divide its average back out
+          const b = MDL_texAvg(fm.map);
+          c.r = Math.min(3 * c.r + 0.02, c.r / Math.max(0.02, b.r)); c.g = Math.min(3 * c.g + 0.02, c.g / Math.max(0.02, b.g));
+          c.b = Math.min(3 * c.b + 0.02, c.b / Math.max(0.02, b.b));
+        }
+      } else if (m.map !== fm.map) {
+        const a = MDL_texAvg(m.map), b = MDL_texAvg(fm.map);
+        c.r *= Math.min(3, a.r / Math.max(0.02, b.r)); c.g *= Math.min(3, a.g / Math.max(0.02, b.g)); c.b *= Math.min(3, a.b / Math.max(0.02, b.b));
+      }
+      if (m.emissive && m.emissive.r + m.emissive.g + m.emissive.b > 0) {
+        e.copy(m.emissive);
+        if (m.emissiveMap) e.multiply(MDL_texAvg(m.emissiveMap));
+        if (!cls) e.multiplyScalar(m.emissiveIntensity === undefined ? 1 : m.emissiveIntensity);
+      }
+    }
+    r = { f, r: c.r, g: c.g, b: c.b, er: e.r, eg: e.g, eb: e.b, ea: cls };
+    info.set(m, r);
+    return r;
+  };
+  let nv = 0;
+  for (const p of parts) nv += p.e.geometry.attributes.position.count;
+  const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2);
+  const col = new Float32Array(nv * 3), glow = new Float32Array(nv * 4);
+  const sIdx = o.skin ? new Uint16Array(nv * 4) : null, sW = o.skin ? new Float32Array(nv * 4) : null;
+  let vo = 0;
+  for (const p of parts) {
+    const g = p.e.geometry, mats = p.e.materials, P = g.attributes.position.array, N = g.attributes.normal ? g.attributes.normal.array : null;
+    const U = g.attributes.uv ? g.attributes.uv.array : null, n = g.attributes.position.count;
+    const ox = p.ox || 0, oy = p.oy || 0, oz = p.oz || 0;
+    for (let i = 0; i < n; i++) {
+      const s = i * 3, d = (vo + i) * 3;
+      pos[d] = P[s] + ox; pos[d + 1] = P[s + 1] + oy; pos[d + 2] = P[s + 2] + oz;
+      if (N) { nor[d] = N[s]; nor[d + 1] = N[s + 1]; nor[d + 2] = N[s + 2]; } else nor[d + 1] = 1;
+      if (U) { uv[(vo + i) * 2] = U[i * 2]; uv[(vo + i) * 2 + 1] = U[i * 2 + 1]; }
+      if (sIdx) { sIdx[(vo + i) * 4] = p.bone | 0; sW[(vo + i) * 4] = 1; }
+    }
+    const I = g.index ? g.index.array : null, ic = I ? I.length : n;
+    const groups = g.groups.length ? g.groups : [{ start: 0, count: ic, materialIndex: 0 }];
+    for (const gr of groups) {
+      const r = res(mats[gr.materialIndex] || mats[0]), list = fams[r.f].idx;
+      for (let k = gr.start, ke = Math.min(ic, gr.start + gr.count); k < ke; k++) {
+        const v = (I ? I[k] : k) + vo;
+        list.push(v);
+        col[v * 3] = r.r; col[v * 3 + 1] = r.g; col[v * 3 + 2] = r.b;
+        glow[v * 4] = r.er; glow[v * 4 + 1] = r.eg; glow[v * 4 + 2] = r.eb; glow[v * 4 + 3] = r.ea;
+      }
+    }
+    vo += n;
+  }
+  let ni = 0;
+  for (const f of fams) ni += f.idx.length;
+  const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+  const out = new THREE.BufferGeometry();
+  let io = 0;
+  for (let i = 0; i < fams.length; i++) {
+    const L = fams[i].idx, start = io;
+    for (let k = 0; k < L.length; k++) idx[io++] = L[k];
+    out.addGroup(start, io - start, i);
+    fams[i].idx = null;
+  }
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.setAttribute('mdlGlow', new THREE.BufferAttribute(glow, 4));
+  if (sIdx) { out.setAttribute('skinIndex', new THREE.BufferAttribute(sIdx, 4)); out.setAttribute('skinWeight', new THREE.BufferAttribute(sW, 4)); }
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return { geometry: out, fams: fams.map((f) => ({ map: f.map, double: f.double })) };
 }
 
 // Joint hierarchy helper: pivots are declared with their rest position in MODEL space; parts are authored in model
@@ -756,6 +920,12 @@ function MDL_itemGeo(id) {
       b.box(0.022, 0.004, 0.008, 0.0, 0.074, 0.05, 0, 0.8, 0);
       break;
     }
+    case 'rune_staff_wood':                       // v5 (§22.14): the staffs in the hand (gem with a steady glow)
+    case 'rune_staff_iron': {
+      const iron = id === 'rune_staff_iron';
+      MDL_staffBuild(b, iron, MDL_staffGemStatic(iron));
+      break;
+    }
     default: {
       b.m('leather').sc(1, 0.9, 0.8).sph(0.065, 0, -0.03, 0, 0, 0, 0, 7, 5);
       b.cyl(0.02, 0.034, 0.05, 0, 0.035, 0, 0, 0, 0, 6);
@@ -772,12 +942,16 @@ function MDL_itemGeo(id) {
 // Items carried upright (drinks, bowls) instead of pointing forward like a tool: userData.hold = 'cup' (see MDL_HOLD).
 const MDL_UPRIGHT = { heal_mead: 1, berserker_mead: 1, skald_stew: 1 };
 // Models that exist even when ITEMS has no entry for the id (the v2 items; the tool type is the fallback for the hold pose).
-const MDL_ITEM_TOOL = { war_axe: 'axe', frostbite_axe: 'axe', heal_mead: null, berserker_mead: null, skald_stew: null };
+const MDL_ITEM_TOOL = { war_axe: 'axe', frostbite_axe: 'axe', heal_mead: null, berserker_mead: null, skald_stew: null,
+  rune_staff_wood: null, rune_staff_iron: null };
+// v5: rune staffs are carried upright like a walking staff (userData.hold = 'staff', MDL_HOLD.staff).
+const MDL_STAFF_IDS = { rune_staff_wood: 1, rune_staff_iron: 1 };
 
 function MDL_makeHeldItem(itemId) {
   const def = ITEMS[itemId] || null;
   const known = !def && Object.prototype.hasOwnProperty.call(MDL_ITEM_TOOL, itemId);
-  const gid = def || known ? itemId : '_pouch';
+  let gid = def || known ? itemId : '_pouch';
+  if (def && def.type === 'staff' && MDL_STAFF_IDS[gid] !== 1) gid = 'rune_staff_wood';     // unknown staff ids → wood look
   const e = MDL_itemGeo(gid);
   const mesh = new THREE.Mesh(e.geometry, e.materials.length === 1 ? e.materials[0] : e.materials);
   mesh.castShadow = true;
@@ -787,6 +961,7 @@ function MDL_makeHeldItem(itemId) {
     mesh.userData.itemId = itemId;
     mesh.userData.tool = tool;
     if (MDL_UPRIGHT[gid] === 1) mesh.userData.hold = 'cup';
+    else if (MDL_STAFF_IDS[gid] === 1) mesh.userData.hold = 'staff';
     return mesh;
   }
   const g = new THREE.Group();
@@ -875,10 +1050,11 @@ const MDL_HOLD = {
   axe: [0.85, -0.08, -0.6, -0.12], pick: [0.85, -0.08, -0.6, -0.12], club: [0.85, -0.08, -0.6, -0.12],
   sword: [1.0, -0.1, -0.62, -0.14], spear: [0.07, 0.02, -0.3, -0.16], bow: [1.35, -0.08, -0.5, -0.12],
   torch: [0.22, -0.5, -1.15, -0.28], other: [1.0, 0, -0.55, -0.1],
-  cup: [0.1, -0.22, -1.2, -0.14]                // v2: mugs, horns and bowls stay upright
+  cup: [0.1, -0.22, -1.2, -0.14],               // v2: mugs, horns and bowls stay upright
+  staff: [0.12, -0.06, -0.62, -0.12]            // v5: rune staff carried upright beside the body
 };
 const MDL_RIDE = { horse: [0.5, -1.0, 1.2, -0.3], bear: [0.8, -1.12, 1.25, -0.5], mammoth: [0.36, -1.36, 1.38, -0.12], wolf: [0.46, -1.3, 2.0, -0.36] };   // wolf: knees drawn up (jockey seat) – the feet hung down to the paws
-const MDL_ACT_DUR = { swing: 0.5, chop: 0.6, stab: 0.5, shoot: 0.75, roll: 0.6, eat: 1.1, hurt: 0.35, interact: 0.5 };
+const MDL_ACT_DUR = { swing: 0.5, chop: 0.6, stab: 0.5, shoot: 0.75, roll: 0.6, eat: 1.1, hurt: 0.35, interact: 0.5, cast: 0.55 };
 const MDL_E8 = Math.PI / 8;
 
 function MDL_vikingTorso(b, mat, rt, rb) {
@@ -1182,6 +1358,7 @@ function MDL_makeViking() {
       curGear = gear[body] || (gear[body] = buildGear(body));
       for (const m of curGear.parts) m.visible = true;
       curBody = body;
+      placeStaff();
     }
     const head = eq.head === 'iron_helmet' ? 'iron_helmet' : null;
     if (head !== curHead) {
@@ -1213,6 +1390,50 @@ function MDL_makeViking() {
       hold = (held && MDL_HOLD[held.userData.hold]) || MDL_HOLD[heldTool] || MDL_HOLD.other;
       curHand = h;
     }
+  }
+
+  // ── v5 (§22.14): rune staff strapped diagonally on the back, cast glow at the right hand ───────
+  group.userData.mdlAbs = rig.abs;              // model-space pivot rest positions (used by iceArmorLook)
+  let staffId = null, staffH = null;
+  const staffs = {};                            // id → createRuneStaff handle (built once, toggled by visibility)
+  // Staff centre on the back (spine-local), its axis leaning from the left hip up over the right shoulder.
+  function placeStaff() {
+    if (!staffH) return;
+    const g = staffH.group;
+    const z = curBody === 'fur' ? -0.3 : (curBody === 'tunic' ? -0.215 : -0.235);
+    g.rotation.order = 'XZY';
+    g.rotation.set(-0.12, Math.PI, 0.52);
+    MDL_a.set(0, staffH.mid, 0).applyEuler(g.rotation);
+    g.position.set(-MDL_a.x, 0.32 - MDL_a.y, z - MDL_a.z);
+  }
+  function setStaff(itemId) {
+    const id = itemId ? (itemId === 'rune_staff_iron' ? 'rune_staff_iron' : 'rune_staff_wood') : null;
+    if (id === staffId) return;
+    if (staffH) staffH.group.visible = false;
+    staffH = null;
+    if (id) {
+      staffH = staffs[id] || (staffs[id] = MDL_makeRuneStaff(id));
+      if (staffH.group.parent !== spine) spine.add(staffH.group);
+      staffH.group.visible = true;
+      placeStaff();
+    }
+    staffId = id;
+  }
+  let cg = null, cgT = 0, cgDur = 0.5;
+  function castGlow(colorHex, secs) {
+    if (!cg) {
+      const halo = MDL_fxSpriteMat('glow', 0x9fd4ff, 0), core = MDL_fxSpriteMat('spark', 0xffffff, 0), rune = MDL_fxSpriteMat('rune3', 0x9fd4ff, 0);
+      cg = { mats: [halo, core, rune], sp: [] };
+      cg.sp.push(MDL_fxSprite(halo, hand, 0, 0.03, 0.06, 0.6), MDL_fxSprite(core, hand, 0, 0.03, 0.07, 0.3), MDL_fxSprite(rune, hand, 0, 0.05, 0.12, 0.4));
+      for (const s of cg.sp) { s.visible = false; s.renderOrder = 5; }
+    }
+    const hex = typeof colorHex === 'number' && colorHex === colorHex ? colorHex : (typeof colorHex === 'string' ? colorHex : 0x9fd4ff);
+    cg.mats[0].color.set(hex);
+    cg.mats[1].color.set(hex).lerp(MDL_WHITE, 0.6);
+    cg.mats[2].color.set(hex).lerp(MDL_WHITE, 0.3);
+    cgDur = secs > 0.05 ? (secs < 5 ? +secs : 5) : 0.5;
+    cgT = cgDur;
+    for (const s of cg.sp) s.visible = true;
   }
 
   // ── animation ────────────────────────────────────────────────────────────────────────────────
@@ -1457,6 +1678,19 @@ function MDL_makeViking() {
             P.pvY -= 0.05 * h; P.pvZ -= 0.06 * h; P.kL += 0.25 * h; P.kR += 0.25 * h; P.lLx -= 0.12 * h; P.lRx -= 0.12 * h;
             break;
           }
+          case 'cast': {
+            // v5: hand drawn to the chest (torso twisted back), then thrust straight forward palm-out with a slight lean;
+            // the arm is fully extended at u = 0.3 (Models.actionImpact.cast) and held until the blend-out
+            const wd = MDL_ease(u / 0.15), th = MDL_ease((u - 0.15) / 0.15);
+            mix('aRx', lerp(lerp(-0.35, -0.85, wd), -1.8, th), w); mix('aRy', lerp(0.4 * wd, -0.22, th), w); mix('aRz', lerp(-0.3, -0.06, th), w);
+            mix('eR', lerp(lerp(-0.5, -2.0, wd), -0.06, th), w); mix('eRy', 0, w);
+            mix('spY', lerp(-0.2 * wd, 0.26, th), w); mix('spX', lerp(0.03, 0.17, th), w); mix('hRy', lerp(-0.06 * wd, 0.1, th), w);
+            mix('nkY', lerp(0.18 * wd, -0.24, th), w); mix('nkX', lerp(0, -0.08, th), w);
+            if (!hasShield) { mix('aLx', lerp(-0.15, 0.4, th), w); mix('aLz', lerp(0.22, 0.45, th), w); mix('eL', lerp(-0.7, -0.45, th), w); }
+            mix('tau', 0.35, w);
+            P.kL += 0.2 * th * w; P.lLx -= 0.25 * th * w; P.lRx += 0.14 * th * w; P.pvY -= 0.025 * th * w; P.pvZ += 0.045 * th * w;
+            break;
+          }
           default: {   // interact
             const reach = MDL_win(u, 0.05, 0.4, 0.55, 0.95);
             mix('aRx', -1.15, reach); mix('aRy', 0.2, reach); mix('eR', -0.45, reach); mix('aRz', -0.08, reach);
@@ -1488,6 +1722,22 @@ function MDL_makeViking() {
       if (heldTool === 'torch') held.userData.flicker(t);
       else if (heldTool === 'bow') { held.userData.setDraw(draw * 0.46); held.userData.arrow.visible = arrowOn; }
     }
+    // v5: cast glow at the hand (fades out), the gem of the strapped staff pulses and flares while casting
+    let cgk = 0;
+    if (cg && cgT > 0) {
+      cgT -= dt;
+      if (cgT <= 0) { cgT = 0; for (const s of cg.sp) s.visible = false; }
+      else {
+        const f = cgT / cgDur;                                   // 1 → 0
+        cgk = smoothstep(0, 0.45, f) * (1 - smoothstep(0.85, 1, f) * 0.5);
+        const fl = 1 + 0.12 * Math.sin(t * 31) + 0.08 * Math.sin(t * 17.3);
+        cg.mats[0].opacity = 0.85 * cgk; cg.mats[1].opacity = cgk; cg.mats[2].opacity = 0.75 * cgk;
+        cg.mats[2].rotation += dt * 3.2;
+        const s0 = (0.45 + 0.3 * cgk) * fl, s1 = 0.22 + 0.16 * cgk * fl, s2 = 0.3 + 0.22 * (1 - f);
+        cg.sp[0].scale.set(s0, s0, s0); cg.sp[1].scale.set(s1, s1, s1); cg.sp[2].scale.set(s2, s2, s2);
+      }
+    }
+    if (staffH) staffH.setGlow(0.85 + 0.18 * Math.sin(t * 2.1) + 0.07 * Math.sin(t * 5.3) + 1.3 * cgk);
   }
 
   function getHandPosition(target) {
@@ -1496,7 +1746,7 @@ function MDL_makeViking() {
 
   setEquipment(null);
   update(0, null);
-  return { group, height: 1.95, setEquipment, play, update, getHandPosition };
+  return { group, height: 1.95, setEquipment, play, update, getHandPosition, setStaff, castGlow };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -4380,7 +4630,10 @@ const MDL_NPC_LOOK = {
   inn:     { scale: [1.14, 0.97, 1.2], trouser: 0x86705a, tunic: 0xb0622c, hair: 0xd06a2c, hairBoost: 1.35, beard: 2,
              arm: [-0.38, 0.1, -0.12, -1.45], talk: [-0.75, -1.5], idle: [-1.15, -2.1, -0.2, 0], gRate: 0.06 },
   captain: { scale: [1.03, 1.04, 1.03], trouser: 0x5a6c8c, tunic: 0x3f5f8c, hair: 0xd6cdbc, hairBoost: 1.15, beard: 1,
-             arm: [0.03, 0, -0.1, -0.28], talk: [-0.6, -1.2], idle: [-0.9, -2.15, -0.06, 0.5], gRate: 0.05 }
+             arm: [0.03, 0, -0.1, -0.28], talk: [-0.6, -1.2], idle: [-0.9, -2.15, -0.06, 0.5], gRate: 0.05 },
+  // v5 (§22.14): Eyvind Runenseher — long dark-blue robe with a glowing rune hem, cowl, long white beard, rune staff, book
+  scholar: { scale: [0.98, 1.02, 0.98], trouser: 0x3c56a6, tunic: 0x3c56a6, hair: 0xf4f2ec, hairBoost: 1.12, hairTex: 'furWhite', tunicBoost: 2.7, beard: 3,
+             arm: [0.06, 0.05, -0.1, -0.42], talk: [-0.72, -1.35], idle: [-1.0, -2.05, 0.14, -0.12], gRate: 0.055 }
 };
 
 function MDL_npcLegs(b, TROUSER, BOOT, tall) {
@@ -4413,7 +4666,7 @@ function MDL_npcArmL(b, UP, FORE, HAND, sleeve, ex, ey, ez, hx, hy, hz) {
 
 // Head in model space (neck pivot at 0, 1.585, 0.01). beard: 0 short, 1 full with braid, 2 bushy forked;
 // gear: 'band' | 'hood' | 'cap' | 'helmet'; DARK = eyes + leather headgear.
-function MDL_npcHead(b, HAIR, DARK, beard, gear) {
+function MDL_npcHead(b, HAIR, DARK, beard, gear, HOOD) {
   b.m('skin');
   b.cyl(0.06, 0.072, 0.13, 0, 1.615, 0, 0, 0, 0, 7);
   b.sc(0.93, 1.1, 1.02).sph(0.118, 0, 1.775, 0.012, 0, 0, 0, 9, 7);
@@ -4438,6 +4691,14 @@ function MDL_npcHead(b, HAIR, DARK, beard, gear) {
     b.tube([0, 1.7, 0.085, 0.078, 0, 1.63, 0.125, 0.068, 0, 1.555, 0.168, 0.046, 0, 1.49, 0.19, 0.03], 6, 2, true);
     b.sph(0.031, 0, 1.452, 0.196, 0, 0, 0, 6, 4);
     b.cone(0.024, 0.08, 0, 1.4, 0.198, Math.PI, 0, 0, 6);
+  } else if (beard === 3) {
+    // v5 scholar: long flowing sage's beard down to the chest, drooping moustache ends
+    b.sc(1.04, 0.86, 1.0).sph(0.116, 0, 1.69, 0.04, 0, 0, 0, 8, 6);
+    b.sc(1.08, 1, 0.9).tube([0, 1.7, 0.09, 0.084, 0, 1.6, 0.145, 0.086, 0, 1.47, 0.18, 0.072, 0, 1.34, 0.2, 0.05, 0, 1.22, 0.205, 0.026, 0, 1.15, 0.2, 0.006], 7, 2, true);
+    for (const s of [-1, 1]) {
+      b.tube([s * 0.055, 1.64, 0.12, 0.04, s * 0.075, 1.5, 0.155, 0.034, s * 0.07, 1.36, 0.175, 0.022, s * 0.055, 1.27, 0.18, 0.006], 5, 2, true);
+      b.tube([s * 0.075, 1.68, 0.115, 0.012, s * 0.098, 1.6, 0.13, 0.01, s * 0.1, 1.5, 0.13, 0.004], 4, 2, true);           // moustache ends
+    }
   } else {
     b.sc(1.08, 0.86, 1.0).sph(0.118, 0, 1.685, 0.04, 0, 0, 0, 8, 6);
     b.sc(1.25, 1, 1).tube([0, 1.69, 0.09, 0.085, 0, 1.6, 0.14, 0.085, 0, 1.5, 0.175, 0.07], 6, 2, true);
@@ -4462,7 +4723,7 @@ function MDL_npcHead(b, HAIR, DARK, beard, gear) {
     b.m(DARK).sc(1.02, 0.62, 1.08).dome(0.132, 0, 1.842, 0.0, -0.12, 0, 0, 9, 3);
     b.sc(1, 1, 1.08).cyl(0.136, 0.134, 0.03, 0, 1.842, 0.002, -0.12, 0, 0, 10, true);
   } else if (gear === 'hood') {
-    b.m(DARK);
+    b.m(HOOD || DARK);
     b.sc(1.04, 1.12, 1.16).dome(0.135, 0, 1.765, -0.012, -0.3, 0, 0, 9, 4);
     b.sc(1, 1, 1.1).arc(0.135, 0.15, 0.2, Math.PI - 2.15, 4.3, 0, 1.69, -0.012, 0, 0, 0, 7);
     b.sc(1, 1, 0.8).cyl(0.11, 0.25, 0.17, 0, 1.585, -0.005, 0, 0, 0, 9, true);
@@ -4480,23 +4741,29 @@ function MDL_npcHead(b, HAIR, DARK, beard, gear) {
 }
 
 function MDL_makeVillager(role) {
-  const R = role === 'smith' || role === 'stable' || role === 'captain' ? role : 'inn';
+  const R = role === 'smith' || role === 'stable' || role === 'captain' || role === 'scholar' ? role : 'inn';
   const C = MDL_NPC_LOOK[R];
   const group = new THREE.Group();
   group.name = 'villager:' + R;
-  const body = new THREE.Group(), spine = new THREE.Group(), neck = new THREE.Group(), shR = new THREE.Group(), elR = new THREE.Group();
+  // v5 draw-call diet: the five rigid parts are ONE skinned mesh (bones = the old pivots, weight 1) whose material groups
+  // are collapsed into families (MDL_collapse): cloth / skin (/ hair / fur) keep their textures, details share one call.
+  const body = new THREE.Bone(), spine = new THREE.Bone(), neck = new THREE.Bone(), shR = new THREE.Bone(), elR = new THREE.Bone();
   spine.position.set(0, 1.1, 0);
   neck.position.set(0, 0.485, 0.01);
   shR.position.set(-0.295, 0.4, 0);
   shR.rotation.order = 'YXZ';
   elR.position.set(0, -0.31, 0);
-  group.add(body); body.add(spine); spine.add(neck, shR); shR.add(elR);
+  body.add(spine); spine.add(neck, shR); shR.add(elR);
   const k = 'npc:' + R + ':';
-  const TROUSER = MDL_variant('cloth', C.trouser, false, 2.9), TUNIC = MDL_variant('cloth', C.tunic, true, 2.4);
-  const HAIR = MDL_variant('hair', C.hair, false, C.hairBoost), LD = Mats.get('leatherDark'), WOODD = MDL_vpDark();
+  const TROUSER = MDL_variant('cloth', C.trouser, false, 2.9), TUNIC = MDL_variant('cloth', C.tunic, true, C.tunicBoost || 2.4);
+  const HAIR = MDL_variant(C.hairTex || 'hair', C.hair, false, C.hairBoost), LD = Mats.get('leatherDark'), WOODD = MDL_vpDark();
   const rest = C.arm[0] + C.arm[3] + 0.03;                         // forearm pitch at rest (for props that must stay level)
+  const SCH = R === 'scholar', GLOW = SCH ? MDL_scholarGlow() : null;
 
-  body.add(MDL_mesh(k + 'lower', (b) => {
+  const P = [];
+  const part = (bone, key, build, ox, oy, oz) => P.push({ bone, key, build, ox, oy, oz });
+  part(0, 'lower', (b) => {
+    if (SCH) { MDL_scholarLower(b, TUNIC, GLOW); return; }
     MDL_npcLegs(b, TROUSER, 'leather', R === 'captain');
     if (R === 'smith') {
       b.m('leather').sc(1, 1, 0.7).arc(0.222, 0.27, 0.62, -1.15, 2.3, 0, 0.8, 0.004, 0, 0, 0, 5);            // apron skirt
@@ -4517,9 +4784,9 @@ function MDL_makeVillager(role) {
       b.sc(0.8, 0.8, 1.2).sph(0.03, 0.236, 1.205, 0.105, 0, 0, 0, 6, 4);
       b.sc(0.55, 1, 1).cyl(0.03, 0.018, 0.07, 0.372, 0.375, -0.293, -0.43, 0, 0.16, 6);
     }
-  }, false));
+  });
 
-  spine.add(MDL_mesh(k + 'torso', (b) => {
+  part(1, 'torso', (b) => {
     if (R === 'smith') {
       MDL_vikingTorso(b, 'skin', 0.272, 0.2);
       b.m('skin').sc(1, 0.6, 0.5).sph(0.12, 0.1, 1.41, 0.1, 0, 0, 0, 6, 4);
@@ -4563,6 +4830,8 @@ function MDL_makeVillager(role) {
       b.sc(1, 1, 0.8).cyl(0.268, 0.268, 0.06, 0, 1.06, 0.02, 0.06, 0, 0, 8, false, MDL_E8);
       b.beam(0.14, 1.52, 0.12, 0.05, 1.6, -0.03, 0.03, 0.012);
       b.beam(-0.14, 1.52, 0.12, -0.05, 1.6, -0.03, 0.03, 0.012);
+    } else if (SCH) {
+      MDL_scholarTorso(b, TUNIC, GLOW);
     } else {
       MDL_vikingTorso(b, TUNIC, 0.27, 0.2);
       b.m(TUNIC);
@@ -4587,26 +4856,27 @@ function MDL_makeVillager(role) {
         b.sc(1.1, 0.85, 1).sph(0.088, Math.sin(a) * 0.19, 1.6 - Math.abs(Math.sin(a)) * 0.025, Math.cos(a) * 0.13 - 0.01, 0, a, 0, 6, 4);
       }
     }
-  }, false, 0, 1.1, 0));
+  }, 0, 1.1, 0);
 
-  neck.add(MDL_mesh(k + 'head', (b) => {
-    MDL_npcHead(b, HAIR, LD, C.beard, R === 'smith' ? 'band' : (R === 'stable' ? 'hood' : (R === 'inn' ? 'cap' : 'helmet')));
-  }, false, 0, 1.585, 0.01));
+  part(2, 'head', (b) => {
+    MDL_npcHead(b, HAIR, LD, C.beard, R === 'smith' ? 'band' : (R === 'stable' || SCH ? 'hood' : (R === 'inn' ? 'cap' : 'helmet')), SCH ? TUNIC : null);
+  }, 0, 1.585, 0.01);
 
-  shR.add(MDL_mesh(k + 'uarm', (b) => {
+  part(3, 'uarm', (b) => {
     const bare = R === 'smith';
     b.m(bare ? 'skin' : TUNIC);
     b.limb(-0.295, 1.5, 0, -0.295, 1.19, 0, bare ? 0.075 : 0.092, bare ? 0.06 : 0.08, 7);
     b.sph(bare ? 0.086 : 0.097, -0.295, 1.495, 0, 0, 0, 0, 7, 5);
     b.sph(bare ? 0.06 : 0.07, -0.295, 1.19, 0, 0, 0, 0, 6, 4);
-  }, false, -0.295, 1.5, 0));
+  }, -0.295, 1.5, 0);
 
-  elR.add(MDL_mesh(k + 'farm', (b) => {
-    const FORE = R === 'smith' || R === 'inn' ? 'skin' : (R === 'stable' ? TUNIC : 'leather');
-    const HAND = R === 'smith' || R === 'inn' ? 'skin' : 'leather';
+  part(4, 'farm', (b) => {
+    const FORE = R === 'smith' || R === 'inn' ? 'skin' : (R === 'stable' || SCH ? TUNIC : 'leather');
+    const HAND = R === 'smith' || R === 'inn' || SCH ? 'skin' : 'leather';
     b.m(FORE).limb(-0.295, 1.19, 0, -0.295, 0.9, 0.006, 0.056, 0.041, 7);
     b.m(HAND).sc(0.82, 1.1, 1.0).sph(0.05, -0.295, 0.85, 0.016, 0, 0, 0, 6, 5);
     b.box(0.03, 0.05, 0.03, -0.295, 0.868, 0.055, 0.3, 0, 0);
+    if (SCH) MDL_scholarCuff(b, TUNIC, GLOW, -0.295, 1.19, 0, -0.295, 0.9, 0.006);
     if (R === 'stable' || R === 'captain') b.cyl(0.05, 0.058, 0.12, -0.295, 0.97, 0.004, 0, 0, 0, 7);
     if (R === 'smith') {
       // hammer: handle almost in line with the forearm, so the head is level when the blow lands
@@ -4628,7 +4898,32 @@ function MDL_makeVillager(role) {
       b.ring(0.045, 0.012, -0.07, 0.03, 0.05, MDL_HPI, 0, 0, 7, 3);
       b.pop();
     }
-  }, false, -0.295, 1.19, 0));
+  }, -0.295, 1.19, 0);
+
+  // one skinned mesh per villager; geometry + family materials cached per role (the scholar's rune glow pulses via mdlK.x)
+  let sk = MDL_GEO.get(k + 'skinned');
+  if (!sk) {
+    const parts = P.map((q) => ({ e: MDL_geoEntry(k + q.key, q.build, q.ox, q.oy, q.oz), ox: q.ox, oy: q.oy, oz: q.oz, bone: q.bone }));
+    const keep = SCH ? { cloth: 1, skin: 1 } : { cloth: 1, skin: 1, hair: 1, fur: 1, furGrey: 1 };
+    const glow = new Map();
+    if (GLOW) glow.set(GLOW, 1);
+    const c = MDL_collapse(parts, { keep, glow, skin: true });
+    const kU = { value: new THREE.Vector3(1, 1, 1) };
+    sk = { geometry: c.geometry, materials: c.fams.map((f) => MDL_glowMat(f, kU)), k: kU };
+    MDL_GEO.set(k + 'skinned', sk);
+  }
+  const skin = new THREE.SkinnedMesh(sk.geometry, sk.materials.length === 1 ? sk.materials[0] : sk.materials);
+  skin.name = 'npc:' + R;
+  skin.castShadow = false;
+  skin.receiveShadow = false;
+  skin.add(body);
+  group.add(skin);
+  skin.updateMatrixWorld(true);                     // rest pose (all bone rotations 0) = bind pose
+  skin.bind(new THREE.Skeleton([body, spine, neck, shR, elR]));
+  skin.boundingSphere = sk.geometry.boundingSphere.clone();
+  skin.boundingSphere.radius += 0.6;               // gestures / hammer blows never leave it (no per-frame recompute)
+  skin.boundingBox = sk.geometry.boundingBox.clone().expandByScalar(0.6);
+  const kGlow = sk.k.value;
 
   const proxy = MDL_shadowProxy('npc:shadow', (b) => {
     b.sc(1, 1, 0.7).cyl(0.3, 0.2, 1.5, 0, 0.82, 0, 0, 0, 0, 7);
@@ -4636,6 +4931,13 @@ function MDL_makeVillager(role) {
   });
   group.add(proxy);
   group.scale.set(C.scale[0], C.scale[1], C.scale[2]);
+  // v5 scholar: soft halo around the staff gem (per instance), pulsing with the rune hem
+  let gemGlow = null, gemMat = null;
+  if (SCH) {
+    gemMat = MDL_fxSpriteMat('glow', 0x7fc8ff, 0.7);
+    gemGlow = MDL_fxSprite(gemMat, body, MDL_SCH_GEM[0], MDL_SCH_GEM[1], MDL_SCH_GEM[2], 0.5);
+    gemGlow.renderOrder = 3;
+  }
 
   let t = Math.random() * 20, wTalk = 0, wHam = 0, lastHam = 0;
   const gOff = Math.random();
@@ -4687,6 +4989,13 @@ function MDL_makeVillager(role) {
     neck.rotation.set(nkX, nkY, nkZ);
     shR.rotation.set(aX - spX * 0.0, aY, aZ);
     elR.rotation.x = eX;
+    if (gemGlow) {
+      const p = 0.5 + 0.5 * Math.sin(t * 1.7);
+      kGlow.x = 1.0 + 0.45 * p + 0.25 * wTalk;
+      gemMat.opacity = 0.45 + 0.25 * p + 0.15 * wTalk;
+      const s = 0.42 + 0.1 * p + 0.06 * Math.sin(t * 5.3);
+      gemGlow.scale.set(s, s, s);
+    }
   }
   update(0, null);
   return { group, role: R, height: 1.95 * C.scale[1], radius: 0.45, hammerImpact: 0.72, update };
@@ -5847,6 +6156,1261 @@ function MDL_makeSummonFx() {
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+//  v5 (CONTRACT §22.14) — Runen-Gelehrter, rune portal, nameplate, rune staffs, spirit look, ravens, ice armour.
+//  Same rules as v4: pure factories, cached geometry / textures, no THREE lights, glow = emissive / MeshBasic /
+//  additive sprites (fog:false, toneMapped:false, depthWrite:false); animated glow materials are per instance.
+// ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+const MDL_m4b = new THREE.Matrix4();
+const MDL_cA = new THREE.Color();
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Scholar villager parts (MDL_makeVillager('scholar'))
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MDL_SCH_GEM = [0.444, 2.04, 0.293];         // staff gem centre in the villager's body frame
+
+// Shared glowing rune material of the scholar (hem, cuffs, book, staff gem); pulsed by the villager's update().
+function MDL_scholarGlow() {
+  let m = MDL_VAR.get('vp|scholarGlow');
+  if (!m) {
+    m = new THREE.MeshLambertMaterial({ color: 0x0c1c34, emissive: 0x6fc4ff, emissiveIntensity: 1.2, flatShading: true });
+    m.name = 'vp|scholarGlow';
+    MDL_VAR.set('vp|scholarGlow', m);
+  }
+  return m;
+}
+
+// Bell-shaped sleeve cuff around the forearm E → H (model space) with a glowing hem line.
+function MDL_scholarCuff(b, ROBE, GLOW, ex, ey, ez, hx, hy, hz) {
+  const dx = hx - ex, dy = hy - ey, dz = hz - ez;
+  const x0 = ex + dx * 0.4, y0 = ey + dy * 0.4, z0 = ez + dz * 0.4, x1 = ex + dx * 0.97, y1 = ey + dy * 0.97, z1 = ez + dz * 0.97;
+  b.m(ROBE).limb(x0, y0, z0, x1, y1, z1, 0.064, 0.096, 9, true);
+  MDL_a.set(dx, dy, dz).normalize();
+  MDL_q.setFromUnitVectors(MDL_Y, MDL_a);
+  MDL_eu.setFromQuaternion(MDL_q, 'XYZ');
+  const rx = MDL_eu.x, ry = MDL_eu.y, rz = MDL_eu.z;
+  b.m(GLOW).ring(0.093, 0.0065, ex + dx * 0.93, ey + dy * 0.93, ez + dz * 0.93, rx, ry, rz, 14, 3);
+}
+
+// Gnarled ash staff (ground at y 0, gem at MDL_SCH_GEM[1]) in the current transform.
+function MDL_scholarStaff(b, GLOW) {
+  b.m(MDL_variant('wood', 0xe8d8bc, false, 1.25));
+  b.tube([0, 0, 0, 0.021, 0.008, 0.45, -0.004, 0.023, -0.006, 0.95, 0.005, 0.024, 0.006, 1.4, -0.003, 0.025, 0, 1.75, 0, 0.027, 0, 1.9, 0, 0.032], 7, 2, true);
+  b.sc(1, 1.5, 1).sph(0.03, 0.012, 0.62, 0.006, 0, 0, 0, 5, 4);
+  b.sc(1, 1.4, 1).sph(0.028, -0.012, 1.3, -0.004, 0, 0, 0, 5, 4);
+  for (let k = 0; k < 4; k++) {                    // root tendrils cradling the gem
+    const a = k / 4 * MDL_TAU + 0.4, c = Math.cos(a), s = Math.sin(a);
+    b.tube([c * 0.02, 1.86, s * 0.02, 0.02, c * 0.085, 1.95, s * 0.085, 0.016, c * 0.092, 2.06, s * 0.092, 0.012, c * 0.052, 2.15, s * 0.052, 0.008, c * 0.012, 2.175, s * 0.012, 0.004], 5, 2, true);
+  }
+  b.m(GLOW).sc(1, 1.65, 1).sph(0.058, 0, MDL_SCH_GEM[1], 0, 0, 0.3, 0, 5, 2);
+  for (let i = 0; i < 3; i++) MDL_vpRune(b, i * 4 + 2, 0, 1.42 + i * 0.12, 0.027, 0.075, 0.009, 0.006);
+}
+
+// Long robe from the waist to the ground with a glowing rune hem, and the staff beside him (body frame).
+function MDL_scholarLower(b, ROBE, GLOW) {
+  b.m(ROBE).sc(1, 1, 0.8).lathe([0.338, 0.015, 0.33, 0.1, 0.312, 0.3, 0.282, 0.58, 0.25, 0.86, 0.225, 1.02, 0.205, 1.14], 14, 0, 0, 0);
+  for (let i = 0; i < 7; i++) {                    // heavy vertical folds
+    const a = (i + 0.3) / 7 * MDL_TAU, s = Math.sin(a), c = Math.cos(a) * 0.8;
+    b.limb(s * 0.245, 0.88, c * 0.245, s * 0.326, 0.04, c * 0.326, 0.012, 0.027, 5);
+  }
+  b.m(GLOW);
+  for (let i = 0; i < 18; i++) {
+    const a = (i + 0.5) / 18 * MDL_TAU, r = 0.341;
+    b.push(Math.sin(a) * r, 0.055, Math.cos(a) * r * 0.8, 0, a, 0);
+    MDL_vpRune(b, i * 3 + 1, 0, 0, 0, 0.085, 0.011, 0.008);
+    b.pop();
+  }
+  b.sc(1, 1, 0.8).ring(0.334, 0.0065, 0, 0.165, 0, 0, 0, 0, 28, 3);
+  b.sc(1, 1, 0.8).ring(0.339, 0.0065, 0, 0.03, 0, 0, 0, 0, 28, 3);
+  b.push(MDL_SCH_GEM[0], 0, MDL_SCH_GEM[2], 0, 0.6, 0);
+  MDL_scholarStaff(b, GLOW);
+  b.pop();
+}
+
+// Upper robe (spine frame authored in model space): static left arm gripping the staff, belt, rune book at the hip.
+function MDL_scholarTorso(b, ROBE, GLOW) {
+  MDL_vikingTorso(b, ROBE, 0.258, 0.205);
+  b.m(ROBE).sc(1, 1, 0.7).cyl(0.205, 0.216, 0.12, 0, 1.075, 0, 0, 0, 0, 10);
+  const ex = 0.41, ey = 1.22, ez = 0.08, hx = 0.44, hy = 1.02, hz = 0.27;
+  MDL_npcArmL(b, ROBE, ROBE, 'skin', true, ex, ey, ez, hx, hy, hz);
+  MDL_scholarCuff(b, ROBE, GLOW, ex, ey, ez, hx, hy, hz);
+  b.m('leather');
+  b.sc(1, 1, 0.66).cyl(0.216, 0.216, 0.055, 0, 1.115, 0, 0, 0, 0, 10, false, MDL_E8);
+  b.box(0.06, 0.05, 0.03, 0, 1.115, 0.148);
+  b.box(0.075, 0.1, 0.05, 0.16, 1.04, 0.105, 0, 0.55, 0);                 // pouch
+  b.beam(-0.165, 1.1, 0.1, -0.2, 1.03, 0.115, 0.022, 0.008);              // book strap
+  b.push(-0.215, 0.97, 0.118, 0.05, -0.62, 0.08);
+  b.box(0.15, 0.2, 0.05, 0, 0, 0);                                          // leather-bound rune book
+  b.box(0.022, 0.204, 0.056, -0.072, 0, 0);
+  b.m(GLOW);
+  MDL_vpRune(b, 5, 0.008, -0.055, 0.027, 0.11, 0.012, 0.004);
+  b.pop();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Rune staffs: along +Y, grip at the origin; wood (ash, bronze cap, 1 gem) / iron (iron bands + claws, 2 gems)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MDL_STAFF_GEMS = { rune_staff_wood: [0, 1.0, 0], rune_staff_iron: [0, 1.04, 0, 0, 0.6, 0.045] };
+
+function MDL_staffPH() {
+  let m = MDL_VAR.get('vp|staffPH');
+  if (!m) { m = new THREE.MeshLambertMaterial({ color: 0x000000 }); m.name = 'vp|staffPH'; MDL_VAR.set('vp|staffPH', m); }
+  return m;
+}
+
+// Steady gem material of the staffs held in the hand (cached, never animated).
+function MDL_staffGemStatic(iron) {
+  const key = 'vp|staffGem|' + (iron ? 1 : 0);
+  let m = MDL_VAR.get(key);
+  if (!m) {
+    const hex = iron ? 0xbfe6ff : 0x9fd4ff;
+    m = new THREE.MeshLambertMaterial({ color: 0x14304c, emissive: hex, emissiveIntensity: 1.1, flatShading: true });
+    m.name = key;
+    MDL_VAR.set(key, m);
+  }
+  return m;
+}
+
+function MDL_staffBuild(b, iron, GEM) {
+  if (!iron) {
+    b.m(MDL_variant('wood', 0xf2e4ca, false, 1.3));
+    b.tube([0, -0.6, 0, 0.018, 0.004, -0.3, 0.003, 0.021, -0.003, 0.05, -0.002, 0.023, 0.005, 0.42, 0.004, 0.022, -0.003, 0.72, -0.002, 0.024, 0, 0.86, 0, 0.029], 7, 2, true);
+    b.sc(1, 1.5, 1).sph(0.025, 0.013, 0.27, 0.006, 0, 0, 0, 5, 4);
+    b.sc(1, 1.4, 1).sph(0.023, -0.012, 0.6, -0.008, 0, 0, 0, 5, 4);
+    for (let k = 0; k < 3; k++) {                    // three prongs curling around the gem
+      const a = k / 3 * MDL_TAU + 0.5, c = Math.cos(a), s = Math.sin(a);
+      b.tube([c * 0.016, 0.86, s * 0.016, 0.016, c * 0.058, 0.93, s * 0.058, 0.012, c * 0.062, 1.01, s * 0.062, 0.009, c * 0.034, 1.08, s * 0.034, 0.006, c * 0.01, 1.1, s * 0.01, 0.003], 5, 2, true);
+    }
+    b.m('leather');
+    b.cyl(0.028, 0.028, 0.22, 0, 0.02, 0, 0, 0, 0, 7);
+    for (let i = 0; i < 4; i++) b.ring(0.029, 0.0045, 0, -0.07 + i * 0.06, 0, 0.25, 0, 0, 8, 3);
+    b.tube([0.02, 0.84, 0.012, 0.004, 0.045, 0.78, 0.03, 0.004, 0.05, 0.7, 0.03, 0.004], 4, 2, true);
+    b.m('bronze');
+    b.cyl(0.033, 0.03, 0.05, 0, 0.845, 0, 0, 0, 0, 8);
+    b.ring(0.034, 0.006, 0, 0.87, 0, 0, 0, 0, 8, 3);
+    b.cyl(0.02, 0.014, 0.07, 0, -0.575, 0, 0, 0, 0, 7);
+    b.sph(0.012, 0.05, 0.69, 0.03, 0, 0, 0, 5, 4);
+    b.m(0x2a170c);                                   // runes burned into the shaft
+    for (let i = 0; i < 3; i++) MDL_vpRune(b, i * 3 + 1, 0, 0.3 + i * 0.1, 0.022, 0.065, 0.006, 0.004);
+    b.m(GEM).sc(1, 1.6, 1).sph(0.042, 0, 1.0, 0, 0, 0.35, 0, 5, 2);
+  } else {
+    b.m('woodDark');
+    b.cyl(0.022, 0.025, 1.52, 0, 0.12, 0, 0, 0, 0, 7);
+    b.m('leather');
+    b.cyl(0.03, 0.03, 0.24, 0, 0.02, 0, 0, 0, 0, 7);
+    for (let i = 0; i < 4; i++) b.ring(0.031, 0.0045, 0, -0.08 + i * 0.065, 0, 0.25, 0, 0, 8, 3);
+    b.m('iron');
+    for (const y of [-0.42, -0.22, 0.26, 0.44, 0.77]) b.cyl(0.03, 0.03, 0.035, 0, y, 0, 0, 0, 0, 8);
+    b.cyl(0.032, 0.042, 0.09, 0, 0.885, 0, 0, 0, 0, 8);
+    b.ring(0.043, 0.007, 0, 0.93, 0, 0, 0, 0, 10, 3);
+    for (let k = 0; k < 4; k++) {                    // claws holding the main gem
+      const a = k / 4 * MDL_TAU + MDL_E8, c = Math.cos(a), s = Math.sin(a);
+      b.tube([c * 0.03, 0.92, s * 0.03, 0.011, c * 0.072, 0.99, s * 0.072, 0.009, c * 0.062, 1.08, s * 0.062, 0.007, c * 0.02, 1.16, s * 0.02, 0.003], 4, 2, true);
+    }
+    b.cone(0.024, 0.1, 0, -0.69, 0, Math.PI, 0, 0, 6);
+    b.cyl(0.026, 0.024, 0.04, 0, -0.63, 0, 0, 0, 0, 8);
+    b.cyl(0.034, 0.034, 0.016, 0, 0.6, 0.026, MDL_HPI, 0, 0, 8);       // bezel of the second gem
+    b.ring(0.032, 0.006, 0, 0.6, 0.036, MDL_HPI, 0, 0, 10, 3);
+    b.m(GEM);
+    b.sc(1, 1.55, 1).sph(0.048, 0, 1.04, 0, 0, 0.3, 0, 5, 2);
+    b.sc(1, 1.3, 0.75).sph(0.026, 0, 0.6, 0.045, 0, 0, 0, 5, 2);
+  }
+}
+
+// -> { group, gemMaterial, glowMaterial, itemId, gems, mid, length, setGlow(k) }   (gem glow is per instance)
+function MDL_makeRuneStaff(itemId) {
+  const iron = itemId === 'rune_staff_iron';
+  const id = iron ? 'rune_staff_iron' : 'rune_staff_wood';
+  const def = typeof RUNE_STAFFS !== 'undefined' && RUNE_STAFFS ? RUNE_STAFFS[id] : null;
+  const hex = def && typeof def.color === 'number' ? def.color : (iron ? 0xbfe6ff : 0x9fd4ff);
+  const group = new THREE.Group();
+  group.name = 'runeStaff:' + id;
+  const mesh = MDL_mesh('staff:' + id, (b) => MDL_staffBuild(b, iron, MDL_staffPH()), true);
+  const gem = new THREE.MeshLambertMaterial({ color: 0x14304c, emissive: hex, emissiveIntensity: 1.1, flatShading: true });
+  gem.name = 'staffGem';
+  gem.userData.mdlKeep = true;                     // iceArmorLook keeps the glow
+  const PH = MDL_staffPH(), swap = (m) => (m === PH ? gem : m);
+  mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material);
+  group.add(mesh);
+  const glowMaterial = MDL_fxSpriteMat('glow', hex, 0.6);
+  const G = MDL_STAFF_GEMS[id], glows = [];
+  for (let i = 0; i < G.length; i += 3) {
+    const s = MDL_fxSprite(glowMaterial, group, G[i], G[i + 1], G[i + 2], i ? 0.16 : 0.3);
+    s.renderOrder = 3;
+    glows.push(s);
+  }
+  const gems = [];
+  for (let i = 0; i < G.length; i += 3) gems.push({ x: G[i], y: G[i + 1], z: G[i + 2] });
+  const h = {
+    group, gemMaterial: gem, glowMaterial, itemId: id, gems, mid: iron ? 0.26 : 0.25, length: iron ? 1.85 : 1.72,
+    setGlow(k) {
+      k = k > 0 ? (k < 4 ? k : 4) : 0;
+      gem.emissiveIntensity = 0.55 + 0.65 * k;
+      glowMaterial.opacity = clamp(0.25 + 0.3 * k, 0, 1);
+      for (let i = 0; i < glows.length; i++) { const s = (i ? 0.12 : 0.22) + (i ? 0.03 : 0.08) * k; glows[i].scale.set(s, s, s); }
+    }
+  };
+  h.setGlow(1);
+  return h;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Rune portal (≈ 5.0 m wide, 5.6 m tall): granite ring between two pillars on a low dais; sealed rune surface (shader),
+// three rune chains with a lock seal, floating runes (one camera-facing quad mesh), ground glow
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MDL_PORTAL_CY = 2.85, MDL_PORTAL_RM = 2.0, MDL_PORTAL_T = 0.56, MDL_PORTAL_D = 0.72, MDL_PORTAL_N = 18;
+const MDL_PORTAL_VIOLET = new THREE.Color(0xb48cff), MDL_PORTAL_BLUE = new THREE.Color(0x7fd0ff);
+let MDL_PORTAL_PH = null;
+function MDL_portalPH() {
+  if (!MDL_PORTAL_PH) {
+    const mk = (n) => { const m = new THREE.MeshLambertMaterial({ color: 0x000000 }); m.name = 'vp|portalPH|' + n; return m; };
+    MDL_PORTAL_PH = { violet: mk('violet'), blue: mk('blue'), chain: mk('chain') };
+  }
+  return MDL_PORTAL_PH;
+}
+
+// Keystones: index → glow ('v' violet above, 'b' blue below); they are deeper and stand out of the ring.
+const MDL_PORTAL_KEYS = { 0: 'v', 2: 'v', 16: 'v', 7: 'b', 9: 'b', 11: 'b' };
+
+function MDL_portalBuild(b) {
+  const PH = MDL_portalPH(), CY = MDL_PORTAL_CY, RM = MDL_PORTAL_RM, T = MDL_PORTAL_T, D = MDL_PORTAL_D, N = MDL_PORTAL_N;
+  // low 3-step dais (0.25 m, r 3 m); the lowest step reaches below the ground for slopes
+  b.m('stone');
+  b.cyl(3.0, 3.06, 0.6, 0, -0.215, 0, 0, 0, 0, 16, true);
+  b.disc(3.0, 16, 0, 0.085, 0, MDL_HPI);
+  b.cyl(2.55, 2.58, 0.2, 0, 0.07, 0, 0, 0, 0, 16, true);
+  b.disc(2.55, 16, 0, 0.17, 0, MDL_HPI);
+  b.m('rock');
+  b.cyl(2.1, 2.13, 0.2, 0, 0.15, 0, 0, 0, 0, 16, true);
+  b.disc(2.1, 16, 0, 0.25, 0, MDL_HPI);
+  for (let i = 0; i < 16; i++) {                   // slab joints on the steps
+    const a = (i + 0.5) / 16 * MDL_TAU;
+    b.box(0.03, 0.012, 0.42, Math.sin(a) * 2.78, 0.087, Math.cos(a) * 2.78, 0, a, 0);
+    b.box(0.03, 0.012, 0.42, Math.sin(a + 0.2) * 2.33, 0.172, Math.cos(a + 0.2) * 2.33, 0, a + 0.2, 0);
+  }
+  // threshold block under the ring
+  b.box(1.15, 0.42, 1.0, 0, 0.42, 0);
+  b.box(1.25, 0.06, 1.1, 0, 0.62, 0);
+  // two pillars that carry the ring at its equator
+  for (const s of [-1, 1]) {
+    const x = s * 2.05;
+    b.m('stone');
+    b.box(1.14, 0.5, 1.08, x, 0.2, 0);
+    b.taper(1.08, 1.02, 0.98, 0.92, 0.12, x, 0.51, 0);
+    b.taper(0.92, 0.86, 1.06, 1.0, 0.16, x, 3.4, 0);
+    b.box(1.06, 0.16, 1.0, x, 3.56, 0);
+    b.m('rock');
+    b.taper(0.94, 0.88, 0.84, 0.78, 2.75, x, 1.945, 0);
+    b.m(PH.blue);
+    for (let i = 0; i < 4; i++) {
+      const y = 0.88 + i * 0.42, z = lerp(0.44, 0.39, (y + 0.15 - 0.57) / 2.75) + 0.006;
+      MDL_vpRune(b, i * 3 + (s > 0 ? 2 : 5), x, y, z, 0.3, 0.042, 0.022);
+      b.push(x, 0, 0, 0, Math.PI, 0);
+      MDL_vpRune(b, i * 3 + (s > 0 ? 4 : 7), 0, y, z, 0.3, 0.042, 0.022);
+      b.pop();
+    }
+  }
+  // the ring: 18 rough granite voussoirs, keystones deeper with glowing runes front and back
+  const tn = Math.tan(Math.PI / N);
+  for (let i = 0; i < N; i++) {
+    const a = i / N * MDL_TAU, key = MDL_PORTAL_KEYS[i];
+    const rj = key ? 0 : (MDL_rnd(i + 200) - 0.5) * 0.05, r = RM + rj;
+    const x = Math.sin(a) * r, y = CY + Math.cos(a) * r;
+    const wi = 2 * (RM - T / 2) * tn - 0.04, wo = 2 * (RM + T / 2) * tn - 0.04;
+    b.m('rock').taper(wi, D + (key ? 0.16 : 0), wo, D + (key ? 0.16 : 0), T + (key ? 0.16 : 0), x, y, 0, 0, 0, -a + (key ? 0 : (MDL_rnd(i + 204) - 0.5) * 0.035));
+    if (key) {
+      const zf = (D + 0.16) / 2 + 0.006;
+      b.m(key === 'v' ? PH.violet : PH.blue);
+      b.push(x, y, zf, 0, 0, -a); MDL_vpRune(b, i, 0, -0.17, 0, 0.34, 0.05, 0.028); b.pop();
+      b.push(x, y, -zf, 0, Math.PI, a); MDL_vpRune(b, i + 3, 0, -0.17, 0, 0.34, 0.05, 0.028); b.pop();
+    }
+  }
+  // crown keystone and its cap
+  b.m('rock');
+  b.taper(0.66, 1.0, 0.8, 0.98, 0.4, 0, CY + RM + T / 2 + 0.14, 0);
+  b.m('stone');
+  b.taper(0.86, 1.04, 0.62, 0.8, 0.1, 0, CY + RM + T / 2 + 0.39, 0);
+  b.cone(0.42, 0.16, 0, 5.52, 0, 0, MDL_E8 * 2, 0, 4);
+  // inner rim of small blue glyphs on both faces
+  b.m(PH.blue);
+  for (let i = 0; i < 30; i++) {
+    const a = (i + 0.5) / 30 * MDL_TAU, r = RM - T / 2 + 0.13, x = Math.sin(a) * r, y = CY + Math.cos(a) * r;
+    if (Math.abs(x) > 1.6) continue;              // hidden inside the pillars
+    const zf = D / 2 + 0.004;
+    b.push(x, y, zf, 0, 0, -a); MDL_vpRune(b, i * 7 + 1, 0, -0.065, 0, 0.13, 0.017, 0.012); b.pop();
+    b.push(x, y, -zf, 0, Math.PI, a); MDL_vpRune(b, i * 5 + 2, 0, -0.065, 0, 0.13, 0.017, 0.012); b.pop();
+  }
+  // rubble at the foot of the dais
+  b.m('rock');
+  for (let i = 0; i < 9; i++) {
+    const a = 0.4 + i * 0.71, r = 3.02 + MDL_rnd(i + 230) * 0.2, s = 0.1 + MDL_rnd(i + 231) * 0.14;
+    b.box(s * 1.5, s, s * 1.1, Math.sin(a) * r, s * 0.25, Math.cos(a) * r, MDL_rnd(i + 232) * 0.5, a, 0.25);
+  }
+}
+
+// Three rune chains across the sealed surface (horizontal + two diagonals) and the lock seal in the centre.
+function MDL_portalChains(b) {
+  const PH = MDL_portalPH(), CY = MDL_PORTAL_CY;
+  b.m(PH.chain);
+  for (const ang of [MDL_HPI, MDL_HPI - 0.66, MDL_HPI + 0.66]) {
+    b.push(0, CY, 0, 0, 0, ang);
+    for (let k = -11; k <= 11; k++) {
+      const y = k * 0.15;
+      if (Math.abs(y) < 0.3 || Math.abs(y) > 1.66) continue;
+      if (k & 1) b.sc(1.5, 1, 1).ring(0.06, 0.017, 0, y, 0, 0, 0, MDL_HPI, 8, 4);
+      else b.sc(1, 1, 1.5).ring(0.06, 0.017, 0, y, 0, MDL_HPI, 0, 0, 8, 4);
+    }
+    for (const s of [-1, 1]) b.box(0.13, 0.16, 0.2, 0, s * 1.76, 0);
+    b.pop();
+  }
+  b.cyl(0.36, 0.36, 0.12, 0, CY, 0, MDL_HPI, 0, 0, 6);
+  b.ring(0.37, 0.028, 0, CY, 0, MDL_HPI, 0, 0, 12, 3);
+  b.m(PH.violet);
+  b.push(0, CY, 0.062, 0, 0, 0); MDL_vpRune(b, 8, 0, -0.17, 0, 0.34, 0.045, 0.03); b.pop();
+  b.push(0, CY, -0.062, 0, Math.PI, 0); MDL_vpRune(b, 8, 0, -0.17, 0, 0.34, 0.045, 0.03); b.pop();
+}
+
+// Swirl texture of the sealed surface: R = spiral arms, G = rune rings, B = thin circles (sampled by the shader).
+function MDL_portalTex() {
+  let t = MDL_FXT.get('portalSwirl');
+  if (t) return t;
+  const S = 256, c = S / 2;
+  const cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const ctx = cv.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, S, S);
+    ctx.globalCompositeOperation = 'lighter';
+    for (let arm = 0; arm < 3; arm++) {
+      for (let i = 0; i < 140; i++) {
+        const f = i / 139, a = arm / 3 * MDL_TAU + f * 4.6, r = c * (0.06 + 0.9 * f);
+        const x = c + Math.cos(a) * r, y = c + Math.sin(a) * r, rad = c * (0.03 + 0.09 * f);
+        const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+        g.addColorStop(0, 'rgba(255,0,0,' + (0.16 + 0.1 * Math.sin(f * 9)).toFixed(3) + ')');
+        g.addColorStop(1, 'rgba(255,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+      }
+    }
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgb(0,255,0)';
+    ctx.lineWidth = S * 0.011;
+    for (let i = 0; i < 20; i++) {
+      const a = i / 20 * MDL_TAU;
+      ctx.save(); ctx.translate(c + Math.sin(a) * c * 0.76, c - Math.cos(a) * c * 0.76); ctx.rotate(a);
+      MDL_fxGlyph(ctx, i * 7 + 2, 0, 0, c * 0.13);
+      ctx.restore();
+    }
+    ctx.lineWidth = S * 0.009;
+    for (let i = 0; i < 10; i++) {
+      const a = (i + 0.5) / 10 * MDL_TAU;
+      ctx.save(); ctx.translate(c + Math.sin(a) * c * 0.46, c - Math.cos(a) * c * 0.46); ctx.rotate(a + Math.PI);
+      MDL_fxGlyph(ctx, i * 3 + 1, 0, 0, c * 0.1);
+      ctx.restore();
+    }
+    ctx.strokeStyle = 'rgb(0,0,255)';
+    for (const [r, w] of [[0.97, 0.012], [0.88, 0.006], [0.62, 0.008], [0.3, 0.006]]) {
+      ctx.lineWidth = S * w; ctx.beginPath(); ctx.arc(c, c, c * r, 0, MDL_TAU); ctx.stroke();
+    }
+  }
+  t = new THREE.CanvasTexture(cv);
+  t.wrapS = THREE.ClampToEdgeWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+  t.name = 'fx:portalSwirl';
+  MDL_FXT.set('portalSwirl', t);
+  return t;
+}
+
+const MDL_PORTAL_VS = [
+  'uniform float uR;',
+  'varying vec2 vP;',
+  '#include <common>',
+  '#include <fog_pars_vertex>',
+  'void main() {',
+  '  vP = position.xy / uR;',
+  '  vec4 mvPosition = modelViewMatrix * vec4( position, 1.0 );',
+  '  gl_Position = projectionMatrix * mvPosition;',
+  '  #include <fog_vertex>',
+  '}'].join('\n');
+const MDL_PORTAL_FS = [
+  'uniform float uTime;',
+  'uniform float uGlow;',
+  'uniform vec3 uColA;',
+  'uniform vec3 uColB;',
+  'uniform sampler2D uMap;',
+  'varying vec2 vP;',
+  '#include <common>',
+  '#include <fog_pars_fragment>',
+  'vec2 mdlRot( vec2 p, float a ) { float c = cos( a ), s = sin( a ); return vec2( c * p.x - s * p.y, s * p.x + c * p.y ); }',
+  'void main() {',
+  '  float r = length( vP );',
+  '  if ( r > 1.0 ) discard;',
+  '  vec4 s1 = texture2D( uMap, mdlRot( vP, uTime * 0.09 ) * 0.5 + 0.5 );',
+  '  vec4 s2 = texture2D( uMap, mdlRot( vP, -uTime * 0.31 + ( 1.0 - r ) * 2.4 ) * 0.5 + 0.5 );',
+  '  vec4 s3 = texture2D( uMap, mdlRot( vP * 1.4, uTime * 0.2 + ( 1.0 - r ) * 3.4 ) * 0.5 + 0.5 );',
+  '  float arms = s2.r * 0.8 + s3.r * 0.5;',
+  '  float pulse = 0.82 + 0.18 * sin( uTime * 1.7 );',
+  '  float core = 1.0 - smoothstep( 0.0, 0.5, r );',
+  '  float edge = smoothstep( 0.72, 1.0, r );',
+  '  vec3 col = vec3( 0.01, 0.004, 0.025 ) + uColA * 0.05;',
+  '  col += uColA * ( arms * 1.05 + edge * edge * 1.1 + s1.b * 0.45 ) * uGlow;',
+  '  col += mix( uColA, vec3( 1.0 ), 0.55 ) * s1.g * 1.2 * uGlow * pulse;',
+  '  col += uColB * core * core * ( 0.45 + 0.3 * pulse ) * uGlow;',
+  '  float alpha = mix( 0.95, 0.85, edge ) * ( 1.0 - smoothstep( 0.975, 1.0, r ) );',
+  '  gl_FragColor = vec4( col, alpha );',
+  '  #include <colorspace_fragment>',
+  '  #include <fog_fragment>',
+  '}'].join('\n');
+
+// Floating rune atlas: 8 glyph cells in a row (white, soft halo).
+function MDL_runeAtlas() {
+  let t = MDL_FXT.get('runeAtlas');
+  if (t) return t;
+  t = makeCanvasTexture(512, 64, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#ffffff'; ctx.shadowColor = 'rgba(255,255,255,1)';
+    for (let i = 0; i < 8; i++) {
+      const cx = (i + 0.5) * h, cy = h / 2;
+      ctx.lineWidth = h * 0.085; ctx.shadowBlur = h * 0.16;
+      MDL_fxGlyph(ctx, i * 3 + 1, cx, cy, h * 0.6);
+      ctx.lineWidth = h * 0.045; ctx.shadowBlur = h * 0.05;
+      MDL_fxGlyph(ctx, i * 3 + 1, cx, cy, h * 0.6);
+    }
+    ctx.shadowBlur = 0;
+  });
+  t.wrapS = THREE.ClampToEdgeWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+  t.name = 'fx:runeAtlas';
+  MDL_FXT.set('runeAtlas', t);
+  return t;
+}
+
+const MDL_PORTAL_RUNES = 12;
+
+// v5 draw-call diet: one additive atlas for the portal's floating runes (top row), ground rune circle and halo glow,
+// so all three are ONE mesh / draw call. Cells (uv): runes u 0..1 v 0.875..1 · circle u 0..0.75 v 0..0.75 · glow u 0.78..1 v 0.53..0.75
+const MDL_PFX = { rv0: 0.875, cu1: 0.75, cv1: 0.75, gu0: 400 / 512, gv0: 1 - 240 / 512, gv1: 0.75 };
+// premultiplied output: rgb · a is added, the destination is kept by (1 − a · occ) → additive (occ 0) or „over“ (occ 1)
+const MDL_PFX_VS = [
+  'attribute vec4 pcol;', 'attribute float pocc;', 'varying vec4 vC;', 'varying float vO;', 'varying vec2 vU;',
+  'void main() {', '  vC = pcol; vO = pocc; vU = uv;', '  gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );', '}'].join('\n');
+const MDL_PFX_FS = [
+  'uniform sampler2D map;', 'varying vec4 vC;', 'varying float vO;', 'varying vec2 vU;',
+  'void main() {', '  vec4 t = texture2D( map, vU );', '  float a = t.a * vC.a;',
+  '  gl_FragColor = vec4( vC.rgb * t.rgb * a, a * vO );', '  #include <colorspace_fragment>', '}'].join('\n');
+function MDL_portalFxAtlas() {
+  let t = MDL_FXT.get('portalFx');
+  if (t) return t;
+  const ru = MDL_runeAtlas(), ci = MDL_fxTex('circle'), gl = MDL_fxTex('glow');
+  t = makeCanvasTexture(512, 512, (ctx) => {
+    ctx.clearRect(0, 0, 512, 512);
+    try {
+      if (ru && ru.image) ctx.drawImage(ru.image, 0, 0, 512, 64);
+      if (ci && ci.image) ctx.drawImage(ci.image, 0, 128, 384, 384);
+      if (gl && gl.image) ctx.drawImage(gl.image, 400, 128, 112, 112);
+    } catch (e) { /* missing source canvas: that cell stays empty */ }
+  });
+  t.wrapS = THREE.ClampToEdgeWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+  t.name = 'fx:portalFx';
+  MDL_FXT.set('portalFx', t);
+  return t;
+}
+
+// Static template glow materials for the collapse (colours only; the live intensities are the per-instance mdlK uniform).
+let MDL_PORTAL_TPL = null;
+function MDL_portalTpl() {
+  if (!MDL_PORTAL_TPL) {
+    const mk = (c, e) => new THREE.MeshLambertMaterial({ color: c, emissive: e });
+    MDL_PORTAL_TPL = { violet: mk(0x1a0c34, 0xb48cff), blue: mk(0x0a1e30, 0x7fd0ff), chain: mk(0x3c3450, 0x7a4cff) };
+  }
+  return MDL_PORTAL_TPL;
+}
+
+// Collapsed portal (cached): stone (bone 0) + rune chains (bone 1, pivot at the ring centre) in ONE skinned geometry;
+// placeholders → templates, stone + rock + glow parts share the stone texture family, runes glow per vertex.
+function MDL_portalGeo() {
+  let c = MDL_GEO.get('vp:portal:vc');
+  if (c) return c;
+  const PH = MDL_portalPH(), T = MDL_portalTpl();
+  const swap = (m) => (m === PH.violet ? T.violet : (m === PH.blue ? T.blue : (m === PH.chain ? T.chain : m)));
+  const glow = new Map([[T.violet, 1], [T.blue, 2], [T.chain, 3]]);
+  const es = MDL_geoEntry('vp:portal', MDL_portalBuild), ec = MDL_geoEntry('vp:portal:chains', MDL_portalChains);
+  c = MDL_collapse([{ e: { geometry: es.geometry, materials: es.materials.map(swap) }, bone: 0 },
+    { e: { geometry: ec.geometry, materials: ec.materials.map(swap) }, bone: 1 }],
+  { keep: { stone: 1 }, alias: { rock: 'stone' }, flatInto: 'stone', glow, skin: true });
+  MDL_GEO.set('vp:portal:vc', c);
+  return c;
+}
+
+function MDL_makeRunePortal() {
+  const CY = MDL_PORTAL_CY;
+  const p = MDL_prop('portal', 5.0, 5.6, 6.0);
+  p.group.name = 'prop:portal';
+  // stone ring + glowing runes + rune chains = ONE draw call: a skinned mesh (bone 0 = stone, bone 1 = the chains, scaled
+  // around the ring centre when the portal opens), stone texture family, per-vertex glow. Rune glow intensities are a
+  // per-instance uniform: glow.x violet keystones / seal, glow.y blue pillar + rim runes, glow.z chains.
+  const kU = { value: new THREE.Vector3(1.1, 1.0, 0.5) }, glowK = kU.value;
+  const pg = MDL_portalGeo();
+  const stone = new THREE.SkinnedMesh(pg.geometry, pg.fams.length === 1 ? MDL_glowMat(pg.fams[0], kU) : pg.fams.map((f) => MDL_glowMat(f, kU)));
+  stone.name = 'portalStone';
+  stone.castShadow = false;
+  stone.receiveShadow = true;
+  const boneS = new THREE.Bone(), chains = new THREE.Bone();
+  chains.name = 'portalChains';
+  chains.position.set(0, CY, 0);
+  stone.add(boneS, chains);
+  p.group.add(stone);
+  stone.updateMatrixWorld(true);
+  stone.bind(new THREE.Skeleton([boneS, chains]));
+  stone.boundingSphere = pg.geometry.boundingSphere.clone();
+  stone.boundingBox = pg.geometry.boundingBox.clone();
+  p.group.add(MDL_shadowProxy('vp:portal:shadow', (b) => {
+    for (const s of [-1, 1]) b.box(0.8, 3.1, 0.74, s * 2.05, 1.95, 0);
+    b.ring(2.0, 0.25, 0, CY, 0, MDL_HPI, 0, 0, 20, 4);
+    b.box(0.6, 0.5, 0.8, 0, 5.25, 0);
+  }));
+  // sealed rune surface (one ShaderMaterial: dark void, spiral arms, rune rings; fogged like the world)
+  const uni = THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
+    uTime: { value: 0 }, uGlow: { value: 1 }, uR: { value: 1.74 }, uColA: { value: new THREE.Color(0xb48cff) },
+    uColB: { value: new THREE.Color(0x7fd0ff) }, uMap: { value: null } }]);
+  uni.uMap.value = MDL_portalTex();
+  const discMat = new THREE.ShaderMaterial({ uniforms: uni, vertexShader: MDL_PORTAL_VS, fragmentShader: MDL_PORTAL_FS,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: true });
+  discMat.name = 'fx|portalSurface';
+  let dg = MDL_FXG.get('portalDisc');
+  if (!dg) { dg = new THREE.CircleGeometry(1.74, 48); MDL_FXG.set('portalDisc', dg); }
+  const disc = new THREE.Mesh(dg, discMat);
+  disc.name = 'portalSurface';
+  disc.position.set(0, CY, 0);
+  disc.renderOrder = 3;
+  disc.userData.mdlFx = true;
+  disc.raycast = MDL_NOOP;
+  p.group.add(disc);
+  // floating runes + ground rune circle (quad NR, turning on the dais) + halo (quad NR + 1, camera-facing): ONE additive
+  // quad mesh on the portal fx atlas; per-quad colour + opacity in the vertex colours (camera frame cached in onBeforeRender)
+  const NR = MDL_PORTAL_RUNES, NQ = NR + 2, QD = NR, QH = NR + 1;
+  const rg = new THREE.BufferGeometry();
+  const rPos = new Float32Array(NQ * 12), rUv = new Float32Array(NQ * 8), rCol = new Float32Array(NQ * 16), rIdx = [];
+  const quadUv = (q, u0, v0, u1, v1) => {
+    const o = q * 8;
+    rUv[o] = u0; rUv[o + 1] = v0; rUv[o + 2] = u1; rUv[o + 3] = v0; rUv[o + 4] = u1; rUv[o + 5] = v1; rUv[o + 6] = u0; rUv[o + 7] = v1;
+  };
+  for (let i = 0; i < NQ; i++) {
+    if (i < NR) { const c = i % 8; quadUv(i, c / 8, MDL_PFX.rv0, (c + 1) / 8, 1); }
+    const v = i * 4;
+    rIdx.push(v, v + 1, v + 2, v, v + 2, v + 3);
+  }
+  quadUv(QD, 0, 0, MDL_PFX.cu1, MDL_PFX.cv1);
+  quadUv(QH, MDL_PFX.gu0, MDL_PFX.gv0, 1, MDL_PFX.gv1);
+  rCol.fill(1);
+  // floating runes alternate the portal's violet / blue (white glyphs read as stray arrows against the sky)
+  const C_RUNE = new THREE.Color(0xa47cff), C_RUNE2 = new THREE.Color(0x6fc2ff), C_DECAL = new THREE.Color(0xb48cff), C_HALO = new THREE.Color(0x9a6cff);
+  const quadCol = (q, c, a) => {
+    for (let k = 0; k < 4; k++) { const o = q * 16 + k * 4; rCol[o] = c.r; rCol[o + 1] = c.g; rCol[o + 2] = c.b; rCol[o + 3] = a; }
+  };
+  for (let i = 0; i < NR; i++) quadCol(i, i % 3 === 1 ? C_RUNE2 : C_RUNE, 1);
+  const posAttr = new THREE.BufferAttribute(rPos, 3), colAttr = new THREE.BufferAttribute(rCol, 4);
+  posAttr.setUsage(THREE.DynamicDrawUsage); colAttr.setUsage(THREE.DynamicDrawUsage);
+  rg.setAttribute('position', posAttr);
+  rg.setAttribute('uv', new THREE.BufferAttribute(rUv, 2));
+  rg.setAttribute('pcol', colAttr);
+  // per quad: 1 = the glyph covers what lies behind it (tinted runes read violet / blue even against a bright day sky),
+  // 0 = purely additive glow (ground circle, halo)
+  const occ = new Float32Array(NQ * 4);
+  for (let i = 0; i < NR * 4; i++) occ[i] = 1;
+  rg.setAttribute('pocc', new THREE.BufferAttribute(occ, 1));
+  rg.setIndex(rIdx);
+  rg.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, CY, 0), 5.6);
+  const runeMat = new THREE.ShaderMaterial({ uniforms: { map: { value: MDL_portalFxAtlas() } }, vertexShader: MDL_PFX_VS, fragmentShader: MDL_PFX_FS,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
+  runeMat.name = 'fx|portalRunes';
+  const runes = new THREE.Mesh(rg, runeMat);
+  runes.name = 'portalRunes';
+  runes.renderOrder = 4;
+  runes.userData.mdlFx = true;
+  runes.raycast = MDL_NOOP;
+  const camL = new THREE.Vector3(0, CY, 12), camR = new THREE.Vector3(1, 0, 0), camU = new THREE.Vector3(0, 1, 0);
+  runes.onBeforeRender = (renderer, scene, camera) => {
+    if (!camera || !camera.matrixWorld) return;
+    MDL_m4b.copy(runes.matrixWorld).invert();
+    camL.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(MDL_m4b);
+    camR.setFromMatrixColumn(camera.matrixWorld, 0).transformDirection(MDL_m4b);
+    camU.setFromMatrixColumn(camera.matrixWorld, 1).transformDirection(MDL_m4b);
+  };
+  p.group.add(runes);
+
+  p.solids.push({ x: -2, z: 0, r: 0.6 }, { x: 2, z: 0, r: 0.6 }, { x: 0, z: 0, r: 1.3 });
+  MDL_blocker(p.blockers, -2.05, 1.8, 0, 0.5, 1.8, 0.5, 0, 'portal');
+  MDL_blocker(p.blockers, 2.05, 1.8, 0, 0.5, 1.8, 0.5, 0, 'portal');
+  MDL_blocker(p.blockers, 0, 4.55, 0, 2.2, 1.0, 0.42, 0, 'portal');
+  MDL_blocker(p.blockers, 0, CY, 0, 1.75, 1.75, 0.14, 0, 'portal');
+  p.anchors.top = { x: 0, y: 5.6, z: 0, ry: 0 };
+  p.anchors.centre = { x: 0, y: CY, z: 0, ry: 0 };
+  p.anchors.center = p.anchors.centre;
+  p.anchors.front = { x: 0, y: 0.25, z: 3.2, ry: Math.PI };
+  p.surfaceMaterial = discMat;
+  p.runeGlow = glowK;                               // live rune glow intensities (x violet, y blue, z chains)
+  const ph = Math.random() * 20;
+  let near = 0, open = 0, clock = ph, tIn = 0;
+  p.update = (dt, t, st) => {
+    dt = dt > 0 ? (dt < 0.5 ? dt : 0.5) : 0;
+    tIn += dt;
+    const T = (typeof t === 'number' && t === t && t > 0) ? t : tIn;
+    near = damp(near, st && st.near ? 1 : 0, 2, dt);
+    open = damp(open, st && st.open ? 1 : 0, 1.2, dt);
+    clock += dt * (1 + 0.5 * near + 2.6 * open);
+    if (clock > 4000) clock -= 3600;
+    uni.uTime.value = clock;
+    uni.uGlow.value = 0.95 + 0.25 * near + 0.45 * open;
+    uni.uColA.value.lerpColors(MDL_PORTAL_VIOLET, MDL_PORTAL_BLUE, open);
+    const pu = 0.5 + 0.5 * Math.sin(T * 1.3 + ph);
+    glowK.x = (0.95 + 0.35 * pu) * (1 + 0.3 * near);
+    glowK.y = (0.9 + 0.3 * (0.5 + 0.5 * Math.sin(T * 1.1 + ph + 1.7))) * (1 + 0.3 * near + 0.4 * open);
+    const crack = Math.sin(T * 7.7 + ph) * Math.sin(T * 3.1) > 0.82 ? 0.55 : 0;
+    glowK.z = (0.42 + 0.16 * Math.sin(T * 2.3 + ph) + crack) * (1 + 0.4 * near);
+    const cs = open < 0.97 ? 1 - 0.25 * open : 1e-4;   // (bone scale ~0 = hidden)
+    chains.scale.set(cs, cs, open < 0.97 ? 1 : 1e-4);
+    // ground rune circle: a 4.1 m quad on the dais top, slowly turning
+    {
+      const a = (T * 0.06 + ph) % MDL_TAU, h = 2.05, ca = Math.cos(a) * h, sa = Math.sin(a) * h, o = QD * 12, y = 0.266;
+      rPos[o] = -ca - sa; rPos[o + 1] = y; rPos[o + 2] = sa - ca;
+      rPos[o + 3] = ca - sa; rPos[o + 4] = y; rPos[o + 5] = -sa - ca;
+      rPos[o + 6] = ca + sa; rPos[o + 7] = y; rPos[o + 8] = ca - sa;
+      rPos[o + 9] = -ca + sa; rPos[o + 10] = y; rPos[o + 11] = sa + ca;
+      quadCol(QD, C_DECAL, (0.32 + 0.1 * pu) * (1 + 0.45 * near + 0.6 * open));
+    }
+    // halo: camera-facing 7.5 m glow around the sealed surface (reads as emitted light at night, almost invisible by day)
+    {
+      const h = 3.75, o = QH * 12, rxh = camR.x * h, ryh = camR.y * h, rzh = camR.z * h, uxh = camU.x * h, uyh = camU.y * h, uzh = camU.z * h;
+      rPos[o] = -rxh - uxh; rPos[o + 1] = CY - ryh - uyh; rPos[o + 2] = -rzh - uzh;
+      rPos[o + 3] = rxh - uxh; rPos[o + 4] = CY + ryh - uyh; rPos[o + 5] = rzh - uzh;
+      rPos[o + 6] = rxh + uxh; rPos[o + 7] = CY + ryh + uyh; rPos[o + 8] = rzh + uzh;
+      rPos[o + 9] = -rxh + uxh; rPos[o + 10] = CY - ryh + uyh; rPos[o + 11] = -rzh + uzh;
+      C_HALO.lerpColors(MDL_PORTAL_VIOLET, MDL_PORTAL_BLUE, open);
+      quadCol(QH, C_HALO, (0.13 + 0.05 * pu) * (1 + 0.3 * near + 0.5 * open));
+    }
+    // floating runes (ellipse around the ring, in front of and behind it)
+    let rx = camL.z, rz = -camL.x;
+    const rl = Math.sqrt(rx * rx + rz * rz);
+    if (rl > 1e-4) { rx /= rl; rz /= rl; } else { rx = 1; rz = 0; }
+    const sp = 0.09 + 0.12 * near + 0.5 * open;
+    for (let i = 0; i < NR; i++) {
+      const q = MDL_rnd(i + 300), a = i / NR * MDL_TAU + clock * sp * 0.6 + q * 0.3;
+      const x = Math.sin(a) * (2.95 + 0.15 * Math.sin(T * 0.7 + i));
+      const y = CY + Math.cos(a) * 2.42 + 0.08 * Math.sin(T * 1.3 + i * 1.7);
+      const z = (i & 1 ? 0.5 : -0.5) + 0.12 * Math.sin(T * 0.9 + i * 2.3);
+      const s = 0.16 * (0.85 + 0.15 * Math.sin(T * 2.1 + i)) * (1 + 0.3 * near);
+      const o = i * 12, ux = rx * s, uz = rz * s;
+      rPos[o] = x - ux; rPos[o + 1] = y - s; rPos[o + 2] = z - uz;
+      rPos[o + 3] = x + ux; rPos[o + 4] = y - s; rPos[o + 5] = z + uz;
+      rPos[o + 6] = x + ux; rPos[o + 7] = y + s; rPos[o + 8] = z + uz;
+      rPos[o + 9] = x - ux; rPos[o + 10] = y + s; rPos[o + 11] = z - uz;
+      const tw = Math.sin(T * (0.8 + q) + i * 2.1);
+      const al = (0.45 + 0.4 * tw * tw + 0.25 * near) * smoothstep(0.35, 0.9, y);
+      for (let k = 0; k < 4; k++) rCol[i * 16 + k * 4 + 3] = al;
+    }
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+  };
+  p.update(0, 0, null);
+  return p;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Nameplate: canvas sprite (title gold, name small below), depthWrite false
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function MDL_plateDraw(ctx, w, h, title, name) {
+  ctx.clearRect(0, 0, w, h);
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.scale(w / h * 0.62, 1);
+  const bg = ctx.createRadialGradient(0, 0, 0, 0, 0, h * 0.52);
+  bg.addColorStop(0, 'rgba(8,6,14,0.55)');
+  bg.addColorStop(0.65, 'rgba(8,6,14,0.32)');
+  bg.addColorStop(1, 'rgba(8,6,14,0)');
+  ctx.fillStyle = bg;
+  ctx.fillRect(-h, -h / 2, h * 2, h);
+  ctx.restore();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  const fam = "Georgia, 'Times New Roman', serif";
+  let fs = 46;
+  ctx.font = 'bold ' + fs + 'px ' + fam;
+  while (fs > 18 && ctx.measureText(title).width > w * 0.9) { fs -= 2; ctx.font = 'bold ' + fs + 'px ' + fam; }
+  const ty = name ? h * 0.36 : h * 0.5;
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = 'rgba(14,9,4,0.92)';
+  ctx.strokeText(title, w / 2, ty);
+  const gg = ctx.createLinearGradient(0, ty - fs * 0.5, 0, ty + fs * 0.5);
+  gg.addColorStop(0, '#fff0b8');
+  gg.addColorStop(0.5, '#ecc35c');
+  gg.addColorStop(1, '#b07a26');
+  ctx.fillStyle = gg;
+  ctx.fillText(title, w / 2, ty);
+  if (name) {
+    const tw = Math.min(w * 0.42, ctx.measureText(title).width * 0.5 + 10), ly = h * 0.6;
+    ctx.strokeStyle = 'rgba(232,191,90,0.75)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(w / 2 - tw, ly); ctx.lineTo(w / 2 - 12, ly);
+    ctx.moveTo(w / 2 + 12, ly); ctx.lineTo(w / 2 + tw, ly);
+    ctx.stroke();
+    ctx.fillStyle = '#ecc35c';
+    ctx.beginPath();
+    ctx.moveTo(w / 2, ly - 6); ctx.lineTo(w / 2 + 6, ly); ctx.lineTo(w / 2, ly + 6); ctx.lineTo(w / 2 - 6, ly);
+    ctx.closePath();
+    ctx.fill();
+    let fn = 30;
+    ctx.font = 'italic ' + fn + 'px ' + fam;
+    while (fn > 14 && ctx.measureText(name).width > w * 0.9) { fn -= 2; ctx.font = 'italic ' + fn + 'px ' + fam; }
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(10,8,6,0.9)';
+    ctx.strokeText(name, w / 2, h * 0.8);
+    ctx.fillStyle = '#efe8d8';
+    ctx.fillText(name, w / 2, h * 0.8);
+  }
+}
+
+// -> { sprite, setOpacity(a), dispose() }   sprite ≈ 2.2 × 0.55 m, centred on its position
+function MDL_makeNameplate(title, name) {
+  const T = title === undefined || title === null ? '' : String(title);
+  const N = name === undefined || name === null ? '' : String(name);
+  const tex = makeCanvasTexture(512, 128, (ctx, w, h) => MDL_plateDraw(ctx, w, h, T, N));
+  tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.name = 'fx:nameplate';
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false, toneMapped: false });
+  mat.name = 'fx|nameplate';
+  const sprite = new THREE.Sprite(mat);
+  sprite.name = 'nameplate';
+  sprite.scale.set(2.2, 0.55, 1);
+  sprite.renderOrder = 8;
+  sprite.castShadow = false;
+  sprite.raycast = MDL_NOOP;
+  sprite.userData.mdlFx = true;
+  return {
+    sprite,
+    setOpacity(a) {
+      a = a > 0 ? (a < 1 ? +a : 1) : 0;
+      mat.opacity = a;
+      sprite.visible = a > 0.004;
+    },
+    dispose() {
+      if (sprite.parent) sprite.parent.remove(sprite);
+      tex.dispose();
+      mat.dispose();
+    }
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Spirit look (Geisterwölfe): translucent glowing ghost — cloned materials (cached per colour + source material) with a
+// fresnel rim (onBeforeCompile), additive wisps at the legs, glowing eyes, no shadow
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MDL_SPIRIT_MATS = new Map();     // 'hex|uuid' → converted material;  'hex|partKey' → converted array
+const MDL_SPIRIT_PULSE = new Map();    // hex → [material, base emissive intensity, rim base colour, ...]
+
+function MDL_spiritCompile(shader) {
+  shader.uniforms.mdlRimCol = this.userData.mdlRim;
+  shader.fragmentShader = 'uniform vec3 mdlRimCol;\n' + shader.fragmentShader.replace('#include <opaque_fragment>',
+    'float mdlR = 1.0 - abs( dot( normal, normalize( vViewPosition ) ) );\n' +
+    'mdlR = mdlR * mdlR;\n' +
+    'outgoingLight += mdlRimCol * ( 0.1 + 1.6 * mdlR );\n' +
+    'diffuseColor.a = clamp( diffuseColor.a * ( 0.55 + 1.1 * mdlR ), 0.0, 1.0 );\n' +
+    '#include <opaque_fragment>');
+}
+
+function MDL_spiritMat(src, hex) {
+  if (!src || typeof src.clone !== 'function') return src;
+  const key = hex + '|' + src.uuid;
+  let m = MDL_SPIRIT_MATS.get(key);
+  if (m) return m;
+  m = src.clone();
+  MDL_cA.setHex(hex);
+  if (src.isMeshBasicMaterial || src.isSpriteMaterial) {
+    if (m.color) m.color.copy(MDL_cA).lerp(MDL_WHITE, 0.55);
+    m.fog = false;
+    m.toneMapped = false;
+  } else {
+    if (m.color) m.color.lerp(MDL_cA, 0.72);
+    if (m.emissive) { m.emissive.copy(MDL_cA); m.emissiveIntensity = 0.4; }
+    m.transparent = true;
+    m.opacity = 0.6;
+    m.depthWrite = true;
+    m.userData.mdlRim = { value: new THREE.Color(hex) };
+    m.onBeforeCompile = MDL_spiritCompile;
+    let L = MDL_SPIRIT_PULSE.get(hex);
+    if (!L) { L = []; MDL_SPIRIT_PULSE.set(hex, L); }
+    L.push(m, m.emissiveIntensity, new THREE.Color(hex));
+  }
+  m.name = 'spirit|' + (src.name || '');
+  MDL_SPIRIT_MATS.set(key, m);
+  return m;
+}
+
+class MDL_SpiritLook {
+  constructor(model, hex) {
+    const g = model.isObject3D ? model : model.group;
+    this.group = g;
+    this.elem = 'spirit';
+    this.hex = hex;
+    this.species = (g.userData && g.userData.mdlSpecies) || model.species || '';
+    this.abs = (g.userData && g.userData.mdlAbs) || {};
+    this.t = 0; this.run = 0; this.rid = 0;
+    this.fx = []; this.extras = []; this.hidden = []; this.mats = []; this.base = []; this.shadow = [];
+    this.boltMats = null; this.wispMat = null;
+    g.traverse((o) => {
+      if (!o.isMesh || o.userData.mdlFx || o.name === 'shadowProxy') return;
+      const ud = o.geometry && o.geometry.userData;
+      if (!ud || typeof ud.mdlKey !== 'string' || ud.mdlKey.slice(0, 3) !== 'cr:') return;
+      if (o.userData.mdlPreTint !== undefined) { o.material = o.userData.mdlPreTint; delete o.userData.mdlPreTint; }
+      const src = o.material;
+      const ck = hex + '|' + ud.mdlKey + '|' + (Array.isArray(src) ? 'a' : src.uuid);
+      let mat = MDL_SPIRIT_MATS.get(ck);
+      if (mat === undefined) {
+        mat = Array.isArray(src) ? src.map((m) => MDL_spiritMat(m, hex)) : MDL_spiritMat(src, hex);
+        MDL_SPIRIT_MATS.set(ck, mat);
+      }
+      this.base.push(o, o.material);
+      o.material = mat;
+      this.shadow.push(o, o.castShadow);
+      o.castShadow = false;
+    });
+    const head = this.pivot('head');
+    if (head) {
+      for (const o of head.children) {
+        if (o.userData && o.userData.mdlFx) continue;
+        const own = o.isMesh && o.geometry && o.geometry.userData && o.geometry.userData.mdlKey;
+        if ((o.isMesh && !own) || o.isSprite) { o.visible = false; this.hidden.push(o); }
+      }
+    }
+    MDL_cA.setHex(hex);
+    const light = MDL_cA.clone().lerp(MDL_WHITE, 0.5).getHex();
+    const eye = this.mat('glow', light, 1), halo = this.mat('glow', hex, 0.4), aura = this.mat('glow', hex, 0.16);
+    const wisp = this.mat('glow', hex, 0.8);
+    this.wispMat = wisp;
+    const hd = this.abs.head;
+    if (this.species === 'wolf') {
+      for (const s of [-1, 1]) { this.spr(eye, 'head', s * 0.07, 0.99, 0.885, 0.13, 4); this.spr(halo, 'head', s * 0.075, 0.99, 0.88, 0.3, 4); }
+    } else if (hd) this.spr(eye, 'head', hd[0], hd[1], hd[2] + 0.2, 0.35, 4);
+    const bd = this.abs.body || [0, 0.7, 0];
+    this.spr(aura, null, 0, bd[1], bd[2], 1.6, 4);
+    const paws = [];
+    for (const n of ['flLk', 'flRk', 'hlLk', 'hlRk']) { const a = this.abs[n]; if (a) paws.push(a[0], 0.06, a[2]); }
+    if (!paws.length) paws.push(0.12, 0.06, 0.42, -0.12, 0.06, 0.42, 0.12, 0.06, -0.5, -0.12, 0.06, -0.5);
+    for (let i = 0; i < paws.length; i += 3) {
+      for (let k = 0; k < 2; k++) {
+        const m = this.mat('smoke', hex, 0);
+        this.spr(m, null, paws[i], paws[i + 1], paws[i + 2], 0.3, 10, k * 0.5 + i * 0.11, 0.6);
+      }
+    }
+    const R = Math.max(0.35, Math.abs(paws[0]) + 0.3);
+    for (let w = 0; w < 2; w++) for (let k = 0; k < 3; k++) this.spr(wisp, null, R, bd[1] * 0.9, bd[2], 0.2 * (1 - k * 0.26), 11, w / 2, k);
+    this.update(0, 0, MDL_NOSTATE);
+  }
+
+  update(dt, t, st) {
+    MDL_ElemLook.prototype.update.call(this, dt, t, st);
+    const T = (typeof t === 'number' && t === t && t > 0) ? t : this.t;
+    const L = MDL_SPIRIT_PULSE.get(this.hex);
+    if (L) {
+      const k = 0.82 + 0.18 * Math.sin(T * 2.2) + 0.06 * Math.sin(T * 7.1);
+      for (let i = 0; i < L.length; i += 3) {
+        L[i].emissiveIntensity = L[i + 1] * k;
+        L[i].userData.mdlRim.value.copy(L[i + 2]).multiplyScalar(0.8 + 0.35 * k);
+      }
+    }
+  }
+
+  dispose() {
+    for (const r of this.fx) if (r.s.parent) r.s.parent.remove(r.s);
+    for (const o of this.hidden) o.visible = true;
+    for (let i = 0; i < this.base.length; i += 2) this.base[i].material = this.base[i + 1];
+    for (let i = 0; i < this.shadow.length; i += 2) this.shadow[i].castShadow = this.shadow[i + 1];
+    for (const m of this.mats) m.dispose();
+    this.fx.length = 0; this.hidden.length = 0; this.base.length = 0; this.shadow.length = 0; this.mats.length = 0;
+    if (this.group.userData.mdlSpiritLook === this) delete this.group.userData.mdlSpiritLook;
+  }
+}
+MDL_SpiritLook.prototype.pivot = MDL_ElemLook.prototype.pivot;
+MDL_SpiritLook.prototype.spr = MDL_ElemLook.prototype.spr;
+MDL_SpiritLook.prototype.mat = MDL_ElemLook.prototype.mat;
+
+const MDL_SPIRIT_NONE = Object.freeze({ elem: null, update: MDL_NOOP, dispose: MDL_NOOP });
+
+function MDL_spiritLook(model, colorHex) {
+  const g = model && (model.isObject3D ? model : model.group);
+  if (!g || typeof g.traverse !== 'function') return MDL_SPIRIT_NONE;
+  let hex = 0x9fffe0;
+  if (typeof colorHex === 'number' && colorHex === colorHex) hex = colorHex & 0xffffff;
+  else if (typeof colorHex === 'string') { MDL_cA.set(colorHex); hex = MDL_cA.getHex(); }
+  const old = g.userData.mdlSpiritLook;
+  if (old) { if (old.hex === hex) return old; old.dispose(); }
+  const look = new MDL_SpiritLook(model, hex);
+  g.userData.mdlSpiritLook = look;
+  return look;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Raven (Walküren-Rabengeist): ≈ 0.9 m wingspan, forward +Z, body centre at the origin
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function MDL_ravenFeather() {
+  let m = MDL_VAR.get('vp|raven');
+  if (!m) {
+    m = new THREE.MeshLambertMaterial({ map: Mats.texture('furDark'), color: 0x6a6480, emissive: 0x1e0c3c, emissiveIntensity: 0.45,
+      side: THREE.DoubleSide, flatShading: true });
+    m.name = 'vp|raven';
+    MDL_VAR.set('vp|raven', m);
+  }
+  return m;
+}
+
+function MDL_ravenWing(b, s) {
+  const F = MDL_ravenFeather();
+  b.m(F).sheet(7, 2, (u, v, out) => {
+    const x = s * (0.035 + u * 0.415);
+    const zl = 0.055 - u * 0.025 - u * u * 0.07;
+    const c = u < 0.45 ? lerp(0.15, 0.17, u / 0.45) : lerp(0.17, 0.085, (u - 0.45) / 0.55);
+    let zt = zl - c;
+    if (v === 1 && u > 0.5) zt -= (Math.round(u * 14) & 1) ? 0.035 : 0;      // primary fingers
+    out.set(x, 0.02 + Math.sin(u * Math.PI) * 0.018 - v * 0.006 - u * u * 0.02, lerp(zl, zt, v));
+  }, 1, 1);
+  b.tube([s * 0.035, 0.021, 0.055, 0.016, s * 0.2, 0.034, 0.04, 0.012, s * 0.36, 0.025, -0.005, 0.007, s * 0.45, 0.0, -0.06, 0.003], 4, 2, true);
+}
+
+function MDL_ravenTrailGeo() {
+  let g = MDL_FXG.get('ravenTrail');
+  if (g) return g;
+  // two crossed quads (horizontal wake as wide as the wings, a narrower vertical fin); u along the trail
+  const pos = new Float32Array([
+    -0.42, 0, -0.02, 0.42, 0, -0.02, 0.06, 0, -0.95, -0.06, 0, -0.95,
+    0, -0.12, -0.02, 0, 0.12, -0.02, 0, 0.03, -0.95, 0, -0.03, -0.95]);
+  const uv = new Float32Array([0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0]);
+  g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+  g.computeBoundingSphere();
+  MDL_FXG.set('ravenTrail', g);
+  return g;
+}
+
+function MDL_ravenTrailTex() {
+  let t = MDL_FXT.get('ravenTrail');
+  if (t) return t;
+  t = makeCanvasTexture(128, 32, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    for (let x = 0; x < w; x++) {
+      const u = x / w, along = Math.pow(1 - u, 1.6) * smoothstep(0, 0.08, u);
+      for (let y = 0; y < h; y++) {
+        const v = Math.abs(y / (h - 1) - 0.5) * 2, across = Math.pow(1 - v * v, 1.5);
+        const streak = 0.75 + 0.25 * Math.sin(v * 19 + u * 6);
+        ctx.fillStyle = 'rgba(255,255,255,' + clamp(along * across * streak, 0, 1).toFixed(3) + ')';
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  });
+  t.wrapS = THREE.ClampToEdgeWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+  t.name = 'fx:ravenTrail';
+  MDL_FXT.set('ravenTrail', t);
+  return t;
+}
+
+// -> { group, update(dt, t, { flap = 1 (0 glide … 1 full beats), dive = 0 (0 … 1 wings folded back) }) }
+function MDL_makeRaven() {
+  const group = new THREE.Group();
+  group.name = 'raven';
+  const body = new THREE.Group();
+  group.add(body);
+  const F = MDL_ravenFeather();
+  body.add(MDL_mesh('raven:body', (b) => {
+    b.m(F);
+    b.sc(0.78, 0.72, 1.55).sph(0.072, 0, 0, -0.005, 0, 0, 0, 8, 6);
+    b.sc(0.92, 0.86, 1.0).sph(0.05, 0, 0.03, 0.12, 0, 0, 0, 7, 5);
+    b.sc(0.85, 0.65, 1.0).sph(0.042, 0, -0.012, 0.085, 0, 0, 0, 6, 4);
+    b.sheet(4, 2, (u, v, out) => {                   // wedge-shaped tail
+      const w = lerp(0.03, 0.078, v), d = 0.5 - Math.abs(u - 0.5);
+      out.set((u - 0.5) * 2 * w, 0.004 - v * 0.012, -0.085 - v * (0.16 + d * 0.06));
+    }, 1, 1);
+    b.m(Mats.color(0x26262c));
+    b.cone(0.017, 0.085, 0, 0.02, 0.205, MDL_HPI + 0.15, 0, 0, 5);
+    for (const s of [-1, 1]) b.limb(s * 0.02, -0.04, -0.02, s * 0.022, -0.058, -0.075, 0.006, 0.004, 4);
+    b.m(Mats.basic(0xe6f6ff, { fog: false }));
+    for (const s of [-1, 1]) b.sph(0.012, s * 0.031, 0.045, 0.148, 0, 0, 0, 5, 4);
+  }, false));
+  const wingL = new THREE.Group(), wingR = new THREE.Group();
+  wingL.position.set(0.035, 0.02, 0.03);
+  wingR.position.set(-0.035, 0.02, 0.03);
+  wingL.add(MDL_mesh('raven:wingL', (b) => MDL_ravenWing(b, 1), false, 0.035, 0.02, 0.03));
+  wingR.add(MDL_mesh('raven:wingR', (b) => MDL_ravenWing(b, -1), false, -0.035, 0.02, 0.03));
+  body.add(wingL, wingR);
+  const trailMat = new THREE.MeshBasicMaterial({ map: MDL_ravenTrailTex(), color: 0xb9a8ff, transparent: true, opacity: 0.45,
+    blending: THREE.AdditiveBlending, depthWrite: false, fog: false, toneMapped: false, side: THREE.DoubleSide });
+  trailMat.name = 'fx|ravenTrail';
+  const trail = new THREE.Mesh(MDL_ravenTrailGeo(), trailMat);
+  trail.name = 'ravenTrail';
+  trail.renderOrder = 5;
+  trail.userData.mdlFx = true;
+  trail.raycast = MDL_NOOP;
+  body.add(trail);
+  const auraMat = MDL_fxSpriteMat('glow', 0xb9a8ff, 0.45), eyeMat = MDL_fxSpriteMat('glow', 0xdff2ff, 0.9);
+  const aura = MDL_fxSprite(auraMat, body, 0, 0.01, 0.0, 0.75);
+  const eyes = MDL_fxSprite(eyeMat, body, 0, 0.045, 0.155, 0.1);
+  aura.renderOrder = 5; eyes.renderOrder = 6;
+  let ph = Math.random() * MDL_TAU, kf = 1, kd = 0, tIn = 0;
+  const ph0 = Math.random() * 10;
+  function update(dt, t, st) {
+    dt = dt > 0 ? (dt < 0.1 ? dt : 0.1) : 0;
+    st = st || MDL_NOSTATE;
+    tIn += dt;
+    const T = (typeof t === 'number' && t === t && t > 0) ? t : tIn;
+    let fl = st.flap === undefined ? 1 : +st.flap;
+    fl = fl > 0 ? (fl < 1.5 ? fl : 1.5) : 0;
+    let dv = +st.dive;
+    dv = dv > 0 ? (dv < 1 ? dv : 1) : 0;
+    kf = damp(kf, fl, 6, dt);
+    kd = damp(kd, dv, 9, dt);
+    ph += dt * MDL_TAU * (2.1 + 2.7 * kf);
+    if (ph > 1000) ph -= 100 * MDL_TAU;
+    const A = (0.14 + 0.8 * (kf < 1 ? kf : 1)) * (1 - kd), s = Math.sin(ph);
+    const base = 0.12 * (1 - kd) - 0.12 * kd;
+    wingL.rotation.set(0, kd * 1.2, base + A * s);
+    wingR.rotation.set(0, -kd * 1.2, -(base + A * s));
+    body.position.y = -A * 0.03 * s;
+    body.rotation.x = 0.06 * kd + 0.05 * A * Math.cos(ph);
+    trailMat.opacity = clamp(0.3 + 0.35 * kd + 0.1 * kf + 0.08 * Math.sin(T * 3.1 + ph0), 0, 1);
+    trail.scale.set(1 - 0.45 * kd, 1, 1 + 1.3 * kd);
+    auraMat.opacity = clamp(0.38 + 0.1 * Math.sin(T * 4.3 + ph0) + 0.2 * kd, 0, 1);
+    const as = 0.7 + 0.08 * Math.sin(T * 5.7 + ph0);
+    aura.scale.set(as, as, as);
+    const es = 0.09 + 0.015 * Math.sin(T * 9.1 + ph0);
+    eyes.scale.set(es, es, es);
+  }
+  update(0, 0, null);
+  return { group, update, wingspan: 0.9 };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Ice armour of the Gletscher-Avatar: icy tint of every Viking material, glowing crystal pauldrons, bracers and crown,
+// frost mist + sparkles. Built on the first activation, afterwards toggled without allocation.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const MDL_ICE_MATS = new WeakMap();
+const MDL_ICE_C = new THREE.Color(0xcfeeff), MDL_ICE_E = new THREE.Color(0x2a74b0);
+let MDL_ICE_CRYSTAL = null;
+
+function MDL_iceMat(m) {
+  if (!m) return m;
+  let t = MDL_ICE_MATS.get(m);
+  if (t) return t;
+  if (Array.isArray(m)) t = m.map(MDL_iceMat);
+  else if (!m.color || m.isMeshBasicMaterial || m.isSpriteMaterial || m.isShaderMaterial || typeof m.clone !== 'function' ||
+    (m.userData && m.userData.mdlKeep)) t = m;
+  else {
+    t = m.clone();
+    t.color.lerp(MDL_ICE_C, 0.55);
+    if (t.emissive) { t.emissive.copy(MDL_ICE_E); t.emissiveIntensity = 0.42; }
+    if (t.isMeshStandardMaterial) { t.roughness = Math.min(t.roughness, 0.32); t.metalness = Math.max(t.metalness, 0.25); }
+    t.name = (m.name || '') + '|ice';
+  }
+  MDL_ICE_MATS.set(m, t);
+  return t;
+}
+
+function MDL_iceCrystal() {
+  if (!MDL_ICE_CRYSTAL) {
+    MDL_ICE_CRYSTAL = new THREE.MeshLambertMaterial({ color: 0xd8f4ff, emissive: 0x47aef0, emissiveIntensity: 0.8, flatShading: true });
+    MDL_ICE_CRYSTAL.name = 'vp|iceCrystal';
+  }
+  return MDL_ICE_CRYSTAL;
+}
+
+function MDL_icePauldron(b, s) {
+  b.m(MDL_iceCrystal());
+  b.sc(1.2, 0.62, 1.25).sph(0.128, s * 0.315, 1.535, 0, 0, 0, s * 0.25, 6, 3);
+  MDL_elemSpike(b, s * 0.37, 1.585, 0.03, 0.22, 0.042, 0.12, s * 0.55);
+  MDL_elemSpike(b, s * 0.32, 1.62, -0.07, 0.17, 0.036, -0.38, s * 0.3);
+  MDL_elemSpike(b, s * 0.41, 1.52, 0.07, 0.14, 0.032, 0.42, s * 0.95);
+  MDL_elemSpike(b, s * 0.29, 1.635, 0.075, 0.12, 0.03, 0.42, s * 0.12);
+  MDL_elemSpike(b, s * 0.42, 1.5, -0.06, 0.12, 0.03, -0.4, s * 1.1);
+}
+
+function MDL_iceBracer(b, s) {
+  b.m(MDL_iceCrystal());
+  b.cyl(0.07, 0.062, 0.19, s * 0.295, 1.025, 0.004, 0, 0, 0, 6);
+  MDL_elemSpike(b, s * 0.355, 1.08, 0.0, 0.12, 0.026, 0.1, s * 1.2);
+  MDL_elemSpike(b, s * 0.35, 0.99, -0.02, 0.1, 0.022, -0.3, s * 1.3);
+  MDL_elemSpike(b, s * 0.3, 1.05, -0.06, 0.09, 0.02, -1.0, s * 0.4);
+}
+
+function MDL_iceCrown(b) {
+  b.m(MDL_iceCrystal());
+  b.sc(1, 1, 1.1).ring(0.138, 0.016, 0, 1.855, 0.01, -0.08, 0, 0, 14, 3);
+  const H = [0.24, 0.15, 0.11, 0.09, 0.08, 0.09, 0.11, 0.15];
+  for (let i = 0; i < 8; i++) {
+    const a = i / 8 * MDL_TAU, x = Math.sin(a) * 0.138, z = 0.01 + Math.cos(a) * 0.152, y = 1.86 - Math.cos(a) * 0.012;
+    MDL_elemSpike(b, x, y + 0.02, z, H[i], i ? 0.026 : 0.034, Math.cos(a) * 0.32, Math.sin(a) * 0.32);
+  }
+}
+
+class MDL_IceLook {
+  constructor(model) {
+    const g = model.isObject3D ? model : model.group;
+    this.group = g;
+    this.abs = (g.userData && g.userData.mdlAbs) || {};
+    this.on = false; this.applied = false; this.built = false; this.k = 0; this.t = 0; this.rescan = 0;
+    this.parts = []; this.sprites = []; this.mats = []; this.fx = [];
+    // Self-drive: a caller that stops calling update() after setActive(false) (or never calls it) still gets the fade-out and the
+    // material restore — the aura sprite's onBeforeRender steps the look with the real frame time whenever no update() came in.
+    this.ext = false; this.last = 0;
+    this._tick = () => {
+      const now = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+      const dt = this.last > 0 ? now - this.last : 0;
+      this.last = now;
+      if (this.ext) { this.ext = false; return; }
+      this._step(dt, 0);
+    };
+    this._apply = (o) => {
+      if (!o.isMesh || o.userData.mdlFx || o.name === 'shadowProxy' || o.userData.mdlPreIce !== undefined) return;
+      const t = MDL_iceMat(o.material);
+      if (t === o.material) return;
+      o.userData.mdlPreIce = o.material;
+      o.material = t;
+    };
+    this._restore = (o) => {
+      if (!o.isMesh || o.userData.mdlPreIce === undefined) return;
+      o.material = o.userData.mdlPreIce;
+      o.userData.mdlPreIce = undefined;
+    };
+  }
+
+  _pivot(name) {
+    const o = this.group.getObjectByName(name);
+    return o && this.abs[name] ? o : null;
+  }
+
+  _part(key, pivotName, build) {
+    const par = this._pivot(pivotName);
+    if (!par) return;
+    const a = this.abs[pivotName];
+    const mesh = MDL_mesh(key, build, false, a[0], a[1], a[2]);
+    mesh.userData.mdlFx = true;
+    mesh.raycast = MDL_NOOP;
+    mesh.visible = false;
+    par.add(mesh);
+    this.parts.push(mesh);
+  }
+
+  _build() {
+    this.built = true;
+    this._part('ice:pauldronL', 'shL', (b) => MDL_icePauldron(b, 1));
+    this._part('ice:pauldronR', 'shR', (b) => MDL_icePauldron(b, -1));
+    this._part('ice:bracerL', 'elL', (b) => MDL_iceBracer(b, 1));
+    this._part('ice:bracerR', 'elR', (b) => MDL_iceBracer(b, -1));
+    this._part('ice:crown', 'neck', MDL_iceCrown);
+    const root = this._pivot('pv') || this.group, ry = this.abs.pv ? this.abs.pv[1] : 0;
+    const aura = MDL_fxSpriteMat('glow', 0x9fdcff, 0), spark = MDL_fxSpriteMat('spark', 0xe6f8ff, 0);
+    this.mats.push(aura, spark);
+    const add = (mat, x, y, z, s, kind, ph, q) => {
+      const sp = MDL_fxSprite(mat, root, x, y - ry, z, s);
+      sp.visible = false;
+      this.sprites.push(sp);
+      this.fx.push({ s: sp, k: kind, x, y: y - ry, z, sz: s, ph, q, m: mat });
+    };
+    add(aura, 0, 1.15, 0, 2.3, 0, 0, 0);
+    this.sprites[0].frustumCulled = false;
+    this.sprites[0].onBeforeRender = this._tick;
+    for (let i = 0; i < 8; i++) add(spark, 0.5 + MDL_rnd(i + 400) * 0.15, 0.4 + MDL_rnd(i + 401) * 1.5, 0, 0.12, 1, i / 8, 0);
+    for (let i = 0; i < 4; i++) {
+      const m = MDL_fxSpriteMat('smoke', 0xdcefff, 0, true);
+      this.mats.push(m);
+      add(m, i % 2 ? 0.26 : -0.26, 0.08, i < 2 ? 0.18 : -0.16, 0.7, 2, i * 0.27, 0);
+    }
+  }
+
+  setActive(on) {
+    on = !!on;
+    if (on && !this.built) this._build();
+    this.on = on;
+    if (on) {
+      if (!this.applied) { this.group.traverse(this._apply); this.applied = true; this.rescan = 0.25; }
+      for (let i = 0; i < this.parts.length; i++) this.parts[i].visible = true;
+      for (let i = 0; i < this.sprites.length; i++) this.sprites[i].visible = true;
+    }
+  }
+
+  update(dt, t) {
+    this.ext = true;
+    this._step(dt, t);
+  }
+
+  _step(dt, t) {
+    dt = dt > 0 ? (dt < 0.1 ? dt : 0.1) : 0;
+    this.t += dt;
+    if (!this.built || (!this.on && !this.applied)) return;
+    const T = (typeof t === 'number' && t === t && t > 0) ? t : this.t;
+    this.k = damp(this.k, this.on ? 1 : 0, this.on ? 6 : 4, dt);
+    if (!this.on && this.k < 0.02) { this._off(); return; }
+    if (this.on) {
+      this.rescan -= dt;
+      if (this.rescan <= 0) { this.rescan = 0.25; this.group.traverse(this._apply); }       // new gear / held items
+    }
+    const k = this.k, e = MDL_ease(k), cs = 0.15 + 0.85 * e;
+    for (let i = 0; i < this.parts.length; i++) this.parts[i].scale.set(cs, cs, cs);
+    MDL_iceCrystal().emissiveIntensity = 0.72 + 0.28 * Math.sin(T * 2.6);
+    this.mats[0].opacity = (0.2 + 0.05 * Math.sin(T * 1.9)) * k;
+    this.mats[1].opacity = k;
+    const fx = this.fx;
+    for (let i = 0; i < fx.length; i++) {
+      const r = fx[i], s = r.s;
+      if (r.k === 1) {                               // sparkles circling the body
+        const a = r.ph * MDL_TAU + T * 0.6, tw = Math.sin(T * 2.7 + r.ph * 11), q = r.sz * (0.25 + (tw > 0 ? tw * tw * tw : 0) * 1.2);
+        s.position.set(Math.sin(a) * r.x, r.y + 0.2 * Math.sin(T * 0.9 + r.ph * 6), Math.cos(a) * r.x);
+        s.scale.set(q, q, q);
+      } else if (r.k === 2) {                        // frost mist curling up from the feet
+        const f = (T / 1.6 + r.ph) % 1;
+        s.position.set(r.x + Math.sin(r.ph * 13) * 0.06, r.y + f * 0.5, r.z);
+        const q = r.sz * (0.5 + 0.9 * f);
+        s.scale.set(q, q, q);
+        r.m.opacity = 0.32 * Math.sin(f * Math.PI) * k;
+      }
+    }
+  }
+
+  _off() {
+    this.k = 0;
+    if (this.applied) { this.group.traverse(this._restore); this.applied = false; }
+    for (let i = 0; i < this.parts.length; i++) this.parts[i].visible = false;
+    for (let i = 0; i < this.sprites.length; i++) this.sprites[i].visible = false;
+  }
+
+  dispose() {
+    this.on = false;
+    this._off();
+    for (const m of this.parts) if (m.parent) m.parent.remove(m);
+    for (const s of this.sprites) if (s.parent) s.parent.remove(s);
+    for (const m of this.mats) m.dispose();
+    this.parts.length = 0; this.sprites.length = 0; this.mats.length = 0; this.fx.length = 0;
+    this.built = false;
+    if (this.group.userData.mdlIceLook === this) delete this.group.userData.mdlIceLook;
+  }
+
+  get active() { return this.on; }
+}
+
+const MDL_ICE_NONE = Object.freeze({ setActive: MDL_NOOP, update: MDL_NOOP, dispose: MDL_NOOP, active: false });
+
+function MDL_iceArmorLook(model) {
+  const g = model && (model.isObject3D ? model : model.group);
+  if (!g || typeof g.traverse !== 'function') return MDL_ICE_NONE;
+  const old = g.userData.mdlIceLook;
+  if (old) return old;
+  const look = new MDL_IceLook(model);
+  g.userData.mdlIceLook = look;
+  return look;
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 //  PUBLIC API (CONTRACT §8)
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -5869,7 +7433,7 @@ const Models = {
   createArrow(tranq = false) { return MDL_makeArrow(!!tranq); },
 
   // Extension: fraction of an action's duration at which the blow / release lands (for hit timing).
-  actionImpact: Object.freeze({ swing: 0.45, chop: 0.5, stab: 0.45, shoot: 0.58 }),
+  actionImpact: Object.freeze({ swing: 0.45, chop: 0.5, stab: 0.45, shoot: 0.58, cast: 0.3 }),
 
   // ── Kattegat outpost (CONTRACT §19.7) ──
   // -> { group, size, solids, blockers, anchors, flames, update(dt, t, state) }   (see notes/30-models.js.md for all kinds)
@@ -5894,5 +7458,24 @@ const Models = {
   tintCreature(creatureModel, tint) { MDL_tintCreature(creatureModel, tint || null); },
 
   // -> { group, active, play(x, y, z, size, colorHex, variant = 'summon' | 'ritual' | 'dismiss'), update(dt) -> bool }
-  createSummonFx() { return MDL_makeSummonFx(); }
+  createSummonFx() { return MDL_makeSummonFx(); },
+
+  // ── v5: Runenmagie (CONTRACT §22.14) ──
+  // -> { group, size, solids, blockers, anchors: { top, centre, front }, update(dt, t, { near, open }) }  (+ surfaceMaterial, runeGlow)
+  createRunePortal() { return MDL_makeRunePortal(); },
+
+  // -> { sprite, setOpacity(a), dispose() }  (title gold, name small below; ≈ 2.2 × 0.55 m)
+  createNameplate(title, name) { return MDL_makeNameplate(title, name); },
+
+  // 'rune_staff_wood' | 'rune_staff_iron' (unknown → wood) -> { group, gemMaterial, glowMaterial, itemId, gems, mid, length, setGlow(k) }
+  createRuneStaff(itemId) { return MDL_makeRuneStaff(itemId); },
+
+  // translucent glowing ghost look -> { update(dt, t, { speed, running }), dispose() }  (same colour again → same handle)
+  spiritLook(creatureModel, colorHex) { return MDL_spiritLook(creatureModel, colorHex); },
+
+  // Walküren-Rabengeist -> { group, update(dt, t, { flap = 1, dive = 0 }), wingspan }
+  createRaven() { return MDL_makeRaven(); },
+
+  // Gletscher-Avatar look on a createViking() model -> { setActive(on), update(dt, t), dispose(), active }
+  iceArmorLook(vikingModel) { return MDL_iceArmorLook(vikingModel); }
 };

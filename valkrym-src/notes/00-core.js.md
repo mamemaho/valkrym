@@ -191,3 +191,88 @@ v4 final fix round (review of saves): `SaveFormat.validate` reads `version` / `d
 hand-edited file) counts like the number. `parse` compares the UTF-8 byte length with `MAX_BYTES` (`CORE_utf8Over`, no allocation, early exit;
 `text.length > MAX_BYTES` still short-circuits). `summary` returns `t = 0` unless `0 < t ≤ 8.64e15` (a valid Date — no „Invalid Date“ in slot
 rows) and clamps `play` to 0..1e8 s, `day` to 1..999999, `level` to 1..9999, `silver` to 0..1e12.
+
+## v5 (§22 Runenmagie) — core
+
+### New shared top-level names (after `ELEMENTALS`)
+`MAGIC, MAGIC_TREES, TALENTS, SPELLS, RUNE_STAFFS, SOCKET_RUNES, RUNE_DUNGEONS` — read-only by convention, not frozen. Private helpers:
+`CORE_CODE_CHARS`, `CORE_codeChar`, `CORE_keyLetter`, `CORE_keyChar` (input), IIFEs `CORE_fillCodeChars`, `CORE_finalizeMagic`.
+
+### `MAGIC` (§22.2) — exactly the contract fields plus a few harmless extras
+Extras: `LABELS ['Z','U','G','Y']`, `RANK_NAMES ['I','II','III','IV']`, `MAX_RANK 4`, `TIERS 7`, `ELEM_NAMES { lightning:'Blitz', frost:'Frost',
+nature:'Natur' }`, `DUNGEON_HINT` / `DUNGEON_SEALED` (in the literal and re-ensured by the post-pass), `CHECK` (self-check result, see below).
+
+### `MAGIC_TREES` (§22.3)
+`{ id, name, god, role, sub, color ('#rrggbb'), hex (number), elem, icon, desc, talents }`; god/role: Thor/Zerstörung, Ymir/Kontrolle & Schutz,
+Freyja & Odin/Heilung & Beschwörung. `talents` = ids sorted by (tier, col), filled by the post-pass.
+
+### `TALENTS` (§22.3) — all 54 exactly as the tables (names, max, fx k/v/t/u, req, desc, icons per the icon list; actives `icon = 'spell_<id>'`)
+- `fx` entries `{ k, v, t, u }`; **Raureif** carries an extra `flip: true` on its `slowK −0.05` entry: display with the opposite sign
+  („+5 % Verlangsamung“). Stats math uses `v` unchanged (slowK is the creature speed factor).
+- Negative values elsewhere display with „−“ (cd_bolt, lightningCost, costMult, lightningCdMult, frostCdMult, cd_heal).
+
+### `SPELLS` (§22.4) — field names (a value is a number for all ranks or a 4-array indexed rank−1)
+Every spell: `id, name, tree, talent, elem, elemName, kind, icon ('spell_<id>'), color, glow, css, cost, cd, range, snd, desc`.
+| id | values |
+|---|---|
+| bolt | `dmg[]`, `knock 1` |
+| chain | `dmg[]`, `jumps 3` (base; real = stats.chainJumps), `jumpRange 10`, `falloff 0.8` (real = stats.chainFalloff), `jumpDelay 0.06` |
+| nova | `radius[]`, `dmg[]`, `minFall 0.5`, `knock 14`, `stun 0.6` |
+| storm | `radius[]`, `dur[]`, `first 0.8`, `interval 0.45`, `dmg[]` (per strike), `splashR 2.5`, `splash 0.5`, `knock 6`, `boltHeight 18.5` (v5 fix pass: was 28 — the cloud then sat out of frame), `memory 2` (not struck in the last 2 strikes), `shakeR 25`, `shake 0.25`, `strikeSnd 'thunder'`, `strikeSndGap 0.3` |
+| lance | `dmg[]`, `speed 38`, `hitSnd 'ice_hit'` |
+| shield | `absorb[]`, `dur 20`, `explodeR 6`, `explodeKnock 4`, `breakSnd 'shield_break'` |
+| blizzard | `radius[]`, `dur 5`, `tick 0.5`, `dmg[]` (per tick) |
+| avatar | `dur[]`, `armor [0.5,0.55,0.6,0.7]`, `armorFlat 0.1`, `armorCap 0.85`, `lanceGap 0.2`, `lanceCost 0.5` |
+| heal | `heal[]`, `stamina[]` |
+| thorns | `dur[]`, `reflect[]`, `leech 0.5`, `manaHit 4`, `manaSpell 2`, `manaGap 0.25` |
+| wolves | `count 2`, `life[]` (+ identical `dur[]` alias for spellValue 'dur'), `power[]`, `glow 0x9fffe0` |
+| ravens | `dur[]`, `count[]` (raven count; identical alias `ravens[]`), `dmg[]` (per raven strike), `strikeT 1.2`, `reach 14`, `heal[]` (heal per second), `healTick 0.5`, `diveT 0.35`, `returnT 0.4` |
+Colours: lightning `color 0xcfe8ff`, `glow 0xffe27a`, `css '#ffe27a'`; frost 0x8fd8ff; nature 0x9fffb0; ravens 0xb9a8ff.
+
+### Staffs / runes / dungeons (§22.5)
+As the contract; the iron staff `fx` entries additionally carry `t/u` labels („Zauberschaden“ %, „maximales Mana“ ''). The post-pass stamps
+`id` and `name` (= ITEMS name) into every `RUNE_STAFFS` / `SOCKET_RUNES` entry. `RUNE_DUNGEONS` entries carry an extra `elemName`
+(Seele / Frost / Feuer) for the UI.
+
+### Post-pass + self-check (`CORE_finalizeMagic`, §22.6)
+Console-free; problems are collected as English developer strings in **`MAGIC.CHECK`** (`[]` = all fine; read it in tests). Checks:
+18 talents per tree, unique (tier, col), col 1 empty on T2/T4/T6, T7 only the ultimate, 4 actives per tree on col 1 with max 1 / no fx,
+T1..T6 ranks 50/50/51, every `req` exists in the same tree on an earlier tier, spell ↔ talent both ways (+ same tree), every fx stat key exists
+in `MAGIC.BASE`, rank arrays have 4 entries, staff/rune ITEMS types and socket counts, dungeon fields.
+Verified with scratch node scripts that load the real fragment with a stubbed THREE: `MAGIC.CHECK = []`, every talent row and spell row
+of CONTRACT.md parsed and compared field by field (names, max, fx k/v/t/u, req, desc, rank arrays, cost/cd/range/kind/snd), all descs /
+item / dungeon / tree texts found verbatim in the contract, icon list (42 passives) matches.
+
+### Items / recipes / engrams / type order (§22.7)
+- ITEMS block „rune magic“ right after the tavern fare (`skald_stew`): `rune_staff_wood, rune_staff_iron, rune_thunder, rune_frost, rune_soul,
+  rune_tome, mana_mead` exactly as specified (names unique). Types `staff` / `rune` / `tome` are not hand items → new stacks prefer backpack slots.
+- `CORE_TYPE_ORDER` += `staff 1.5, rune 8.4, tome 8.6`.
+- RECIPES `rune_staff_wood`, `rune_staff_iron` (workbench) appended after `mammoth_saddle`; post-pass `out = id` as before.
+- ENGRAMS `e_rune_staff` after `e_horse_saddle` (end of era 2), `e_rune_staff_iron` after `e_rune_altar`.
+- **Deviation (numbers only):** engram costs total **116**, not 118: the v4 total was really 109 (not 111 as §21.15 / §22.7 say; recount:
+  era 1 = 15, era 2 = 33, era 3 = 33, era 4 = 28). +2 +5 as specified → 116 ≤ 120 points at level 17, so „all unlockable at 17“ holds.
+- `SaveFormat`: `CORE_SAVE_OPTIONAL` += `['magic', CORE_isPlain]` (`'x'` / `[]` → „Der Spielstand ist beschädigt: „magic“ hat ein ungültiges
+  Format.“; missing / null accepted). `G.magic: null` slot added.
+
+### Input: layout-aware characters (§22.9)
+- `CORE_codeChar(code)`: `KeyA..KeyZ` → 'a'..'z', `Digit0..9` → '0'..'9' from a precomputed Map (no allocation), else null.
+- `CORE_keyChar(e)` = `CORE_keyLetter(e.key)` (one char a–z / A–Z lower-cased / ä ö ü / Ä Ö Ü lower-cased) `|| CORE_codeChar(e.code)`.
+- keydown (after typing-target / repeat / Escape-mute checks, only `!ctrlKey && !metaKey`): `ch = keyLetter(e.key) || _codeChar.get(code) ||
+  CORE_codeChar(code)` — small extension: a key whose `e.key` is not a letter (Option / AltGr symbol, dead key) first falls back to the letter
+  this physical key produced earlier (QWERTZ Mac: Option+„Y“ stays 'y'), then to the US character. `_codeChar.set(code, ch); _pressedChar.add(ch)`.
+- `pressedChar(ch)`, `consumeChar(ch)` (fast path: no allocation when not pressed; else deletes the char edge and the `_pressed` edge of every
+  code mapped to ch), `press(code, ch = CORE_codeChar(code))` (also records `_codeChar`), `endFrame` / `reset` / `_releaseAll` clear
+  `_pressedChar`. `_codeChar` survives `reset()` (learned layout). `consume(code)` does NOT touch char edges.
+- Browser-verified (smoke `--eval`): QWERTZ `KeyY`/'z' → 'z', `KeyZ`/'y' → 'y', Option `KeyZ`/'Ω' → learned 'y', Shift 'Z' → 'z', Ctrl+U → no
+  char (code edge kept), key repeat → no char edge.
+
+### Verified (v5)
+`node tools/check.mjs src/00-core.js` OK; private build OK (14 fragments); `tests/local.cjs smoke 1 7 g4 g7` all pass (0 errors / 0 warnings).
+
+### v5 final fix
+- Balance (review): avatar lance gap 0.2 → **0.4 s** (`MAGIC.AVATAR_LANCE_GAP`, `SPELLS.avatar.lanceGap`), avatar lance cost × 0.5 → **× 0.75**;
+  `SPELLS.heal.heal` 45/70/100/140 → **30/45/65/90**; `SPELLS.ravens.heal` 4/6/8/11 → **2/3/4/5** per s. Measured before: ≈ 655 DPS from avatar
+  lances at level 40, a 359 HP heal every 5 s, ravens 36.7 HP/s against a 100 HP player.
+- Input: `CORE_CHAR_RESERVED` (KeyW A S D E F Q C T R V X K B H M I J N, Tab, Space) never produces a character edge (AZERTY's z sits on KeyW =
+  forward and cast slot 0 on every step). A free key whose letter is none of `CORE_SPELL_CHARS` ('zugy') falls back to its US character
+  (AZERTY KeyZ 'w' → 'z'). `press(code, ch)` (programmatic) is unchanged.

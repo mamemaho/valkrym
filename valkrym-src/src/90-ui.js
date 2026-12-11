@@ -12,13 +12,13 @@ const UI_FEED_POOL = 8;                   // pooled notification nodes
 const UI_FEED_VISIBLE = 6;
 const UI_FEED_VISIBLE_BUILD = 4;          // … while the build bar takes the space below the feed
 const UI_FLOAT_POOL = 28;                 // pooled floating combat texts
-const UI_TABS = ['inventory', 'craft', 'engrams', 'character', 'companions'];
-const UI_TAB_LABEL = { inventory: 'Inventar', craft: 'Handwerk', engrams: 'Engramme', character: 'Charakter', companions: 'Gefährten' };
-const UI_TAB_ICON = { inventory: 'carry', craft: 'workbench', engrams: 'engram', character: 'xp', companions: 'beastmaster' };
+const UI_TABS = ['inventory', 'craft', 'engrams', 'character', 'magic', 'companions'];
+const UI_TAB_LABEL = { inventory: 'Inventar', craft: 'Handwerk', engrams: 'Engramme', character: 'Charakter', magic: 'Runenmagie', companions: 'Gefährten' };
+const UI_TAB_ICON = { inventory: 'carry', craft: 'workbench', engrams: 'engram', character: 'xp', magic: 'rune_magic', companions: 'beastmaster' };
 const UI_TAB_SUB = { inventory: 'Ausrüstung & Vorräte', craft: 'Werkzeug, Waffen & Rüstung fertigen', engrams: 'Wissen der vier Ären',
-  character: 'Attribute & Fertigkeiten', companions: 'Deine gezähmten Tiere' };
+  character: 'Attribute & Fertigkeiten', magic: 'Talente, Zauber & Runenstab', companions: 'Deine gezähmten Tiere' };
 const UI_TYPE_LABEL = { resource: 'Rohstoff', food: 'Nahrung', drink: 'Getränk', tool: 'Werkzeug', weapon: 'Waffe', ammo: 'Munition',
-  shield: 'Schild', armor: 'Rüstung', saddle: 'Sattel', currency: 'Währung' };
+  shield: 'Schild', armor: 'Rüstung', saddle: 'Sattel', currency: 'Währung', staff: 'Runenstab', rune: 'Rune', tome: 'Foliant' };
 const UI_TOOL_LABEL = { axe: 'Axt', pick: 'Spitzhacke', club: 'Keule', sword: 'Schwert', spear: 'Speer', bow: 'Bogen', torch: 'Lichtquelle' };
 const UI_SLOT_LABEL = { head: 'Kopf', body: 'Körper', shield: 'Schild' };
 const UI_SLOT_GHOST = { head: 'iron_helmet', body: 'leather_armor', shield: 'round_shield' };
@@ -44,7 +44,10 @@ const UI_FOOT = {
   trader: '<span><kbd>1×</kbd> verkauft ein Stück</span><span><kbd>Shift</kbd>+<kbd>Klick</kbd> oder <kbd>Alle</kbd> verkauft den ganzen Vorrat</span><span>100 Hacksilber sind eine Goldmünze</span>',
   tavern: '<span>Eine Rast füllt Leben, Ausdauer, Hunger und Durst</span><span>Met und Eintopf wirken eine Weile nach</span><span>100 Hacksilber sind eine Goldmünze</span>',
   captain: '<span>Die Drachenboote werden noch ausgerüstet</span><span>Lege Goldmünzen für die große Überfahrt zurück</span>',
-  quests: '<span>Stets drei Aufträge: Jagd · Sammeln · Zähmen</span><span>Erfüllte Aufträge löst du hier am Queststein ein</span>'
+  quests: '<span>Stets drei Aufträge: Jagd · Sammeln · Zähmen</span><span>Erfüllte Aufträge löst du hier am Queststein ein</span>',
+  // v5 (§22.16)
+  magic: '<span><kbd>Klick</kbd> Talent steigern</span><span>Zauber wählen, dann Leistenplatz klicken – oder ziehen</span><span><kbd>Z</kbd> <kbd>U</kbd> <kbd>G</kbd> <kbd>Y</kbd> wirken</span>',
+  scholar: '<span>Zurücksetzen kostet Goldmünzen</span><span>Runen sockelst du nur hier</span><span><kbd>Esc</kbd> schließen</span>'
 };
 // ── v2: Kattegat-Außenposten (CONTRACT §19.10). All content comes from G.craft; these are only fallbacks and UI-owned texts. ──
 // [fallback name, fallback title, fallback greeting] per NPC id
@@ -70,11 +73,12 @@ const UI_TAVERN = [
 const UI_QUEST_CAT = { hunt: 'Jagdauftrag', gather: 'Sammelauftrag', tame: 'Zähmauftrag' };
 const UI_QUEST_TODO = { hunt: 'zu erlegen', gather: 'zu sammeln', tame: 'zu zähmen' };
 const UI_QUEST_LINES = 3;                 // HUD tracker lines (slot 0 hunt, 1 gather, 2 tame)
-const UI_BUFF_IDS = ['berserker', 'skald'];
-const UI_BUFF_POOL = 4;                   // pooled HUD buff badges
+const UI_BUFF_IDS = ['berserker', 'skald', 'mana'];
+const UI_BUFF_POOL = 9;                   // pooled HUD buff badges (v5: tavern buffs + the timed rune-magic effects)
 // [name, effect] — only for item tooltips and as a fallback; active buffs bring their own name / desc (G.craft.activeBuffs())
-const UI_BUFF_INFO = { berserker: ['Berserkerwut', 'Nahkampfschaden +25 %'], skald: ['Skaldenlied', 'Hunger und Durst sinken nur halb so schnell'] };
-const UI_BUFF_COLOR = { berserker: '#ff8a5c', skald: '#8fd9c8' };
+const UI_BUFF_INFO = { berserker: ['Berserkerwut', 'Nahkampfschaden +25 %'], skald: ['Skaldenlied', 'Hunger und Durst sinken nur halb so schnell'],
+  mana: ['Runenfluss', 'Mana-Regeneration +50 %'] };
+const UI_BUFF_COLOR = { berserker: '#ff8a5c', skald: '#8fd9c8', mana: '#6f7dff' };
 const UI_RES_OK = { ok: true, reason: '' };
 const UI_RES_POOR = { ok: false, reason: 'Nicht genug Silber' };
 const UI_NONE = [];
@@ -91,13 +95,14 @@ const UI_CONTROLS = [
   ['<kbd>Rechtsklick</kbd>', 'Blocken (Schild)'],
   ['<kbd>1</kbd> – <kbd>8</kbd>', 'Schnellleiste'],
   ['<kbd>Q</kbd>', 'Munition wechseln'],
-  ['<kbd>Tab</kbd> / <kbd>I</kbd>', 'Inventar · Handwerk · Engramme'],
+  ['<kbd>Tab</kbd> / <kbd>I</kbd>', 'Inventar · Handwerk · Engramme · Runenmagie'],
   ['<kbd>B</kbd>', 'Baumodus'],
   ['<kbd>R</kbd> · <kbd>Mausrad</kbd> / <kbd>←</kbd><kbd>→</kbd> · <kbd>X</kbd>', 'Bauteil drehen · wechseln · abreißen'],
   ['<kbd>V</kbd>', 'Schnittansicht: Dach & Wände eigener Gebäude aus-/einblenden'],
   ['<kbd>F</kbd>', 'Gefährten: Folgen / Bleiben / Aggressiv'],
   ['<kbd>M</kbd>', 'Weltkarte · Schnellreise'],
   ['<kbd>H</kbd>', 'Elementar-Gefährten rufen / zurückschicken'],
+  ['<kbd>Z</kbd> <kbd>U</kbd> <kbd>G</kbd> <kbd>Y</kbd>', 'Runenzauber der Zauberleiste wirken'],
   ['<kbd>Mausrad</kbd>', 'Kamera-Zoom'],
   ['<kbd>K</kbd>', 'Ton an / aus'],
   ['<kbd>Esc</kbd>', 'Pause · Menü schließen']
@@ -121,9 +126,29 @@ const UI_WM_LEGEND = [
   ['elemental', 'Elementar-Gefährte', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#b48cff" stroke-width="1.6"/><circle cx="12" cy="12" r="5" fill="#ff6a1e" stroke="#2a1206" stroke-width="1.4"/></svg>'],
   ['runestone', 'Runenstein', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M8 21V7.5C8 4.5 10 3 12 3s4 1.5 4 4.5V21z" fill="#2a3440" stroke="#7fc4ff" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 7v10M12 10l-2.5-2.5M12 10l2.5-2.5" fill="none" stroke="#9fd6ff" stroke-width="1.4" stroke-linecap="round"/></svg>'],
   ['altar', 'Runen-Opferaltar', '<svg viewBox="0 0 24 24" class="vk-icon"><path d="M12 2.5 21 12l-9 9.5L3 12z" fill="#241634" stroke="#b07cff" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 7v10M12 12l-3-3.5M12 12l3-3.5" fill="none" stroke="#e2c8ff" stroke-width="1.5" stroke-linecap="round"/></svg>'],
+  // v5 (§22.16): scholar + sealed rune portal share one rune-ring glyph inside the village badge (85-minimap MAP_portalGlyph)
+  ['portal', 'Runen-Gelehrter &amp; Runenportal', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="12" r="9.5" fill="#140c06"/><circle cx="12" cy="12" r="7.6" fill="#2a1840"/><circle cx="12" cy="12" r="6.4" fill="none" stroke="#b48cff" stroke-width="2.2"/><path d="M12 8.6a3.4 3.4 0 1 1-3.2 2.3" fill="none" stroke="#7fd0ff" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="1.1" fill="#7fd0ff"/><path d="M10.8 4.4h2.4v2.4h-2.4zM10.8 17.2h2.4v2.4h-2.4zM4.4 10.8h2.4v2.4H4.4zM17.2 10.8h2.4v2.4h-2.4z" fill="#e2c8ff"/></svg>'],
   ['rumor', 'Gerücht', '<svg viewBox="0 0 24 24" class="vk-icon"><circle cx="12" cy="10.5" r="7" fill="#6a1410" stroke="#ff8a6a" stroke-width="1.5"/><circle cx="9.4" cy="10" r="1.7" fill="#ffd9c8"/><circle cx="14.6" cy="10" r="1.7" fill="#ffd9c8"/><path d="M9 17.5v3M12 17.5v3M15 17.5v3" stroke="#ff8a6a" stroke-width="1.5" stroke-linecap="round"/></svg>'],
   ['fog', 'Unerforscht', '<svg viewBox="0 0 24 24" class="vk-icon"><rect x="3" y="4" width="18" height="16" rx="1.5" fill="#221a10" fill-opacity=".92" stroke="#6b5636" stroke-width="1.2"/><path d="M5.5 10q3-2 6 0t6.5 0M5.5 14.5q3-2 6 0t6.5 0" fill="none" stroke="#4a3c26" stroke-width="1.2" stroke-linecap="round"/></svg>']
 ];
+// ── v5 (§22.16): rune magic — tab „Runenmagie“, scholar modal, HUD mana bar + spell bar ─────────────────────────
+const UI_ROMAN = ['I', 'II', 'III', 'IV'];
+const UI_SPELL_KEYS = ['Z', 'U', 'G', 'Y'];
+const UI_SCH_TABS = [['respec', 'Umskillen'], ['socket', 'Runen sockeln'], ['ranks', 'Zauber-Ränge'], ['dungeons', 'Runen-Dungeons (Portale)']];
+const UI_SCH_GREET = 'Die Runen sprechen zu jenen, die zuhören. Was suchst du, Wanderer?';
+const UI_RESPEC_ARM = 4;                  // seconds an armed „Wirklich zurücksetzen?“ stays armed
+const UI_ELEM_DMG = { lightning: 'Blitzschaden', frost: 'Frostschaden', nature: 'Naturschaden' };
+const UI_ELEM_LABEL = { lightning: 'Blitz', frost: 'Frost', nature: 'Natur' };
+// spell value lines (tooltips, book): the spellValue keys shown per spell, in this order
+const UI_SPELL_VALS = {
+  bolt: ['dmg', 'range'], chain: ['dmg', 'jumps', 'range'], nova: ['dmg', 'radius'], storm: ['dmg', 'radius', 'dur', 'range'],
+  lance: ['dmg', 'range'], shield: ['absorb', 'dur'], blizzard: ['dmg', 'radius', 'dur', 'range'], avatar: ['dur'],
+  heal: ['heal', 'stamina'], thorns: ['reflect', 'dur'], wolves: ['count', 'dur'], ravens: ['count', 'dmg', 'heal', 'dur']
+};
+// active rune-magic effects (G.magic.activeEffects ids) → bit of the HUD badge presence mask
+const UI_EFFECT_BIT = { shield: 1, thorns: 2, avatar: 4, ravens: 8, wolves: 16 };
+const UI_SVG_LINK_HEAD = 0.13;            // talent-tree arrow head length (grid rows)
+
 const UI_ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const UI_SVG_WARN = '<svg viewBox="0 0 48 48" class="vk-icon" aria-hidden="true"><path d="M24 6 44 40H4z" fill="#3a130e" stroke="#e0553f" stroke-width="3" stroke-linejoin="round"/><path d="M24 18v12" stroke="#ffb09c" stroke-width="4" stroke-linecap="round"/><circle cx="24" cy="35" r="2.4" fill="#ffb09c"/></svg>';
 const UI_SVG_INFO = '<svg viewBox="0 0 48 48" class="vk-icon" aria-hidden="true"><path d="M24 4 44 24 24 44 4 24z" fill="#141a22" stroke="#7d8794" stroke-width="2.5" stroke-linejoin="round"/><path d="M19 36V12l10 7M19 21l10 7" fill="none" stroke="#cfd5db" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -153,6 +178,10 @@ function UI_dec(n, digits = 1) {
 }
 
 function UI_icon(id) { return iconSVG(id, 48); }
+
+// v5: notification display text — „Rang I“ never breaks across lines, with or without parentheses („(Rang I)“,
+// „… erreicht Rang II!“; final fix); the logged text stays unchanged
+function UI_noteShow(t) { return t.indexOf('Rang ') >= 0 ? t.replace(/Rang ([IVX]+)\b/g, 'Rang\u00a0$1') : t; }
 
 // v4: the elemental form of a species (ELEMENTALS of core; null while the table is missing)
 function UI_form(species) {
@@ -269,6 +298,7 @@ function UI_itemRows(it) {
     if (it.thirst) rows.push(['Durst', '+' + it.thirst, 'good']);
     if (it.hp > 0) rows.push(['Leben', '+' + it.hp, 'good']);
     else if (it.hp < 0) rows.push(['Leben', String(it.hp).replace('-', '−'), 'bad']);
+    if (it.mana > 0) rows.push(['Mana', '+' + it.mana, 'mana']);                     // v5: Mana-Met
     if (it.buff && it.buff.id) {
       const cr = G.craft, bs = cr && typeof cr.buffInfo === 'function' ? cr.buffInfo(it.buff.id) : null, bi = UI_BUFF_INFO[it.buff.id];
       rows.push([UI_esc((bs && bs.name) || (bi ? bi[0] : 'Wirkung')), UI_esc((bs && bs.desc) || (bi ? bi[1] : it.buff.id)), 'good']);
@@ -289,6 +319,16 @@ function UI_itemRows(it) {
   } else if (t === 'saddle') {
     const def = CREATURE_DEFS[it.species];
     rows.push(['Reittier', def ? def.name : String(it.species), '']);
+  } else if (t === 'staff') {                                                         // v5: rune staffs, socket runes, tomes
+    const sd = typeof RUNE_STAFFS !== 'undefined' ? RUNE_STAFFS[it.id] : null;
+    rows.push(['Sockel', String(sd ? sd.sockets : Math.max(1, it.sockets | 0)), '']);
+    if (sd && Array.isArray(sd.fx)) for (let i = 0; i < sd.fx.length; i++) rows.push([UI_esc(sd.fx[i].t || 'Wirkung'), UI_fxText({ v: sd.fx[i].v, u: sd.fx[i].u }), 'good']);
+  } else if (t === 'rune') {
+    const rd = typeof SOCKET_RUNES !== 'undefined' ? SOCKET_RUNES[it.id] : null;
+    if (rd && Array.isArray(rd.fx)) for (let i = 0; i < rd.fx.length; i++) rows.push([UI_esc(rd.fx[i].t || 'Wirkung'), UI_fxText({ v: rd.fx[i].v, u: rd.fx[i].u }), 'good']);
+    rows.push(['Sockeln', 'beim Runen-Gelehrten', '']);
+  } else if (t === 'tome') {
+    rows.push(['Verwendung', 'Zauber-Rang steigern', 'good']);
   }
   if (TAME_FOOD.herb[it.id] > 0) rows.push(['Zähmfutter', 'Pflanzenfresser +' + TAME_FOOD.herb[it.id], 'good']);
   if (TAME_FOOD.meat[it.id] > 0) rows.push(['Zähmfutter', 'Fleischfresser +' + TAME_FOOD.meat[it.id], 'good']);
@@ -305,6 +345,109 @@ function UI_rowsHTML(rows) {
 function UI_barHTML(cls, frac, text) {
   return '<div class="bar ' + cls + '"><i class="bar-fill" style="transform:scaleX(' + frac.toFixed(3) + ')"></i>' +
     (text !== undefined ? '<b class="bar-txt">' + text + '</b>' : '') + '</div>';
+}
+
+// ── v5 (§22.16): rune-magic helpers. 65-magic is written in parallel → every call into G.magic is guarded. ────────
+function UI_magic() { const m = G.magic; return m && typeof m.rank === 'function' && typeof m.learn === 'function' ? m : null; }
+function UI_mfn(name) { const m = G.magic; return m && typeof m[name] === 'function' ? m : null; }
+function UI_magicTables() {
+  return typeof MAGIC !== 'undefined' && typeof MAGIC_TREES !== 'undefined' && typeof TALENTS !== 'undefined' && typeof SPELLS !== 'undefined';
+}
+function UI_roman(r) { return UI_ROMAN[Math.max(1, Math.min(4, r | 0)) - 1]; }
+function UI_tree(id) {
+  if (typeof MAGIC_TREES === 'undefined') return null;
+  for (let i = 0; i < MAGIC_TREES.length; i++) if (MAGIC_TREES[i].id === id) return MAGIC_TREES[i];
+  return null;
+}
+// a colour as CSS: '#rrggbb' strings pass, numbers 0xrrggbb are converted
+function UI_css(c, def) {
+  if (typeof c === 'string' && c) return c;
+  if (typeof c === 'number' && c >= 0 && c === c) return '#' + ('000000' + (c | 0).toString(16)).slice(-6);
+  return def;
+}
+function UI_plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+// One effect entry ({ k, v, t, u, flip }) at `rank`: „+8 % Blitzschaden“, „−0,3 s Abklingzeit Blitzschlag“, „+12 maximales Mana“
+function UI_fxText(f, rank = 1) {
+  if (!f) return '';
+  let v = UI_num(f.v) * rank;
+  if (f.flip) v = -v;
+  const u = f.u || '', n = u === '%' ? v * 100 : v;
+  return (n < 0 ? '−' : '+') + UI_dec(Math.abs(n), 2) + (u === '%' ? ' %' : (u === 's' ? ' s' : (u === 'm' ? ' m' : ''))) + (f.t ? ' ' + f.t : '');
+}
+function UI_fxList(fx, rank = 1) {
+  let s = '';
+  if (!Array.isArray(fx)) return s;
+  for (let i = 0; i < fx.length; i++) { const t = UI_fxText(fx[i], rank); if (t) s += (s ? ', ' : '') + t; }
+  return s;
+}
+// base value of a spell field at rank r (number or 4-array of core SPELLS) — fallback while G.magic.spellValue is missing
+function UI_spellBase(id, key, r) {
+  const s = typeof SPELLS !== 'undefined' ? SPELLS[id] : null;
+  if (!s) return 0;
+  let v = s[key];
+  if (key === 'count' && v === undefined) v = s.ravens;
+  if (Array.isArray(v)) v = v[Math.max(0, Math.min(v.length - 1, (r | 0) - 1))];
+  return UI_num(v);
+}
+// final value after talents (same code path as the cast) when the magic system offers it
+function UI_spellVal(id, key, r) {
+  const m = UI_mfn('spellValue');
+  if (m) {
+    let v;
+    try { v = m.spellValue(id, key, r); } catch (err) { v = undefined; }
+    if (typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity) return v;
+  }
+  return UI_spellBase(id, key, r);
+}
+// [row label, row value, line text] of one spell value
+function UI_spellPart(id, key, v) {
+  const s = SPELLS[id], elem = s ? s.elem : '';
+  switch (key) {
+    case 'dmg': {
+      const lbl = UI_ELEM_DMG[elem] || 'Schaden', per = id === 'storm' ? ' je Einschlag' : (id === 'blizzard' ? ' je 0,5 s' : (id === 'ravens' ? ' je Rabe' : ''));
+      return [lbl + per, String(Math.round(v)), Math.round(v) + ' ' + lbl + per];
+    }
+    case 'heal': return id === 'ravens' ? ['Heilung je Sekunde', '+' + UI_dec(v, 1), '+' + UI_dec(v, 1) + ' Leben/s'] : ['Heilung', '+' + Math.round(v), '+' + Math.round(v) + ' Leben'];
+    case 'absorb': return ['Absorption', String(Math.round(v)), Math.round(v) + ' Absorption'];
+    case 'radius': return ['Radius', UI_dec(v, 1) + ' m', UI_dec(v, 1) + ' m Radius'];
+    case 'dur': return ['Dauer', UI_dec(v, 1) + ' s', UI_dec(v, 1) + ' s Dauer'];
+    case 'range': return ['Reichweite', Math.round(v) + ' m', Math.round(v) + ' m'];
+    case 'jumps': return ['Sprünge', String(Math.round(v)), Math.round(v) + ' Sprünge'];
+    case 'reflect': return ['Reflexion', Math.round(v * 100) + ' %', Math.round(v * 100) + ' % Reflexion'];
+    case 'count': { const w = id === 'ravens' ? 'Raben' : 'Geisterwölfe'; return [w, String(Math.round(v)), Math.round(v) + ' ' + w]; }
+    case 'stamina': return ['Ausdauer', '+' + Math.round(v), '+' + Math.round(v) + ' Ausdauer'];
+    case 'cost': return ['Manakosten', String(Math.round(v)), Math.round(v) + ' Mana'];
+    case 'cd': return ['Abklingzeit', UI_dec(v, 1) + ' s', UI_dec(v, 1) + ' s Abklingzeit'];
+    default: return [key, UI_dec(v, 2), UI_dec(v, 2)];
+  }
+}
+// segments of a spell line never break inside („1,2 s Abklingzeit“ stays together; lines wrap only at the „ · “)
+function UI_nb(t) { return String(t).replace(/ /g, '\u00a0'); }
+// „28 Blitzschaden · 12 Mana · 1,2 s Abklingzeit · 40 m“ (values first, then cost and cooldown, the range last)
+function UI_spellLine(id, r) {
+  const keys = UI_SPELL_VALS[id] || UI_NONE;
+  let s = '', range = '';
+  for (let i = 0; i < keys.length; i++) {
+    const p = UI_spellPart(id, keys[i], UI_spellVal(id, keys[i], r));
+    if (keys[i] === 'range') range = UI_nb(p[2]); else s += (s ? ' · ' : '') + UI_nb(p[2]);
+  }
+  s += (s ? ' · ' : '') + UI_nb(UI_spellPart(id, 'cost', UI_spellVal(id, 'cost', r))[2]);
+  s += ' · ' + UI_nb(UI_spellPart(id, 'cd', UI_spellVal(id, 'cd', r))[2]);
+  if (range) s += ' · ' + range;
+  return s;
+}
+// rows [label, value, cls] of a spell at rank r (tooltip)
+function UI_spellRows(id, r) {
+  const keys = UI_SPELL_VALS[id] || UI_NONE, rows = [];
+  for (let i = 0; i < keys.length; i++) { const p = UI_spellPart(id, keys[i], UI_spellVal(id, keys[i], r)); rows.push([UI_esc(p[0]), UI_esc(p[1]), '']); }
+  const c = UI_spellPart(id, 'cost', UI_spellVal(id, 'cost', r)), d = UI_spellPart(id, 'cd', UI_spellVal(id, 'cd', r));
+  rows.push([c[0], c[1], 'mana'], [d[0], d[1], '']);
+  return rows;
+}
+// what the next rank needs: { tomes, level } | null
+function UI_rankReq(next) {
+  const R = typeof MAGIC !== 'undefined' && Array.isArray(MAGIC.RANK_REQ) ? MAGIC.RANK_REQ[next] : null;
+  return R ? { tomes: Math.max(0, R.tomes | 0), level: Math.max(1, R.level | 0) } : null;
 }
 
 // A value bar whose DOM is only touched when the displayed value changes.
@@ -466,7 +609,7 @@ class UIManager {
     this._rumor = '';                   // last rumour bought in the tavern (this session)
     this._qp = { have: 0, need: 1, ready: false };      // scratch result of _questProg()
     this._hqN = -1; this._hqUid = [null, null, null]; this._hqHave = [-1, -1, -1]; this._hqNeed = [-1, -1, -1]; this._hqReady = [false, false, false];
-    this._buffs = []; this._buffN = 0; this._buffKnown = -1;
+    this._buffs = []; this._buffN = 0; this._buffKey = -1; this._buffAct = [];
     this._tavBuffRefs = [];
 
     // v4: save slots / files, world map, ritual, summoning
@@ -483,6 +626,16 @@ class UIManager {
     this._sumSig = ''; this._sumRefs = [];
     this._spiritRefs = []; this._compRest = false;
     this._mountElem = null;
+
+    // v5: rune magic (tab „Runenmagie“, scholar modal, HUD spell bar)
+    this._dMagic = true; this._dScholar = true; this._dSpells = true;
+    this._schTab = 'respec';            // 'respec' | 'socket' | 'ranks' | 'dungeons'
+    this._respecArm = 0;                // seconds left of an armed „Wirklich zurücksetzen?“
+    this._pickSpell = null;             // spell picked in the spell book (click a bar slot to place it)
+    this._learnWarn = ''; this._learnWarnT = -1e9;   // final fix: throttle of refused talent clicks (text, performance.now())
+    this._dragSpell = null; this._dragBar = -1; this._dragDrop = false; this._dropBar = null;
+    this._magMana = null; this._magManaTxt = '';
+    this._spRefs = []; this._spOn = null;
 
     // slot interaction
     this._press = null;                 // { el, key, idx, x, y, shift, drag }
@@ -519,7 +672,8 @@ class UIManager {
         inventory: UI_id('view-inventory'), craft: UI_id('view-craft'), engrams: UI_id('view-engrams'), character: UI_id('view-character'),
         companions: UI_id('view-companions'), chest: UI_id('view-chest'), tame: UI_id('view-tame'),
         trader: UI_id('view-trader'), tavern: UI_id('view-tavern'), captain: UI_id('view-captain'), quests: UI_id('view-quests'),
-        worldmap: UI_id('view-worldmap'), ritual: UI_id('view-ritual'), summon: UI_id('view-summon')
+        worldmap: UI_id('view-worldmap'), ritual: UI_id('view-ritual'), summon: UI_id('view-summon'),
+        magic: UI_id('view-magic'), scholar: UI_id('view-scholar')
       },
       invStats: UI_id('inv-stats'), craftList: UI_id('craft-list'), craftDetail: UI_id('craft-detail'),
       chestLeft: UI_id('chest-left'), tameLeft: UI_id('tame-left'),
@@ -540,7 +694,9 @@ class UIManager {
       wmFrame: UI_id('worldmap-frame'), wmCanvas: UI_id('worldmap-canvas'), wmTip: UI_id('worldmap-tip'), wmLegend: UI_id('worldmap-legend'),
       wmConfirm: UI_id('worldmap-confirm'), wmConfirmIco: UI_id('worldmap-confirm-ico'), wmConfirmText: UI_id('worldmap-confirm-text'),
       wmConfirmReason: UI_id('worldmap-confirm-reason'), wmGo: UI_id('worldmap-go'), wmCancel: UI_id('worldmap-cancel'),
-      wmShare: UI_id('worldmap-share'), wmShareBar: UI_id('worldmap-share-bar')
+      wmShare: UI_id('worldmap-share'), wmShareBar: UI_id('worldmap-share-bar'),
+      // v5
+      spells: UI_id('hud-spells')
     };
     for (const k in d) {
       if (!d[k]) { console.error('[UI] ui.html is missing the element for "' + k + '"'); return; }
@@ -575,12 +731,23 @@ class UIManager {
     };
     this._bars = {
       hp: mkBar('bar-hp', 'hp', d.bars), st: mkBar('bar-st', 'stamina', d.bars),
+      mp: mkBar('bar-mp', 'mana', d.bars),                // v5: mana between stamina and hunger (always shown)
       hu: mkBar('bar-hu', 'hunger', d.bars), th: mkBar('bar-th', 'thirst', d.bars),
       mHp: mkBar('bar-hp', 'hp', d.mountBars), mSt: mkBar('bar-st', 'stamina', d.mountBars)
     };
     d.mountCd = d.mountAb.querySelector('.cd i');
 
     this._hot = new UI_SlotGrid(d.hotbar, 'h', UI_HOTBAR, 0, true);
+
+    // v5: spell bar (4 slots ↔ keys Z U G Y), shown while a spell is known; DOM touched only on change (_updSpells)
+    for (let i = 0; i < UI_SPELL_KEYS.length; i++) {
+      const el = UI_el('div', 'spell-slot empty', '<span class="sp-ico"></span><kbd>' + UI_SPELL_KEYS[i] + '</kbd><span class="sp-cost"></span>' +
+        '<span class="sp-cd"><i></i></span><span class="sp-cdt"></span><span class="sp-rk"></span>');
+      el.dataset.bar = String(i);
+      d.spells.appendChild(el);
+      this._spRefs.push({ el, ico: el.querySelector('.sp-ico'), cost: el.querySelector('.sp-cost'), cdI: el.querySelector('.sp-cd i'),
+        cdt: el.querySelector('.sp-cdt'), rk: el.querySelector('.sp-rk'), spell: undefined, costN: -2, rank: -1, q: -1, cdk: -1, nomana: false, cooling: false });
+    }
 
     // status badges (created once, shown on demand)
     const mkBadge = (icon, label, color) => {
@@ -599,7 +766,7 @@ class UIManager {
       const el = UI_el('div', 'buff-badge ui-hidden', '<span class="ico"></span><div><b></b><span class="bf-time"></span></div><i class="bf-bar"><i></i></i>');
       d.buffs.appendChild(el);
       this._buffs.push({ el, ico: el.firstChild, name: el.querySelector('b'), time: el.querySelector('.bf-time'), bar: el.querySelector('.bf-bar i'),
-        id: null, s: -1, q: -1, total: 1, low: false });
+        id: null, src: 0, s: -1, q: -1, total: 1, low: false, used: false, fresh: false, ord: -1 });
     }
 
     // notification pool
@@ -703,6 +870,12 @@ class UIManager {
       const b = e.target instanceof Element ? e.target.closest('[data-piece]') : null;
       if (b && G.building && G.building.active) G.building.select(b.dataset.piece);
     });
+    // v5: HUD spell slots (pointer free) → cast
+    d.spells.addEventListener('click', (e) => {
+      const s = e.target instanceof Element ? e.target.closest('.spell-slot') : null;
+      const m = UI_mfn('castSlot');
+      if (s && m && G.input.gameplay()) m.castSlot(parseInt(s.dataset.bar, 10) || 0);
+    });
 
     // modal: clicks, slots, tooltips
     d.close.addEventListener('click', () => this.closeMenus());
@@ -713,6 +886,12 @@ class UIManager {
     d.modal.addEventListener('change', (e) => this._onModalChange(e));
     d.modal.addEventListener('keydown', (e) => this._onModalKey(e));
     d.modal.addEventListener('focusin', (e) => { if (e.target === this._tipEl) this._hideTip(); });   // rename field: the "Name ändern" hint goes away while typing
+    // v5: HTML5 drag & drop spell book → spell bar (and bar slot → bar slot)
+    d.modal.addEventListener('dragstart', (e) => this._onDragStart(e));
+    d.modal.addEventListener('dragover', (e) => this._onDragOver(e));
+    d.modal.addEventListener('dragleave', (e) => this._onDragLeave(e));
+    d.modal.addEventListener('drop', (e) => this._onDrop(e));
+    d.modal.addEventListener('dragend', () => this._onDragEnd());
     window.addEventListener('mousemove', (e) => this._onMouseMove(e));
     window.addEventListener('mouseup', (e) => this._onMouseUp(e));
     window.addEventListener('blur', () => { this._cancelDrag(); this._hideTip(); });
@@ -786,15 +965,16 @@ class UIManager {
         this._dHot = true; this._dCraft = true; this._dBuildCost = true; this._dWeight = true; this._dAmmo = true;
         this._dTrade = true; this._dTavern = true;          // sell list, materials / room of offers (gather quests: 5 Hz check in _updQuests)
         this._dRitual = true;                               // tribute have / need
+        this._dMagic = true; this._dScholar = true;          // v5: staffs / runes / tomes in the bag
       }
     });
-    ev.on('walletChanged', () => { this._dWallet = true; this._dTrade = true; this._dTavern = true; this._dCaptain = true; this._dQuest = true; this._dRitual = true; });
+    ev.on('walletChanged', () => { this._dWallet = true; this._dTrade = true; this._dTavern = true; this._dCaptain = true; this._dQuest = true; this._dRitual = true; this._dScholar = true; });
     ev.on('questsChanged', () => { this._dQuest = true; this._dQuestHud = true; });
     ev.on('buffsChanged', () => { this._dBuffs = true; this._dTavern = true; });
     ev.on('equipChanged', () => { this._dEquip = true; this._dChar = true; });
     ev.on('hotbarChanged', () => { this._dHot = true; this._dAmmo = true; });
     ev.on('xpChanged', () => { this._dXp = true; this._dChar = true; this._dEng = true; this._dTabs = true; });
-    ev.on('levelUp', () => { this._dXp = true; this._dChar = true; this._dEng = true; this._dCraft = true; this._dTabs = true; });
+    ev.on('levelUp', () => { this._dXp = true; this._dChar = true; this._dEng = true; this._dCraft = true; this._dTabs = true; this._dMagic = true; this._dScholar = true; });
     ev.on('skillUp', () => { this._dChar = true; });
     ev.on('engramUnlocked', () => { this._dEng = true; this._dCraft = true; this._dBuild = true; this._dTabs = true; this._dXp = true; });
     ev.on('creaturesChanged', () => { this._dComp = true; this._dTame = true; this._dRitual = true; this._dSummon = true; });
@@ -803,6 +983,12 @@ class UIManager {
     ev.on('mountChanged', () => { this._dComp = true; });
     ev.on('buildModeChanged', () => { this._dBuild = true; });
     ev.on('structuresChanged', () => { this._dCraft = true; });
+    // v5: rune magic
+    ev.on('talentsChanged', () => { this._dMagic = true; this._dScholar = true; this._dTabs = true; this._dXp = true; this._dSpells = true; });
+    ev.on('spellRankChanged', () => { this._dMagic = true; this._dScholar = true; this._dSpells = true; });
+    ev.on('spellBarChanged', () => { this._dMagic = true; this._dSpells = true; });
+    ev.on('staffChanged', () => { this._dMagic = true; this._dScholar = true; this._dSpells = true; });
+    ev.on('spellCast', (e) => this._spellFlash(e));
     ev.on('playerDied', () => { if (!this.dead) this.showDeath(); });
     ev.on('playerRespawned', () => { if (this.dead) this._hideDeath(); });
     ev.on('loaded', () => {
@@ -823,6 +1009,7 @@ class UIManager {
     this._dComp = this._dTame = this._dTabs = this._dWeight = this._dHead = true;
     this._dTrade = this._dTavern = this._dCaptain = this._dQuest = this._dWallet = this._dQuestHud = this._dBuffs = true;
     this._dRitual = this._dSummon = true; this._mountElem = undefined;
+    this._dMagic = this._dScholar = this._dSpells = true; this._buffKey = -1; this._pickSpell = null;
     this._hbSel = -1; this._heldId = null;
     this._tameSig = '';
   }
@@ -976,6 +1163,10 @@ class UIManager {
     if (dt < 0) dt = 0;
     this._time += dt;
     this._frame++;
+    if (this._respecArm > 0) {                            // v5: an armed respec button falls back after 4 s
+      this._respecArm -= dt;
+      if (this._respecArm <= 0) { this._respecArm = 0; this._dScholar = true; }
+    }
     const st = G.state;
     if (!st.started) { if (this.ready) this._startKeys(); return; }
     if (!this._startHidden) this.hideStartScreen();
@@ -1071,6 +1262,8 @@ class UIManager {
     const bars = this._bars;
     bars.hp.set(p.hp, attr.maxHp, 0.25);
     bars.st.set(p.stamina, attr.maxStamina, 0);
+    if (typeof p.mana === 'number') bars.mp.set(p.mana, typeof p.maxMana === 'function' ? p.maxMana() : 100, 0.15);
+    else bars.mp.set(100, 100, 0);
     bars.hu.set(p.hunger, 100, 0.2);
     bars.th.set(p.thirst, 100, 0.2);
 
@@ -1092,6 +1285,7 @@ class UIManager {
       if (this._heldT <= 0) { this._heldOn = false; d.held.classList.remove('show'); }
     }
     if (this._dAmmo || slow) { this._dAmmo = false; this._updAmmo(p); }
+    this._updSpells();                                    // v5: spell bar (cooldown sweep, mana state)
 
     // level / xp
     const cr = G.craft;
@@ -1101,7 +1295,7 @@ class UIManager {
       if (xq !== this._xpQ) { this._xpQ = xq; d.xpFill.style.transform = 'scaleX(' + xq + ')'; }
       if (this._dXp) {
         this._dXp = false;
-        const pts = (cr.statPoints | 0) + cr.availableEngramCount();
+        const pts = (cr.statPoints | 0) + cr.availableEngramCount() + this._talentPts();     // v5: + free rune-talent points
         if (pts !== this._pts) {
           this._pts = pts;
           d.levelPts.textContent = String(pts);
@@ -1207,42 +1401,85 @@ class UIManager {
     return Array.isArray(l) ? l : UI_NONE;
   }
 
+  // v2 tavern buffs (G.craft) + v5 timed rune-magic effects (G.magic.activeEffects(): Frostschild, Dornen-Aura, …) in one row.
   _updBuffs() {
     const cr = G.craft, pool = this._buffs;
-    if (!cr || typeof cr.buffLeft !== 'function') {
-      if (this._buffN > 0) { for (let i = 0; i < pool.length; i++) pool[i].el.classList.add('ui-hidden'); this._buffN = 0; }
-      return;
-    }
-    // presence poll of the known buffs: keeps the badges right even if a 'buffsChanged' was missed
-    let known = 0;
-    for (let i = 0; i < UI_BUFF_IDS.length; i++) if (cr.buffLeft(UI_BUFF_IDS[i]) > 0) known++;
-    if (known !== this._buffKnown) { this._buffKnown = known; this._dBuffs = true; }
+    const craftOk = !!(cr && typeof cr.buffLeft === 'function');
+    const mg = G.magic, eff = mg && typeof mg.activeEffects === 'function' ? mg.activeEffects() : null;
+    const effOk = Array.isArray(eff);
+    // presence key: a bit per known buff + a bit per active effect → keeps the badges right even if an event was missed
+    let key = 0;
+    if (craftOk) for (let i = 0; i < UI_BUFF_IDS.length; i++) if (cr.buffLeft(UI_BUFF_IDS[i]) > 0) key |= 1 << i;
+    if (effOk) for (let i = 0; i < eff.length; i++) { const e = eff[i]; if (e && e.left > 0) key |= (UI_EFFECT_BIT[e.id] || 32) << 8; }
+    if (key !== this._buffKey) { this._buffKey = key; this._dBuffs = true; }
     if (this._dBuffs) {
       this._dBuffs = false;
-      const list = this._buffList();
-      let n = 0;
-      for (let i = 0; i < list.length && n < pool.length; i++) {
-        const b = list[i];
-        if (!b || !b.id || !(b.left > 0)) continue;
-        const bd = pool[n++], info = UI_BUFF_INFO[b.id];
-        bd.id = b.id; bd.s = -1; bd.q = -1; bd.low = false;
-        bd.total = Math.max(1, UI_num(b.total, b.left));
-        bd.ico.innerHTML = UI_icon(b.icon || ('buff_' + b.id));
-        bd.name.textContent = b.name || (info ? info[0] : String(b.id));
-        bd.el.style.setProperty('--sc', UI_BUFF_COLOR[b.id] || '#e0c890');
-        bd.el.className = 'buff-badge';
+      // v5: a badge keeps its DOM element while its buff / effect lasts (visual order via CSS `order`), so a new badge
+      // never makes the others jump to another element and replay their fade-in
+      const act = this._buffAct;
+      for (let i = 0; i < pool.length; i++) pool[i].used = false;
+      act.length = 0;
+      const take = (src, id) => {
+        for (let i = 0; i < pool.length; i++) { const bd = pool[i]; if (!bd.used && bd.id === id && bd.src === src) { bd.used = true; return bd; } }
+        for (let i = 0; i < pool.length; i++) { const bd = pool[i]; if (!bd.used && bd.id === null) { bd.used = true; bd.fresh = true; return bd; } }
+        for (let i = 0; i < pool.length; i++) { const bd = pool[i]; if (!bd.used) { bd.used = true; bd.fresh = true; return bd; } }
+        return null;
+      };
+      if (craftOk) {
+        const list = this._buffList();
+        for (let i = 0; i < list.length && act.length < pool.length; i++) {
+          const b = list[i];
+          if (!b || !b.id || !(b.left > 0)) continue;
+          const bd = take(0, b.id);
+          if (!bd) break;
+          act.push(bd);
+          bd.total = Math.max(1, UI_num(b.total, b.left));
+          if (!bd.fresh && bd.id === b.id && bd.src === 0) continue;
+          const info = UI_BUFF_INFO[b.id];
+          bd.fresh = false; bd.src = 0; bd.id = b.id; bd.s = -1; bd.q = -1; bd.low = false;
+          bd.ico.innerHTML = UI_icon(b.icon || ('buff_' + b.id));
+          bd.name.textContent = b.name || (info ? info[0] : String(b.id));
+          bd.el.style.setProperty('--sc', UI_BUFF_COLOR[b.id] || '#e0c890');
+          bd.el.className = 'buff-badge';
+        }
       }
-      for (let i = n; i < this._buffN; i++) { pool[i].el.className = 'buff-badge ui-hidden'; pool[i].id = null; }
-      this._buffN = n;
+      if (effOk) {
+        for (let i = 0; i < eff.length && act.length < pool.length; i++) {
+          const e = eff[i];
+          if (!e || !e.id || !(e.left > 0)) continue;
+          const bd = take(1, e.id);
+          if (!bd) break;
+          act.push(bd);
+          bd.total = Math.max(1, UI_num(e.total, e.left));
+          if (!bd.fresh && bd.id === e.id && bd.src === 1) continue;
+          const sp = typeof SPELLS !== 'undefined' ? SPELLS[e.id] : null;
+          bd.fresh = false; bd.src = 1; bd.id = e.id; bd.s = -1; bd.q = -1; bd.low = false;
+          bd.ico.innerHTML = UI_icon(e.icon || (sp ? sp.icon : 'spell_' + e.id));
+          bd.name.textContent = e.name || (sp ? sp.name : String(e.id));
+          bd.el.style.setProperty('--sc', UI_css(e.color, sp ? UI_css(sp.css, '#9fd8ff') : '#9fd8ff'));
+          bd.el.className = 'buff-badge magic';
+        }
+      }
+      for (let i = 0; i < pool.length; i++) {
+        const bd = pool[i];
+        if (!bd.used && bd.id !== null) { bd.el.className = 'buff-badge ui-hidden'; bd.id = null; }
+        bd.fresh = false;
+      }
+      for (let i = 0; i < act.length; i++) if (act[i].ord !== i) { act[i].ord = i; act[i].el.style.order = String(i); }
+      this._buffN = act.length;
     }
+    const act = this._buffAct;
     for (let i = 0; i < this._buffN; i++) {
-      const bd = pool[i], left = UI_num(cr.buffLeft(bd.id));
+      const bd = act[i];
+      let left = 0;
+      if (bd.src === 1) { for (let k = 0; effOk && k < eff.length; k++) if (eff[k] && eff[k].id === bd.id) { left = UI_num(eff[k].left); break; } }
+      else if (craftOk) left = UI_num(cr.buffLeft(bd.id));
       if (!(left > 0)) { this._dBuffs = true; continue; }
       const sec = Math.ceil(left);
       if (sec !== bd.s) { bd.s = sec; bd.time.textContent = UI_clock(sec); }
       const q = Math.round(UI_frac(left, bd.total) * 100) / 100;
       if (q !== bd.q) { bd.q = q; bd.bar.style.transform = 'scaleX(' + q + ')'; }
-      const low = left <= 30;
+      const low = left <= (bd.src === 1 ? 5 : 30);
       if (low !== bd.low) { bd.low = low; bd.el.classList.toggle('low', low); }
     }
   }
@@ -1457,7 +1694,7 @@ class UIManager {
     }
     node.state = 1; node.t = life; node.text = text; node.kind = kind; node.count = 1; node.seq = ++this._noteSeq;
     node.el.className = 'note k-' + kind;
-    node.txt.textContent = text;
+    node.txt.textContent = UI_noteShow(text);
     node.nEl.textContent = '';
     node.ico.innerHTML = this._noteIcon(text, kind);
     this._d.feed.appendChild(node.el);                    // newest at the bottom
@@ -1595,7 +1832,7 @@ class UIManager {
     d.levelupN.textContent = 'STUFE ' + level;
     let pts = 0;
     if (cr && typeof cr.engramPointsForLevel === 'function') pts = cr.engramPointsForLevel(level) | 0;
-    d.levelupSub.innerHTML = '+1 Attributspunkt' + (pts > 0 ? ' · +' + pts + ' Engrammpunkte' : '') + ' — <kbd>Tab</kbd> öffnet dein Charakter-Menü';
+    d.levelupSub.innerHTML = '+1 Attributspunkt' + (pts > 0 ? ' · +' + pts + ' Engrammpunkte' : '') + ' · +1 Talentpunkt — <kbd>Tab</kbd> öffnet dein Charakter-Menü';
     d.levelup.classList.remove('show');
     void d.levelup.offsetWidth;                            // restart the CSS animation
     d.levelup.classList.add('show');
@@ -1768,6 +2005,19 @@ class UIManager {
     this.openSummonMenu();
   }
 
+  // v5 (§22.16): the Runen-Gelehrter (E at the scholar → 'respec', E at the rune portal → 'dungeons').
+  openScholar(tab = 'respec') {
+    if (!this._canOpen()) return;
+    let ok = false;
+    for (let i = 0; i < UI_SCH_TABS.length; i++) if (UI_SCH_TABS[i][0] === tab) ok = true;
+    const again = this.modal === 'scholar';
+    this._clearCtx();
+    this._schTab = ok ? tab : 'respec';
+    this._respecArm = 0;
+    this._openModal('scholar');
+    if (!again) this._sfx('parchment', 0.6);
+  }
+
   // A refused summon / dismiss / ritual reports its reason.
   _elemRes(res) {
     if (!res) { this.notify('Die Runen schweigen – das ist gerade nicht möglich.', 'warn'); return false; }
@@ -1821,6 +2071,7 @@ class UIManager {
     this._dSlots = this._dEquip = this._dCraft = this._dEng = this._dChar = this._dComp = this._dTame = this._dTabs = this._dWeight = true;
     this._dTrade = this._dTavern = this._dCaptain = this._dQuest = this._dWallet = true;
     this._dRitual = this._dSummon = true; this._v4T = 0;
+    this._dMagic = this._dScholar = true;
     this._heavyT = 0;
     this._renderModal();
   }
@@ -1842,6 +2093,9 @@ class UIManager {
     this._ritHtml = ''; this._sumSig = '';
     if (d.views.ritual.firstChild) d.views.ritual.innerHTML = '';
     if (d.views.summon.firstChild) d.views.summon.innerHTML = '';
+    // v5
+    if (d.views.scholar.firstChild) d.views.scholar.innerHTML = '';
+    this._respecArm = 0; this._pickSpell = null; this._magMana = null; this._dragReset();
     d.modal.classList.remove('map', 'compact');
     d.modal.classList.add('ui-hidden');
     G.state.menuOpen = false;
@@ -1900,6 +2154,8 @@ class UIManager {
       icon = 'rune_altar'; main = 'Seelen-Ritual'; sub = 'Runen-Opferaltar';
     } else if (this.modal === 'summon') {
       icon = 'summon'; main = 'Elementar-Gefährten'; sub = 'Seelengebunden an deinen Runen-Talisman';
+    } else if (this.modal === 'scholar') {
+      icon = 'scholar'; main = 'Runen-Gelehrter'; sub = this._scholarInfo().name + ' · Kattegat';
     }
     d.titleIco.innerHTML = UI_icon(icon);
     d.titleMain.textContent = main;
@@ -1916,6 +2172,7 @@ class UIManager {
     };
     set('engrams', cr.availableEngramCount());
     set('character', cr.statPoints | 0);
+    set('magic', this._talentPts());
   }
 
   // Applies everything that is flagged dirty for the visible view.
@@ -1944,6 +2201,7 @@ class UIManager {
     // v4 ritual / summon views: rebuilt after events and by the 0.5 s live timer (DOM only touched when something changed)
     if (v === 'ritual') { if (this._dRitual) { this._dRitual = false; this._heavyT = UI_VILLAGE_GAP; this._renderRitual(); } return; }
     if (v === 'summon') { if (this._dSummon) { this._dSummon = false; this._heavyT = UI_VILLAGE_GAP; this._renderSummon(); } return; }
+    if (v === 'scholar') { if (this._dScholar) { this._dScholar = false; this._heavyT = UI_VILLAGE_GAP; this._renderScholar(); } return; }
     // v2 village views: rebuilt on the next update after an event (trades, wallet, bag, quest progress, buffs)
     if (v === 'trader') { if (this._dTrade) { this._dTrade = false; this._heavyT = UI_VILLAGE_GAP; this._renderTrader(); } return; }
     if (v === 'tavern') { if (this._dTavern) { this._dTavern = false; this._heavyT = UI_VILLAGE_GAP; this._renderTavern(); } return; }
@@ -1953,6 +2211,8 @@ class UIManager {
     else if (v === 'engrams' && this._dEng) { this._dEng = false; this._heavyT = 0.12; this._renderEngrams(); }
     else if (v === 'character' && this._dChar) { this._dChar = false; this._heavyT = 0.12; this._renderCharacter(); }
     else if (v === 'companions' && this._dComp) { this._dComp = false; this._heavyT = 0.12; this._renderCompanions(); }
+    else if (v === 'magic' && this._dMagic && !this._dragSpell) {   // never rebuild under a running HTML5 drag (the source would vanish)
+      this._dMagic = false; this._heavyT = 0.12; this._renderMagic(); }
   }
 
   // 5 Hz while a modal is open: live bars and validity checks.
@@ -1984,6 +2244,8 @@ class UIManager {
       this._liveCompanions();
     } else if (v === 'tavern') {
       this._liveTavern();
+    } else if (v === 'magic') {
+      this._liveMagic();
     } else if (v === 'ritual') {
       const a = this.altar, b = G.building, pc = a ? a.piece : null;
       if (!a || (pc && (pc._dead || (b && Array.isArray(b.pieces) && b.pieces.indexOf(pc) < 0)))) { this.closeMenus(); return; }
@@ -3217,6 +3479,639 @@ class UIManager {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v5 (§22.16): rune magic — tab „Runenmagie“, Runen-Gelehrter, HUD spell bar
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // free rune-talent points (0 while the magic system is missing)
+  _talentPts() {
+    const m = UI_mfn('pointsAvailable');
+    if (!m) return 0;
+    const n = UI_num(m.pointsAvailable());
+    return n > 0 ? Math.floor(n) : 0;
+  }
+
+  _inCombat() { const c = G.combat; return !!(c && typeof c.inCombat === 'function' && c.inCombat()); }
+
+  // „Mana 120 / 120 · 4,0/s“
+  _manaText() {
+    const p = G.player, m = G.magic;
+    const cur = p && typeof p.mana === 'number' ? p.mana : 0;
+    const max = p && typeof p.maxMana === 'function' ? p.maxMana() : (m && typeof m.maxMana === 'function' ? m.maxMana() : 100);
+    const reg = m && typeof m.manaRegen === 'function' ? UI_num(m.manaRegen(this._inCombat())) : 0;
+    return 'Mana ' + (cur > 0 ? Math.ceil(cur - 0.001) : 0) + ' / ' + Math.round(UI_num(max, 100)) + ' · ' + reg.toFixed(1).replace('.', ',') + '/s';
+  }
+
+  // 5 Hz while the tab is open: the mana line in place (no rebuild)
+  _liveMagic() {
+    const el = this._magMana;
+    if (!el || !el.isConnected) return;
+    const t = this._manaText();
+    if (t !== this._magManaTxt) { this._magManaTxt = t; el.textContent = t; }
+  }
+
+  _scholarInfo() {
+    const w = G.world, sc = w && w.village && w.village.scholar ? w.village.scholar : null;
+    return { name: String((sc && sc.name) || 'Eyvind Runenseher'), title: String((sc && sc.title) || 'Runen-Gelehrter') };
+  }
+
+  // ── HUD spell bar (per frame; DOM only on change) ─────────────────────────────────────────────
+  _updSpells() {
+    const m = G.magic, d = this._d;
+    // final fix: hidden in build mode (cast() refuses there; the bar pushed the build panel up towards the crosshair)
+    const on = !!(m && typeof m.slotState === 'function' && typeof m.knowsAny === 'function' && m.knowsAny()) &&
+      !(G.building && G.building.active);
+    if (on !== this._spOn) { this._spOn = on; d.spells.classList.toggle('ui-hidden', !on); this._dSpells = true; }
+    if (!on) return;
+    const force = this._dSpells;
+    this._dSpells = false;
+    const refs = this._spRefs;
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i], s = m.slotState(i);
+      const id = s && s.spell && typeof SPELLS !== 'undefined' && SPELLS[s.spell] ? s.spell : null;
+      if (id !== r.spell || force) {
+        if (id !== r.spell) r.ico.innerHTML = id ? UI_icon(SPELLS[id].icon || ('spell_' + id)) : '';
+        r.spell = id;
+        r.el.classList.toggle('empty', !id);
+        if (id) { r.el.dataset.tip = 'spell:' + id; r.el.style.setProperty('--sc', UI_css(SPELLS[id].css, '#9fd8ff')); }
+        else { delete r.el.dataset.tip; r.el.style.removeProperty('--sc'); }
+        r.costN = -2; r.rank = -1;
+      }
+      const cost = id ? Math.round(UI_num(s.cost)) : -1;
+      if (cost !== r.costN) { r.costN = cost; r.cost.textContent = id ? String(cost) : ''; }
+      const rk = id ? (s.rank | 0) : 0;
+      if (rk !== r.rank) { r.rank = rk; r.rk.textContent = rk > 1 ? UI_roman(rk) : ''; }
+      const cd = id ? Math.max(0, UI_num(s.cd)) : 0, cdMax = id ? UI_num(s.cdMax) : 0;
+      const q = cd > 0 && cdMax > 0 ? Math.min(1, Math.ceil((cd / cdMax) * 100) / 100) : 0;
+      if (q !== r.q) { r.q = q; r.cdI.style.transform = 'scaleY(' + q + ')'; }
+      // seconds: ≥ 1 → whole seconds, below one decimal („0,4“)
+      const cdk = cd > 0 ? (cd >= 1 ? 1000 + Math.ceil(cd) : Math.max(1, Math.ceil(cd * 10))) : 0;
+      if (cdk !== r.cdk) {
+        r.cdk = cdk;
+        r.cdt.textContent = cdk === 0 ? '' : (cdk >= 1000 ? String(cdk - 1000) : '0,' + (cdk >= 10 ? '9' : cdk));
+      }
+      const cooling = cd > 0;
+      if (cooling !== r.cooling) { r.cooling = cooling; r.el.classList.toggle('cooling', cooling); }
+      const nomana = !!id && s.affordable === false;
+      if (nomana !== r.nomana) { r.nomana = nomana; r.el.classList.toggle('nomana', nomana); }
+    }
+  }
+
+  // a short flash on the slot whose spell was just cast
+  _spellFlash(e) {
+    if (!this._inited || !e || !e.id) return;
+    const refs = this._spRefs;
+    for (let i = 0; i < refs.length; i++) {
+      if (refs[i].spell !== e.id) continue;
+      const el = refs[i].el;
+      el.classList.remove('cast');
+      void el.offsetWidth;                                 // restart the CSS animation
+      el.classList.add('cast');
+    }
+  }
+
+  // ── tab „Runenmagie“ ──────────────────────────────────────────────────────────────────────────
+  _renderMagic() {
+    const view = this._d.views.magic, m = UI_magic();
+    const oldTrees = view.querySelector('.mag-trees'), oldBook = view.querySelector('.mag-book-list');
+    const tTop = oldTrees ? oldTrees.scrollTop : 0, bTop = oldBook ? oldBook.scrollTop : 0;
+    this._magMana = null;
+    if (!m || !UI_magicTables()) {
+      view.innerHTML = '<div class="empty"><div class="ico">' + UI_icon('rune_magic') + '</div><h3>Die Runen schweigen</h3>Die Runenmagie erwacht gerade – versuche es gleich noch einmal.</div>';
+      return;
+    }
+    if (this._pickSpell && !(typeof m.knows === 'function' && m.knows(this._pickSpell))) this._pickSpell = null;
+    const avail = this._talentPts(), spent = typeof m.pointsSpent === 'function' ? Math.max(0, m.pointsSpent() | 0) : 0;
+    this._magManaTxt = this._manaText();
+    let h = '<div class="mag-wrap"><div class="mag-top">' +
+      '<div class="mag-points' + (avail > 0 ? ' has' : '') + '" data-tip="text:Runen-Talentpunkte|Jede neue Stufe schenkt dir einen Talentpunkt. Verteile sie auf die drei Pfade – ab 5, 10, 15 … ausgegebenen Punkten in einem Pfad öffnet sich die nächste Reihe. Zurücksetzen kann sie nur der Runen-Gelehrte in Kattegat.">' +
+      '<span class="ico">' + UI_icon('rune_magic') + '</span><span class="mp-lbl">Runen-Talentpunkte: <b>' + avail + '</b></span></div>' +
+      '<div class="mag-sub">1 Punkt pro Stufe · ausgegeben ' + spent + '</div><span class="grow"></span>' +
+      '<div class="mag-mana" data-tip="text:Mana|Runenzauber kosten Mana. Es fließt von selbst zurück – im Kampf langsamer. Mana-Met aus der Taverne beschleunigt den Fluss.">' +
+      '<span class="ico">' + UI_icon('mana') + '</span><span class="mm-txt">' + UI_esc(this._magManaTxt) + '</span></div></div>';
+    h += '<div class="mag-trees">';
+    for (let i = 0; i < MAGIC_TREES.length; i++) h += this._treeHTML(m, MAGIC_TREES[i]);
+    h += '</div><div class="mag-side">' + this._staffHTML(m) + this._barHTML(m) + '<div class="mag-book"><h4>Zauberbuch</h4><div class="mag-book-list">';
+    for (const id in SPELLS) h += this._spellRowHTML(m, id, true);
+    h += '</div></div><div class="mag-hint">Talente zurücksetzen und Runen sockeln: beim Runen-Gelehrten in Kattegat.</div></div></div>';
+    view.innerHTML = h;
+    const nt = view.querySelector('.mag-trees'), nb = view.querySelector('.mag-book-list');
+    if (nt && tTop) nt.scrollTop = tTop;
+    if (nb && bTop) nb.scrollTop = bTop;
+    this._magMana = view.querySelector('.mm-txt');
+  }
+
+  // locked | available (+ partial) | partial | maxed
+  _talentState(m, id) {
+    const t = TALENTS[id], r = m.rank(id) | 0;
+    if (r >= t.max) return 'maxed';
+    let can = false;
+    if (typeof m.canLearn === 'function') { const res = m.canLearn(id); can = !!(res && res.ok); }
+    if (can) return r > 0 ? 'available partial' : 'available';
+    return r > 0 ? 'partial' : 'locked';
+  }
+
+  // One tree: head, tier rows (gutter labels 0 · 5 · … · 30), svg arrows + tier-gate rails, the talent buttons.
+  _treeHTML(m, tree) {
+    const ids = Array.isArray(tree.talents) ? tree.talents : UI_NONE;
+    const spentIn = typeof m.pointsSpentIn === 'function' ? Math.max(0, m.pointsSpentIn(tree.id) | 0) : 0;
+    const step = UI_num(MAGIC.TIER_POINTS, 5), tiers = UI_num(MAGIC.TIERS, 7);
+    let h = '<div class="mag-tree" data-tree="' + tree.id + '" style="--tc:' + UI_css(tree.color, '#c9a55a') + '"><span class="mag-tree-art">' + UI_icon(tree.icon) + '</span>' +
+      '<div class="mag-tree-head" data-tip="text:' + UI_esc(tree.name) + '|' + UI_esc(tree.desc || '') + '"><span class="ico">' + UI_icon(tree.icon) + '</span><div class="mth-id"><b>' + UI_esc(tree.name) +
+      '</b><small>' + UI_esc(tree.sub || '') + '</small></div><span class="mag-tree-pts' + (spentIn > 0 ? ' has' : '') + '">' + UI_plural(spentIn, 'Punkt', 'Punkte') + '</span></div>' +
+      '<div class="mag-grid-wrap"><div class="mag-grid">';
+    for (let t = 1; t <= tiers; t++) {
+      const need = step * (t - 1);
+      h += '<div class="mag-tier' + (spentIn >= need ? '' : ' locked') + '" data-tier="' + t + '" style="grid-row:' + t + ';grid-column:1 / 5"><span class="mag-tier-n">' + need + '</span></div>';
+    }
+    // arrows (prerequisite → talent; `on` once the prerequisite is maxed) and the faint rails between tier rows
+    let sh = '', ln = '', hd = '', gt = '';
+    for (let t = 2; t <= tiers; t++) gt += '<line class="gate' + (spentIn >= step * (t - 1) ? ' on' : '') + '" x1="0.05" y1="' + (t - 1) + '" x2="3.95" y2="' + (t - 1) + '"/>';
+    const OFF = 0.4, HL = UI_SVG_LINK_HEAD, HW = 0.085;
+    for (let i = 0; i < ids.length; i++) {
+      const t = TALENTS[ids[i]], src = t && t.req ? TALENTS[t.req] : null;
+      if (!src) continue;
+      const on = (m.rank(src.id) | 0) >= src.max, cls = on ? ' on' : '', da = ' data-from="' + src.id + '" data-to="' + t.id + '"';
+      const x2 = t.col + 0.5, y2 = t.tier - 0.5 - OFF;
+      const segs = [];
+      if (src.col === t.col) segs.push([src.col + 0.5, src.tier - 0.5 + OFF, x2, y2 - HL * 0.5]);
+      else {                                               // sideways first, then down into the talent (classic tree elbow)
+        const ys = src.tier - 0.5, xs = src.col + 0.5 + (t.col > src.col ? 0.38 : -0.38);
+        segs.push([xs, ys, x2, ys], [x2, ys, x2, y2 - HL * 0.5]);
+      }
+      for (let k = 0; k < segs.length; k++) {
+        const s = segs[k], a = ' x1="' + s[0].toFixed(3) + '" y1="' + s[1].toFixed(3) + '" x2="' + s[2].toFixed(3) + '" y2="' + s[3].toFixed(3) + '"';
+        sh += '<line class="mag-link-sh"' + a + '/>';
+        ln += '<line class="mag-link' + cls + '"' + da + a + '/>';
+      }
+      hd += '<polygon class="mag-head' + cls + '"' + da + ' points="' + (x2 - HW).toFixed(3) + ',' + (y2 - HL).toFixed(3) + ' ' + (x2 + HW).toFixed(3) + ',' + (y2 - HL).toFixed(3) +
+        ' ' + x2.toFixed(3) + ',' + y2.toFixed(3) + '"/>';
+    }
+    h += '<svg class="mag-links" viewBox="0 0 4 ' + tiers + '" preserveAspectRatio="none" aria-hidden="true">' + gt + sh + ln + hd + '</svg>';
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i], t = TALENTS[id];
+      if (!t) continue;
+      const r = m.rank(id) | 0, st = this._talentState(m, id);
+      h += '<button class="mag-talent ' + st + (t.spell ? ' spell' : '') + '" type="button" data-act="talent" data-talent="' + id + '" data-tip="talent:' + id +
+        '" style="grid-row:' + t.tier + ';grid-column:' + (t.col + 1) + '"><span class="ico">' + UI_icon(t.icon || (t.spell ? 'spell_' + t.spell : 'tal_power')) +
+        '</span><span class="rk">' + r + '/' + t.max + '</span></button>';
+    }
+    return h + '</div></div></div>';
+  }
+
+  // „Anlegen“ buttons for every rune staff in the bag
+  _staffEquipBtns() {
+    let h = '';
+    if (typeof RUNE_STAFFS === 'undefined') return h;
+    const inv = G.inv;
+    for (let i = 0; i < inv.size; i++) {
+      const s = inv.slots[i];
+      if (!s || !RUNE_STAFFS[s.id]) continue;
+      h += '<button class="vk-btn sm" type="button" data-act="staff-equip" data-idx="' + i + '" data-tip="item:' + s.id + '">' + UI_esc(itemName(s.id)) + ' anlegen</button>';
+    }
+    return h;
+  }
+
+  _staffHTML(m) {
+    const st = m.staff && typeof RUNE_STAFFS !== 'undefined' && RUNE_STAFFS[m.staff.id] ? m.staff : null;
+    let h = '<div class="mag-staff"><h4>Runenstab</h4>';
+    if (st) {
+      const socks = Array.isArray(st.sockets) ? st.sockets : UI_NONE;
+      h += '<div class="ms-row"><span class="ms-slot" data-tip="item:' + st.id + '">' + UI_icon(st.id) + '</span><div class="ms-main"><div class="ms-name">' + UI_esc(itemName(st.id)) +
+        '</div><div class="ms-socks">';
+      for (let i = 0; i < socks.length; i++) {
+        const r = socks[i] && typeof SOCKET_RUNES !== 'undefined' && SOCKET_RUNES[socks[i]] ? socks[i] : null;
+        h += r ? '<span class="mag-sock filled" data-tip="item:' + r + '" style="--rc:' + UI_css(SOCKET_RUNES[r].color, '#b48cff') + '">' + UI_icon(r) + '</span>'
+          : '<span class="mag-sock" data-tip="text:Leerer Sockel|Runen sockelst du beim Runen-Gelehrten in Kattegat."></span>';
+      }
+      h += '</div></div><button class="vk-btn sm" type="button" data-act="staff-unequip">Ablegen</button></div>';
+    } else {
+      h += '<div class="ms-row empty"><span class="ms-slot">' + UI_icon('rune_staff_wood') + '</span><div class="ms-main"><div class="ms-name">Kein Runenstab angelegt</div>' +
+        '<div class="ms-desc">Ohne Runenstab wirkst du keine Zauber.</div></div></div>';
+    }
+    const btns = this._staffEquipBtns();
+    if (btns) h += '<div class="ms-equip">' + btns + '</div>';
+    else if (!st) h += '<div class="ms-desc">Baue einen Holz-Runenstab an der Werkbank (Engramm „Runenstab“).</div>';
+    return h + '</div>';
+  }
+
+  _barHTML(m) {
+    const bar = Array.isArray(m.bar) ? m.bar : UI_NONE;
+    let h = '<div class="mag-bar' + (this._pickSpell ? ' picking' : '') + '"><h4>Zauberleiste</h4><div class="mb-slots">';
+    for (let i = 0; i < UI_SPELL_KEYS.length; i++) {
+      const id = bar[i] && SPELLS[bar[i]] ? bar[i] : null;
+      h += '<div class="mag-bar-slot' + (id ? ' filled' : '') + '" data-act="bar-set" data-bar="' + i + '"' + (id ? ' draggable="true" data-tip="spell:' + id + '" style="--sc:' + UI_css(SPELLS[id].css, '#9fd8ff') + '"' : '') +
+        '><kbd>' + UI_SPELL_KEYS[i] + '</kbd><span class="ico">' + (id ? UI_icon(SPELLS[id].icon || ('spell_' + id)) : '') + '</span>' +
+        (id ? '<button class="x" type="button" data-act="bar-clear" data-bar="' + i + '" aria-label="Leistenplatz leeren"></button>' : '') + '</div>';
+    }
+    return h + '</div></div>';
+  }
+
+  // One spell row (book of the tab; `pick` = selectable / draggable) — also the scholar's „Zauber-Ränge“.
+  _spellRowHTML(m, id, pick) {
+    const s = SPELLS[id];
+    if (!s) return '';
+    const known = typeof m.knows === 'function' && m.knows(id), r = known && typeof m.spellRank === 'function' ? Math.max(1, m.spellRank(id) | 0) : 0;
+    let meta;
+    if (known) {
+      meta = 'Rang ' + UI_roman(r) + ' · ' + Math.round(UI_spellVal(id, 'cost', r)) + ' Mana · ' + UI_dec(UI_spellVal(id, 'cd', r), 1) + ' s';
+    } else {
+      const t = TALENTS[s.talent], tree = UI_tree(s.tree);
+      meta = 'Nicht erlernt' + (t ? ' · Talent „' + UI_esc(t.name) + '“' : '') + (tree && t ? ' · Reihe ' + t.tier : '');
+    }
+    let h = '<div class="mag-spell' + (known ? '' : ' unknown') + (pick && this._pickSpell === id ? ' picked' : '') + '"' + (pick ? ' data-act="spell-pick" draggable="' + (known ? 'true' : 'false') + '"' : '') +
+      ' data-spell="' + id + '" data-tip="spell:' + id + '" style="--sc:' + UI_css(s.css, '#9fd8ff') + '"><span class="ico">' + UI_icon(s.icon || ('spell_' + id)) + '</span>' +
+      '<div class="msp-main"><div class="msp-name">' + UI_esc(s.name) + '</div><div class="msp-meta">' + meta + '</div></div>';
+    if (known && r < 4) {
+      const next = r + 1, req = UI_rankReq(next);
+      let res = null;
+      if (typeof m.canRankUp === 'function') res = m.canRankUp(id);
+      const ok = !!(res && res.ok), reason = res && res.reason ? res.reason : 'Nicht möglich';
+      h += '<div class="msp-rank"><button class="vk-btn sm' + (ok ? ' primary' : '') + '" type="button" data-act="spell-rank" data-spell="' + id + '"' +
+        (ok ? '' : ' disabled data-tip="text:' + UI_esc(reason) + '"') + '>Rang ' + UI_roman(next) + ' erlernen</button>' +
+        (req ? '<small' + (ok ? ' class="ok"' : '') + '>' + req.tomes + '× ' + (req.tomes === 1 ? 'Foliant' : 'Folianten') + ' · ab Stufe ' + req.level + '</small>' : '') + '</div>';
+    } else if (known) h += '<span class="msp-max">Rang IV</span>';
+    return h + '</div>';
+  }
+
+  // ── tab actions ──────────────────────────────────────────────────────────────────────────────
+  // result of a G.magic call: refusal → reason (warn) + error sound; null = the system is missing
+  _magicRes(res) {
+    if (!res) { this.notify('Die Runen schweigen – das ist gerade nicht möglich.', 'warn'); this._sfx('error', 0.5); return false; }
+    this._dMagic = true; this._dScholar = true; this._heavyT = 0;
+    if (res.ok === false) { if (res.reason) this.notify(res.reason, 'warn'); this._sfx('error', 0.45); return false; }
+    this._renderModal();
+    return true;
+  }
+
+  _learn(id) {
+    const m = UI_magic();
+    if (!m || typeof TALENTS === 'undefined' || !TALENTS[id]) return;
+    const res = m.learn(id);
+    if (!res || res.ok === false) {
+      // final fix: a refused click (no point free, maxed …) warns at most once per second per text, like a refused cast
+      const why = (res && res.reason) || 'Nicht möglich', now = performance.now();
+      if (why !== this._learnWarn || now - this._learnWarnT >= 1000) {
+        this._learnWarn = why; this._learnWarnT = now;
+        this.notify(why, 'warn'); this._sfx('error', 0.45);
+      }
+    }
+    this._dMagic = true; this._dTabs = true; this._dXp = true;
+    this._heavyT = 0;
+    this._renderModal();                                   // at once: rank badges / arrows answer the click in the same frame
+  }
+
+  _spellPick(id) {
+    const m = UI_magic();
+    if (!m || !SPELLS[id]) return;
+    if (!(typeof m.knows === 'function' && m.knows(id))) { this._deny('Du hast diesen Zauber nicht erlernt.'); return; }
+    this._pickSpell = this._pickSpell === id ? null : id;
+    this._sfx('ui', 0.4);
+    this._applyPick();
+  }
+
+  // shows the picked spell (book row + the bar waiting for a click) without a rebuild
+  _applyPick() {
+    const v = this._d.views.magic, pk = this._pickSpell;
+    const rows = v.querySelectorAll('.mag-spell');
+    for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('picked', rows[i].dataset.spell === pk);
+    const bar = v.querySelector('.mag-bar');
+    if (bar) bar.classList.toggle('picking', !!pk);
+  }
+
+  _barSet(i) {
+    const m = UI_mfn('setBar');
+    if (!m) return;
+    const pk = this._pickSpell;
+    if (pk) {
+      this._pickSpell = null;
+      if (m.setBar(i, pk)) this._sfx('rune', 0.45); else this._deny('Dieser Zauber passt nicht in die Leiste.');
+      this._dMagic = true; this._heavyT = 0; this._renderModal();
+      return;
+    }
+    const cur = Array.isArray(m.bar) ? m.bar[i] : null;
+    if (cur) { this._pickSpell = cur; this._sfx('ui', 0.4); this._applyPick(); }      // pick it up → another slot swaps / moves it
+    else this._footNote('Wähle zuerst im Zauberbuch einen Zauber – oder ziehe ihn hierher.', 'info');
+  }
+
+  _barClear(i) {
+    const m = UI_mfn('setBar');
+    if (!m) return;
+    m.setBar(i, null);
+    if (this._pickSpell) this._pickSpell = null;
+    this._sfx('ui', 0.45);
+    this._dMagic = true; this._heavyT = 0; this._renderModal();
+  }
+
+  _rankUp(id) {
+    const m = UI_mfn('rankUp');
+    if (!m || !SPELLS[id]) return;
+    const res = m.rankUp(id);
+    if (!res || res.ok === false) { this.notify((res && res.reason) || 'Nicht möglich', 'warn'); this._sfx('error', 0.45); }
+    this._dMagic = true; this._dScholar = true; this._heavyT = 0; this._renderModal();
+  }
+
+  // ── drag & drop: spell book row / bar slot → bar slot (dataTransfer 'text/plain' = spell id) ─────────
+  _onDragStart(e) {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t || this.modal !== 'menu' || this.tab !== 'magic') return;
+    const row = t.closest('.mag-spell'), slot = row ? null : t.closest('.mag-bar-slot'), m = UI_magic();
+    let id = null, from = -1;
+    if (row) id = row.dataset.spell;
+    else if (slot && m && Array.isArray(m.bar)) { from = parseInt(slot.dataset.bar, 10) || 0; id = m.bar[from] || null; }
+    if (!row && !slot) return;
+    if (!id || !m || !(typeof m.knows === 'function' && m.knows(id))) { e.preventDefault(); return; }
+    this._dragSpell = id; this._dragBar = from; this._dragDrop = false;
+    this._hideTip();
+    if (e.dataTransfer) {
+      try { e.dataTransfer.setData('text/plain', id); e.dataTransfer.effectAllowed = 'copyMove'; } catch (err) { /* read-only DataTransfer */ }
+    }
+    (row || slot).classList.add('dragging');
+    const bar = this._d.views.magic.querySelector('.mag-bar');
+    if (bar) bar.classList.add('picking');
+  }
+
+  _setDropBar(el) {
+    if (el === this._dropBar) return;
+    if (this._dropBar) this._dropBar.classList.remove('drop');
+    this._dropBar = el;
+    if (el) el.classList.add('drop');
+  }
+
+  _onDragOver(e) {
+    const slot = e.target instanceof Element ? e.target.closest('.mag-bar-slot') : null;
+    if (!slot) { this._setDropBar(null); return; }
+    e.preventDefault();                                    // allow the drop
+    if (e.dataTransfer) { try { e.dataTransfer.dropEffect = this._dragBar >= 0 ? 'move' : 'copy'; } catch (err) { /* ignore */ } }
+    this._setDropBar(slot);
+  }
+
+  _onDragLeave(e) {
+    const slot = e.target instanceof Element ? e.target.closest('.mag-bar-slot') : null;
+    if (!slot || slot !== this._dropBar) return;
+    const to = e.relatedTarget;
+    if (to instanceof Node && slot.contains(to)) return;
+    this._setDropBar(null);
+  }
+
+  _onDrop(e) {
+    const slot = e.target instanceof Element ? e.target.closest('.mag-bar-slot') : null;
+    if (!slot) return;
+    e.preventDefault();
+    let id = null;
+    try { id = e.dataTransfer ? e.dataTransfer.getData('text/plain') : null; } catch (err) { id = null; }
+    if (!id || !SPELLS[id]) id = this._dragSpell;
+    this._dragDrop = true;
+    this._dragSpell = null; this._dragBar = -1;          // the rebuild below detaches the source → its dragend never reaches the modal
+    this._setDropBar(null);
+    const m = UI_mfn('setBar');
+    if (m && id && SPELLS[id]) {
+      if (m.setBar(parseInt(slot.dataset.bar, 10) || 0, id)) this._sfx('rune', 0.45);
+      else this._deny('Dieser Zauber passt nicht in die Leiste.');
+    }
+    this._pickSpell = null;
+    this._dMagic = true; this._heavyT = 0;
+    if (this.modal !== null) this._renderModal();
+  }
+
+  _onDragEnd() {
+    // a spell dragged out of the bar and let go anywhere else leaves the bar (like an action bar of old)
+    if (this._dragBar >= 0 && !this._dragDrop && this._dragSpell && this.modal === 'menu' && this.tab === 'magic') {
+      const m = UI_mfn('setBar');
+      if (m) { m.setBar(this._dragBar, null); this._sfx('ui', 0.4); this._dMagic = true; this._heavyT = 0; }
+    }
+    this._dragReset();
+  }
+
+  _dragReset() {
+    this._dragSpell = null; this._dragBar = -1; this._dragDrop = false;
+    this._setDropBar(null);
+    if (!this._d) return;
+    const v = this._d.views.magic, ds = v.querySelectorAll('.dragging');
+    for (let i = 0; i < ds.length; i++) ds[i].classList.remove('dragging');
+    const bar = v.querySelector('.mag-bar');
+    if (bar) bar.classList.toggle('picking', !!this._pickSpell);
+  }
+
+  // ── tooltips ─────────────────────────────────────────────────────────────────────────────────
+  _talentTip(id) {
+    const t = typeof TALENTS !== 'undefined' ? TALENTS[id] : null;
+    if (!t) return '';
+    const m = UI_magic(), tree = UI_tree(t.tree), r = m ? m.rank(id) | 0 : 0;
+    let h = '<div class="tt-name" style="color:' + UI_css(tree && tree.color, '#f1dca4') + '">' + UI_esc(t.name) + '</div><div class="tt-type">Rang ' + r + '/' + t.max +
+      (tree ? ' · ' + UI_esc(tree.name) : '') + (t.spell ? ' · Zauber' : '') + '</div>';
+    if (t.desc) h += '<div class="tt-desc">' + UI_esc(t.desc) + '</div>';
+    if (Array.isArray(t.fx) && t.fx.length) {
+      if (r > 0) h += '<div class="tt-cur"><span>Aktuell:</span> ' + UI_esc(UI_fxList(t.fx, r)) + '</div>';
+      if (r < t.max) h += '<div class="tt-next"><span>Nächster Rang:</span> ' + UI_esc(UI_fxList(t.fx, r + 1)) + '</div>';
+    }
+    if (t.spell && SPELLS[t.spell]) {
+      const sr = m && typeof m.spellRank === 'function' ? Math.max(1, m.spellRank(t.spell) | 0) : 1;
+      h += '<div class="tt-spell"><span>Rang ' + UI_roman(sr) + ':</span> ' + UI_esc(UI_spellLine(t.spell, sr)) + '</div>';
+    }
+    if (!m) return h;
+    // requirements in red: the canLearn reason (+ the missing prerequisite too when the tier gate is the first refusal)
+    const res = typeof m.canLearn === 'function' ? m.canLearn(id) : null;
+    if (r >= t.max) return h + '<div class="tt-ok">Gemeistert</div>';
+    if (res && !res.ok && res.reason) h += '<div class="tt-warn">' + UI_esc(res.reason) + '</div>';
+    const rq = t.req ? TALENTS[t.req] : null;
+    if (res && res.code === 'tier' && rq && (m.rank(rq.id) | 0) < rq.max) h += '<div class="tt-warn">Benötigt: ' + UI_esc(rq.name) + ' (' + (m.rank(rq.id) | 0) + '/' + rq.max + ').</div>';
+    if (res && res.ok) h += '<div class="tt-foot tt-learn">Klicken zum Steigern</div>';
+    return h;
+  }
+
+  _spellTip(id, el) {
+    const s = typeof SPELLS !== 'undefined' ? SPELLS[id] : null;
+    if (!s) return '';
+    const m = UI_magic(), known = !!(m && typeof m.knows === 'function' && m.knows(id));
+    const r = known && typeof m.spellRank === 'function' ? Math.max(1, m.spellRank(id) | 0) : 0, shown = Math.max(1, r);
+    let h = '<div class="tt-name" style="color:' + UI_css(s.css, '#f1dca4') + '">' + UI_esc(s.name) + '</div><div class="tt-type">' + (r > 0 ? 'Rang ' + UI_roman(r) : 'Nicht erlernt') +
+      ' · ' + UI_esc(s.elemName || UI_ELEM_LABEL[s.elem] || '') + '</div>';
+    if (s.desc) h += '<div class="tt-desc">' + UI_esc(s.desc) + '</div>';
+    h += UI_rowsHTML(UI_spellRows(id, shown));
+    if (!known) {
+      const t = TALENTS[s.talent], tree = UI_tree(s.tree);
+      h += '<div class="tt-warn">Erlernt über das Talent „' + UI_esc(t ? t.name : s.talent) + '“' + (tree ? ' im ' + UI_esc(tree.name) : '') + '.</div>';
+      return h;
+    }
+    if (r < 4) {
+      h += '<div class="tt-next"><span>Rang ' + UI_roman(r + 1) + ':</span> ' + UI_esc(UI_spellLine(id, r + 1)) + '</div>';
+      const res = typeof m.canRankUp === 'function' ? m.canRankUp(id) : null, req = UI_rankReq(r + 1);
+      if (res && res.ok) h += '<div class="tt-ok">Bereit für Rang ' + UI_roman(r + 1) + (req ? ' (' + req.tomes + '× ' + (req.tomes === 1 ? 'Foliant' : 'Folianten') + ')' : '') + '</div>';
+      else if (res && res.reason) h += '<div class="tt-warn">' + UI_esc(res.reason) + '</div>';
+      else if (req) h += '<div class="tt-warn">Rang ' + UI_roman(r + 1) + ': ' + req.tomes + '× Uralter Runen-Foliant · ab Stufe ' + req.level + '</div>';
+    } else h += '<div class="tt-ok">Höchster Rang erreicht</div>';
+    if (el && el.classList && el.classList.contains('mag-spell') && el.dataset.act === 'spell-pick') {
+      h += '<div class="tt-foot"><kbd>Klick</kbd> wählen, dann Leistenplatz · <kbd>Ziehen</kbd> auf die Zauberleiste</div>';
+    } else if (el && el.classList && el.classList.contains('spell-slot')) {
+      const k = UI_SPELL_KEYS[parseInt(el.dataset.bar, 10) || 0];
+      h += '<div class="tt-foot"><kbd>' + k + '</kbd> oder <kbd>Klick</kbd> wirken</div>';
+    }
+    return h;
+  }
+
+  // ── Runen-Gelehrter ───────────────────────────────────────────────────────────────────────────
+  _schTabSet(tab) {
+    let ok = false;
+    for (let i = 0; i < UI_SCH_TABS.length; i++) if (UI_SCH_TABS[i][0] === tab) ok = true;
+    if (!ok || tab === this._schTab) return;
+    this._schTab = tab;
+    this._respecArm = 0;                                   // an armed respec never survives a tab change
+    this._sfx('ui', 0.5);
+    this._dScholar = true; this._heavyT = 0; this._renderModal();
+  }
+
+  _respec() {
+    const m = UI_mfn('respec');
+    if (!m) { this._magicRes(null); return; }
+    if (!(this._respecArm > 0)) { this._respecArm = UI_RESPEC_ARM; this._sfx('ui', 0.6); }
+    else {
+      this._respecArm = 0;
+      const res = m.respec();
+      if (!res || res.ok === false) { this.notify((res && res.reason) || 'Nicht möglich', 'warn'); this._sfx('error', 0.45); }
+    }
+    this._dScholar = true; this._dMagic = true; this._heavyT = 0; this._renderModal();
+  }
+
+  _renderScholar() {
+    const view = this._d.views.scholar, m = UI_magic(), info = this._scholarInfo();
+    const ob = view.querySelector('.sch-body'), keep = ob && ob.dataset.stab === this._schTab ? ob.scrollTop : 0;
+    let h = '<div class="sch-left"><div class="npc-bar"><span class="npc-portrait sch-portrait">' + UI_icon('scholar') + '</span><div class="npc-id"><div class="npc-name">' +
+      UI_esc(info.name) + '</div><div class="npc-title">' + UI_esc(info.title) + '</div></div></div><div class="npc-say">' + UI_quote(UI_SCH_GREET) + '</div>';
+    if (m) {
+      const st = m.staff && typeof RUNE_STAFFS !== 'undefined' && RUNE_STAFFS[m.staff.id] ? m.staff : null;
+      const socks = st && Array.isArray(st.sockets) ? st.sockets : UI_NONE;
+      let filled = 0;
+      for (let i = 0; i < socks.length; i++) if (socks[i]) filled++;
+      const spent = typeof m.pointsSpent === 'function' ? m.pointsSpent() | 0 : 0;
+      h += '<div class="sch-stats"><div class="kv"><span class="ico">' + UI_icon('rune_magic') + '</span><span>Talentpunkte</span><b>' + this._talentPts() + ' frei · ' + spent + ' verteilt</b></div>' +
+        '<div class="kv"><span class="ico">' + UI_icon(st ? st.id : 'rune_staff_wood') + '</span><span>Sockel</span><b>' + (st ? filled + ' / ' + socks.length + ' belegt' : 'kein Runenstab') + '</b></div>' +
+        '<div class="kv" data-tip="item:rune_tome"><span class="ico">' + UI_icon('rune_tome') + '</span><span>Folianten</span><b>' + G.inv.count('rune_tome') + '</b></div></div>';
+    }
+    h += '<span class="grow"></span>' + UI_walletHTML(UI_silver()) + '</div><div class="sch-right"><div class="sch-tabs">';
+    for (let i = 0; i < UI_SCH_TABS.length; i++) {
+      const T = UI_SCH_TABS[i];
+      h += '<button class="sch-tab' + (T[0] === this._schTab ? ' on' : '') + '" type="button" data-act="sch-tab" data-stab="' + T[0] + '">' + T[1] + '</button>';
+    }
+    h += '</div><div class="sch-body" data-stab="' + this._schTab + '">';
+    if (!m || !UI_magicTables()) h += '<div class="empty"><h3>Die Runen schweigen</h3>Eyvind blättert noch in seinen Folianten …</div>';
+    else if (this._schTab === 'socket') h += this._schSocketHTML(m);
+    else if (this._schTab === 'ranks') h += this._schRanksHTML(m);
+    else if (this._schTab === 'dungeons') h += this._schDungeonsHTML();
+    else h += this._schRespecHTML(m);
+    h += '</div></div>';
+    view.innerHTML = h;
+    const nb = view.querySelector('.sch-body');
+    if (nb && keep) nb.scrollTop = keep;
+  }
+
+  _schRespecHTML(m) {
+    const spent = typeof m.pointsSpent === 'function' ? m.pointsSpent() | 0 : 0;
+    const cost = typeof m.respecCost === 'function' ? Math.max(0, Math.round(UI_num(m.respecCost()))) : 100;
+    const cr = G.craft, afford = cr && typeof cr.canAfford === 'function' ? !!cr.canAfford(cost) : UI_silver() >= cost;
+    const n = Math.max(0, UI_num(m.respecs) | 0), ladder = typeof MAGIC !== 'undefined' && Array.isArray(MAGIC.RESPEC_GOLD) ? MAGIC.RESPEC_GOLD : [1, 3, 5, 10];
+    const at = Math.min(n, ladder.length - 1);
+    let h = '<div class="trade-head"><h3>Talente zurücksetzen</h3><span class="line"></span><span class="hint">' + (n > 0 ? UI_plural(n, 'Mal', 'Mal') + ' zurückgesetzt' : 'noch nie zurückgesetzt') + '</span></div>' +
+      '<div class="sch-respec"><div class="sch-trees">';
+    for (let i = 0; i < MAGIC_TREES.length; i++) {
+      const tr = MAGIC_TREES[i], pts = typeof m.pointsSpentIn === 'function' ? m.pointsSpentIn(tr.id) | 0 : 0;
+      h += '<div class="sch-tree" style="--tc:' + UI_css(tr.color, '#c9a55a') + '"><span class="ico">' + UI_icon(tr.icon) + '</span><span class="st-name">' + UI_esc(tr.name) + ': ' +
+        UI_plural(pts, 'Punkt', 'Punkte') + '</span><i class="st-bar"><i style="transform:scaleX(' + UI_frac(pts, 51).toFixed(3) + ')"></i></i></div>';
+    }
+    h += '</div><div class="sch-cost-box"><div class="sch-cost">Kosten: <b>' + UI_esc(UI_moneyText(cost)) + '</b></div>' + UI_moneyHTML(cost, afford ? '' : 'miss') +
+      '<div class="sch-ladder-lbl">Jedes weitere Zurücksetzen kostet mehr</div><div class="sch-ladder">';
+    for (let i = 0; i < ladder.length; i++) h += (i ? ' · ' : '') + '<span' + (i === at ? ' class="on"' : (i < at ? ' class="past"' : '')) + '>' + ladder[i] + '</span>';
+    h += ' Goldmünzen</div></div><div class="sch-note">Deine Zauber-Ränge bleiben erhalten.</div>';
+    let reason = '';
+    if (spent <= 0) reason = 'Du hast keine Talentpunkte verteilt.';
+    else if (!afford) reason = 'Nicht genug Gold – du brauchst ' + UI_moneyText(cost) + '.';
+    const armed = !reason && this._respecArm > 0;
+    if (!reason || this._respecArm <= 0) { /* keep */ }
+    h += '<div class="sch-act">' + (reason ? '<div class="sch-reason">' + UI_esc(reason) + '</div>' : '') +
+      '<button class="vk-btn danger' + (armed ? ' armed' : '') + '" type="button" data-act="respec"' + (reason ? ' disabled data-tip="text:' + UI_esc(reason) + '"' : '') + '>' +
+      (armed ? 'Wirklich zurücksetzen? (' + UI_esc(UI_moneyText(cost)) + ')' : 'Talente zurücksetzen') + '</button></div></div>';
+    return h;
+  }
+
+  _schSocketHTML(m) {
+    const st = m.staff && typeof RUNE_STAFFS !== 'undefined' && RUNE_STAFFS[m.staff.id] ? m.staff : null;
+    let h = '<div class="trade-head"><h3>Runen sockeln</h3><span class="line"></span><span class="hint">Runen lassen sich jederzeit wieder entfernen</span></div><div class="sch-socket">';
+    if (!st) {
+      const btns = this._staffEquipBtns();
+      h += '<div class="sch-nostaff"><span class="ico">' + UI_icon('rune_staff_wood') + '</span><p>Lege zuerst einen Runenstab an.</p>' +
+        (btns ? '<div class="ms-equip">' + btns + '</div>' : '<div class="ms-desc">Du trägst keinen Runenstab bei dir. Baue einen an der Werkbank (Engramm „Runenstab“).</div>') + '</div>';
+    } else {
+      const sd = RUNE_STAFFS[st.id], socks = Array.isArray(st.sockets) ? st.sockets : UI_NONE;
+      h += '<div class="sch-staff"><span class="ss-art" data-tip="item:' + st.id + '">' + UI_icon(st.id) + '</span><div class="ss-main"><div class="ss-title">' + UI_esc(itemName(st.id)) +
+        '</div><div class="ss-sub">' + UI_plural(socks.length, 'Sockel', 'Sockel') + (sd && sd.fx && sd.fx.length ? ' · ' + UI_esc(UI_fxList(sd.fx, 1)) : '') + '</div><div class="sch-socks">';
+      for (let i = 0; i < socks.length; i++) {
+        const r = socks[i] && typeof SOCKET_RUNES !== 'undefined' && SOCKET_RUNES[socks[i]] ? socks[i] : null;
+        if (r) {
+          h += '<div class="sch-sock filled" data-sock="' + i + '" style="--rc:' + UI_css(SOCKET_RUNES[r].color, '#b48cff') + '"><span class="sock-gem" data-tip="item:' + r + '">' + UI_icon(r) +
+            '</span><div class="sock-main"><div class="sock-name">' + UI_esc(itemName(r)) + '</div><div class="sock-fx">' + UI_esc(UI_fxList(SOCKET_RUNES[r].fx, 1)) + '</div></div>' +
+            '<button class="vk-btn sm" type="button" data-act="unsocket" data-sock="' + i + '">Entfernen</button></div>';
+        } else {
+          let btns = '';
+          if (typeof SOCKET_RUNES !== 'undefined') {
+            for (const rid in SOCKET_RUNES) {
+              const c = G.inv.count(rid);
+              if (c > 0) btns += '<button class="vk-btn sm" type="button" data-act="socket" data-sock="' + i + '" data-rune="' + rid + '" data-tip="item:' + rid + '">' + UI_esc(itemName(rid)) + ' einsetzen (×' + c + ')</button>';
+            }
+          }
+          h += '<div class="sch-sock" data-sock="' + i + '"><span class="sock-gem empty"></span><div class="sock-main"><div class="sock-name">Leerer Sockel</div><div class="sock-btns">' +
+            (btns || '<span class="sock-none">Keine Runen im Gepäck</span>') + '</div></div></div>';
+        }
+      }
+      h += '</div></div></div>';
+    }
+    // the three socket runes for reference
+    if (typeof SOCKET_RUNES !== 'undefined') {
+      h += '<div class="sch-runes"><div class="pane-label">Sockel-Runen</div>';
+      for (const rid in SOCKET_RUNES) {
+        const c = G.inv.count(rid);
+        h += '<div class="sch-rune' + (c > 0 ? ' have' : '') + '" style="--rc:' + UI_css(SOCKET_RUNES[rid].color, '#b48cff') + '" data-tip="item:' + rid + '"><span class="ico">' + UI_icon(rid) +
+          '</span><div><div class="sr-name">' + UI_esc(itemName(rid)) + '</div><div class="sr-fx">' + UI_esc(UI_fxList(SOCKET_RUNES[rid].fx, 1)) + '</div></div><b>' + c + '</b></div>';
+      }
+      h += '<div class="sch-tip">Runen findest du in Runenstein-Truhen und bei Alpha-Tieren.</div></div>';
+    }
+    return h + '</div>';
+  }
+
+  _schRanksHTML(m) {
+    const tomes = G.inv.count('rune_tome');
+    let rows = '';
+    for (const id in SPELLS) if (typeof m.knows === 'function' && m.knows(id)) rows += this._spellRowHTML(m, id, false);
+    let h = '<div class="trade-head"><h3>Zauber-Ränge</h3><span class="line"></span><span class="hint">Uralte Runen-Folianten im Gepäck: <b>' + tomes + '</b></span></div>' +
+      '<div class="sch-ranks"><div class="sch-rank-req">';
+    for (let r = 2; r <= 4; r++) {
+      const q = UI_rankReq(r);
+      if (q) h += '<span class="chip">Rang ' + UI_roman(r) + ' <b>' + q.tomes + '× ' + (q.tomes === 1 ? 'Foliant' : 'Folianten') + '</b> · ab Stufe <b>' + q.level + '</b></span>';
+    }
+    h += '</div>';
+    h += rows ? '<div class="sch-rank-list">' + rows + '</div>'
+      : '<div class="empty"><div class="ico">' + UI_icon('rune_tome') + '</div><h3>Noch keine Zauber</h3>Erlerne Zauber im Talentbaum (Charakter → Runenmagie). Hier steigerst du sie mit uralten Folianten.</div>';
+    return h + '<div class="sch-tip">Folianten findest du in Runenstein-Truhen und bei Alpha-Bären und -Mammuts. Ränge bleiben beim Zurücksetzen der Talente erhalten.</div></div>';
+  }
+
+  _schDungeonsHTML() {
+    const list = typeof RUNE_DUNGEONS !== 'undefined' && Array.isArray(RUNE_DUNGEONS) ? RUNE_DUNGEONS : UI_NONE;
+    const hint = typeof MAGIC !== 'undefined' && MAGIC.DUNGEON_HINT ? MAGIC.DUNGEON_HINT : 'Portal-Schlüssel wird geschmiedet – bald betretbar';
+    const sealed = typeof MAGIC !== 'undefined' && MAGIC.DUNGEON_SEALED ? MAGIC.DUNGEON_SEALED : 'Versiegelt';
+    const col = { soul: '#8fdc7a', frost: '#7fd0ff', fire: '#ff8a3a' };
+    let h = '<div class="trade-head"><h3>Runen-Dungeons</h3><span class="line"></span><span class="hint">Das Runenportal im Nordosten des Dorfes</span></div>' +
+      '<div class="rd-intro"><span class="ico">' + UI_icon('portal') + '</span><p>„Drei Welten ruhen hinter dem Steinkreis, gebunden von Runenketten. Erst wenn die Schlüssel geschmiedet sind, öffnet sich das Portal.“</p></div><div class="rd-cards">';
+    for (let i = 0; i < list.length; i++) {
+      const dn = list[i];
+      if (!dn) continue;
+      const open = dn.status === 'open', lvl = Math.max(1, dn.level | 0), lowLvl = G.craft && G.craft.level < lvl;
+      h += '<div class="rd-card' + (open ? ' open' : ' sealed') + '" data-dungeon="' + UI_esc(dn.id) + '" style="--dc:' + (col[dn.elem] || '#b48cff') + '"><div class="rd-art"><span class="ico">' + UI_icon(dn.icon || 'portal') +
+        '</span><span class="rd-seal">' + UI_esc(open ? 'Geöffnet' : sealed) + '</span></div><div class="rd-name">' + UI_esc(dn.name) + '</div><div class="rd-meta"><span class="chip">' +
+        UI_esc(dn.elemName || dn.elem || '') + '</span><span class="chip' + (lowLvl ? ' low' : '') + '">Empfohlen ab Stufe ' + lvl + '</span></div><div class="rd-desc">' + UI_esc(dn.desc || '') + '</div>' +
+        '<div class="rd-status">Status: <b>' + UI_esc(open ? 'Geöffnet' : sealed) + '</b></div><div class="rd-key"><span class="ico">' + UI_icon('lock') + '</span>Portal-Schlüssel: ' + UI_esc(dn.keyName || '?') + '</div>' +
+        '<div class="rd-hint">' + UI_esc(hint) + '</div><button class="vk-btn sm" type="button" data-act="dungeon-enter" data-dungeon="' + UI_esc(dn.id) + '" disabled>Portal betreten</button></div>';
+    }
+    return h + '</div>';
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
   // modal events
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   _onModalClick(e) {
@@ -3242,6 +4137,7 @@ class UIManager {
         this._setPicked(null); this._hideTip();
         this._layoutModal();
         this._dSlots = this._dEquip = this._dCraft = this._dEng = this._dChar = this._dComp = this._dTabs = this._dWeight = true;
+        this._dMagic = true; this._pickSpell = null;
         this._heavyT = 0;
         this._renderModal();
         this._sfx('ui', 0.5);
@@ -3308,6 +4204,19 @@ class UIManager {
       case 'travel-cancel': this._wmConfirmHide(); this._sfx('ui', 0.4); break;
       case 'ritual': this._ritual(el.dataset.cid); break;
       case 'summon': case 'dismiss': this._elemAct(name, el.dataset.cid); break;
+      // v5: rune magic (tab „Runenmagie“ + scholar)
+      case 'talent': this._learn(el.dataset.talent); break;
+      case 'spell-pick': this._spellPick(el.dataset.spell); break;
+      case 'bar-set': this._barSet(parseInt(el.dataset.bar, 10) || 0); break;
+      case 'bar-clear': this._barClear(parseInt(el.dataset.bar, 10) || 0); break;
+      case 'spell-rank': this._rankUp(el.dataset.spell); break;
+      case 'staff-equip': this._magicRes(UI_mfn('equipStaff') ? G.magic.equipStaff(parseInt(el.dataset.idx, 10) || 0) : null); break;
+      case 'staff-unequip': this._magicRes(UI_mfn('unequipStaff') ? G.magic.unequipStaff() : null); break;
+      case 'socket': this._magicRes(UI_mfn('socket') ? G.magic.socket(parseInt(el.dataset.sock, 10) || 0, el.dataset.rune) : null); break;
+      case 'unsocket': this._magicRes(UI_mfn('unsocket') ? G.magic.unsocket(parseInt(el.dataset.sock, 10) || 0) : null); break;
+      case 'respec': this._respec(); break;
+      case 'sch-tab': this._schTabSet(el.dataset.stab); break;
+      case 'dungeon-enter': this.notify(typeof MAGIC !== 'undefined' && MAGIC.DUNGEON_HINT ? MAGIC.DUNGEON_HINT : 'Das Portal ist versiegelt.', 'info'); break;
       default: break;
     }
   }
@@ -3485,6 +4394,10 @@ class UIManager {
     if (!it || !p) return;
     if (it.type === 'armor' || it.type === 'shield') {
       if (p.equipFromInventory(idx)) this._sfx('pickup', 0.7); else this._sfx('error', 0.5);
+      return;
+    }
+    if (it.type === 'staff') {                             // v5: a rune staff is equipped through the magic system (not a player.equip slot)
+      this._magicRes(UI_mfn('equipStaff') ? G.magic.equipStaff(idx) : null);
       return;
     }
     if (it.type === 'food' || (it.type === 'drink' && it.drinkable !== false && it.thirst > 0)) {
@@ -3717,6 +4630,8 @@ class UIManager {
       return '<div class="tt-name">' + sk.name + '</div><div class="tt-type">Fertigkeit · Stufe ' + lvl + '</div><div class="tt-desc">' + UI_esc(sk.desc) + '</div>' +
         UI_rowsHTML([['Wirkung', cr.skillBonusText(id), 'good'], ['Fortschritt', maxed ? 'Meister' : Math.round(cr.skillProgress(id) * 100) + ' %', '']]);
     }
+    if (kind === 'talent') return this._talentTip(id);
+    if (kind === 'spell') return this._spellTip(id, el);
     if (kind === 'text') {
       const bar = id.indexOf('|');
       return bar < 0 ? '<div class="tt-desc">' + UI_esc(id) + '</div>'
@@ -3731,6 +4646,7 @@ class UIManager {
     if (key !== 'p' && key !== 'o') return '';
     if (this.modal === 'chest' || this.modal === 'tame') return '<kbd>Klick</kbd> Übertragen · <kbd>Rechtsklick</kbd> Hälfte';
     if (it.type === 'armor' || it.type === 'shield') return '<kbd>Klick</kbd> Anlegen';
+    if (it.type === 'staff') return '<kbd>Klick</kbd> Als Runenstab anlegen';
     if (it.type === 'food') return '<kbd>Klick</kbd> ' + (!(it.hunger > 0) && it.thirst > 0 ? 'Trinken' : 'Essen');
     if (it.type === 'drink' && it.drinkable !== false && it.thirst > 0) return '<kbd>Klick</kbd> Trinken';
     return '<kbd>Klick</kbd> Aufnehmen · <kbd>Shift</kbd>+<kbd>Klick</kbd> Schnellleiste ⇄ Rucksack';

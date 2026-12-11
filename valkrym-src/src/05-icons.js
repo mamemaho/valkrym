@@ -1341,6 +1341,481 @@ const ICO_DRAW = (function () {
     l('M10 32C14 30.5 18 31 21 33M24 28.5C27.5 27 31.5 27.5 34 29.5', '#2e2822', 1.2) +
     l('M6 42H22M27 42H42M12 46H34', '#6e6256', 1.6, 0.8);
 
+  // ═══ v5 – Runenmagie (CONTRACT §22.17) ══════════════════════════════════════════════════════
+  // Spells are square rune tiles in their element colours; talent passives are round iron discs with a bold
+  // gold/coloured glyph (element-neutral: the same passive icon appears in several trees); trees are bronze badges.
+  const EL = {
+    lightning: { bg: '#161d36', rim: '#8f6f22', hi: '#ffe27a', glow: '#ffe27a', a: '#ffe27a', b: '#fffbe6', c: '#cfe8ff' },
+    frost:     { bg: '#0c2232', rim: '#3a7aa2', hi: '#c4ecff', glow: '#8fd8ff', a: '#8fd8ff', b: '#eaf8ff', c: '#4a96cc' },
+    nature:    { bg: '#10241a', rim: '#447a3a', hi: '#bff5ae', glow: '#9fffb0', a: '#9fffb0', b: '#efffe8', c: '#4f9a3a' },
+    raven:     { bg: '#191330', rim: '#5a469a', hi: '#d6ccff', glow: '#b9a8ff', a: '#b9a8ff', b: '#f2eeff', c: '#7b62d0' }
+  };
+  const tile = (E) =>
+    p('M9 2.5H39C42.6 2.5 45.5 5.4 45.5 9V39C45.5 42.6 42.6 45.5 39 45.5H9C5.4 45.5 2.5 42.6 2.5 39V9C2.5 5.4 5.4 2.5 9 2.5Z', E.rim) +
+    h('M9 3.3H39C41.4 3.3 43.4 4.8 44.3 6.9H3.7C4.6 4.8 6.6 3.3 9 3.3Z', E.hi, 0.7) +
+    h('M3.4 39.2H44.6C44.2 42.4 41.6 44.7 38.8 44.7H9.2C6.4 44.7 3.8 42.4 3.4 39.2Z', '#000', 0.3) +
+    p('M10 6H38C40.2 6 42 7.8 42 10V38C42 40.2 40.2 42 38 42H10C7.8 42 6 40.2 6 38V10C6 7.8 7.8 6 10 6Z', E.bg) +
+    dot(24, 24, 15.5, E.glow, 0.13) + dot(24, 24, 9.5, E.glow, 0.12);
+  // talent passive: round iron disc with four gold rivets
+  const tdisc = () => c(24, 24, 21.5, '#59606a') +
+    h('M24 3.3A20.7 20.7 0 0 0 3.3 24H6A18 18 0 0 1 24 6Z', '#a2aab4') +
+    h('M24 44.7A20.7 20.7 0 0 0 44.7 24H42A18 18 0 0 1 24 42Z', '#30353c') +
+    c(24, 24, 17.8, '#1b1920') +
+    dot(24, 4.7, 1.1, K.b3) + dot(24, 43.3, 1.1, K.b3) + dot(4.7, 24, 1.1, K.b3) + dot(43.3, 24, 1.1, K.b3);
+  const inkRing = (x, y, r, col, w) => ring(x, y, r, r, O, n(w + 2.6)) + ring(x, y, r, r, col, w);
+  // ultramarine mana crystal centred on (x, y); k = scale (1 → 16 × 29)
+  const crystal = (x, y, k) => g('translate(' + x + ' ' + y + ') scale(' + k + ')',
+    p('M0-14.5L8-5L5 11L0 15L-5 11L-8-5Z', '#5a68f0') +
+    h('M0-14.5L-8-5H0Z', '#b4bcff') + h('M0-14.5L8-5H0Z', '#8590ff') +
+    h('M8-5L5 11L0 15V-5Z', '#3440b8') + h('M-8-5L-5 11L0 15L-2.4-5Z', '#6c7af6') +
+    l('M-8-5H8M0-5V15', O, 0.8, 0.45) + dot(-3, -6.5, 1.3, '#fff'));
+  // spectral wolf head (front view, the wolf icon's outline), centred on (x, y)
+  const spiritWolf = (x, y, k, a, b, eye) => g('translate(' + x + ' ' + y + ') scale(' + k + ') translate(-24 -24)',
+    p('M24 46L17.5 39.5C12 36.5 8 30.5 8.5 23L6 4.5L17 13.5C21 11.8 27 11.8 31 13.5L42 4.5L39.5 23C40 30.5 36 36.5 30.5 39.5Z', a) +
+    both(h('M8.6 8.4L15 13.8L10.5 19Z', '#0c1f1a', 0.55)) +
+    h('M24 13C20.5 13 17.5 13.8 16 15L11 21.5C10 27 11.5 31.5 15 35C13.5 27.5 16.5 19 24 13Z', b) +
+    p('M24 45.5L18.5 38.5L20.5 27H27.5L29.5 38.5Z', b) + p('M21 38.5H27L24 43Z', '#0c1f1a') +
+    both(p('M11.5 22.5L20 25.5L18.5 28.8L13.5 27.6Z', eye) + dot(16.4, 26, 1.1, '#0c1f1a')) +
+    both(l('M10.5 20.5L20.5 23.8', O, 1.8)));
+  // storm / snow cloud
+  const cloud = (a, hi, sh) =>
+    p('M9.5 23C5.5 23 4.6 17 8.8 15.5C8.6 10 14.5 7.5 18.5 10.5C20.5 5.5 29 5 31.5 10C35.5 7.8 41 10.5 40 15.5C44 16.8 43.6 23 39 23Z', a) +
+    h('M9.6 15.8C9.8 11.4 14.2 9.4 17.6 11.6C17.2 12.8 17 14 17.2 15.2C14.6 14.2 11.8 14.6 9.6 15.8ZM20 10.6C22 6.8 28.2 6.6 30.6 10.6C27 9.4 23.2 9.6 20 10.6Z', hi) +
+    h('M6.2 20.4C7 21.6 8.2 22.2 9.5 22.2H39C41.2 22.2 42.6 20.8 42.8 19.2C38 20.6 15 21 6.2 20.4Z', sh);
+  // carved, glowing rune on a dark field (thin: no ink)
+  const glowRune = (d, col, w) => l(d, col, n((w || 2) + 2.6), 0.3) + l(d, col, w || 2) + l(d, '#fff', 0.7, 0.8);
+
+  // ── spells: lightning ──────────────────────────────────────────────────────────────────────
+  const LT = EL.lightning, FR = EL.frost, NA = EL.nature, RV = EL.raven;
+  D.spell_bolt = () => tile(LT) +
+    l('M9.5 11.5l3.2 2M8.5 18l2.8.2M37.5 33.5l3 1.6M36 39.5l2.4.2', LT.c, 1.3, 0.9) +
+    p('M31.5 4.5L13 26.5H22L15.5 43.5L35.5 19.5H26.2L33.5 4.5Z', LT.a) +
+    h('M31 6L15.6 25.3H17.8L30 9.6Z', LT.b) + h('M33.4 20.6H26.4L18 37L32.6 20.6Z', '#e8b832', 0.85) +
+    l('M30.4 7.4L18.2 24.4H24.2L19 37.6', LT.b, 1, 0.9) +
+    dot(31.5, 5.5, 2.2, LT.c, 0.6);
+
+  D.spell_chain = () => {
+    const d = 'M6.5 7.5L11.8 12.4L10.2 15L16 21.5L20.8 16.8L22.4 19.6L31 14.8L29.6 21.6L33.6 24.4L31.2 28L34.4 35';
+    const tgt = (x, y) => dot(x, y, 5.2, LT.a, 0.3) + c(x, y, 3.3, '#7a2418') + dot(x - 1, y - 1, 1, '#ff9a7a') +
+      l('M' + (x - 5.4) + ' ' + y + 'h1.6M' + (x + 3.8) + ' ' + y + 'h1.6M' + x + ' ' + (y - 5.4) + 'v1.6M' + x + ' ' + (y + 3.8) + 'v1.6', LT.b, 1.1);
+    return tile(LT) + l(d, LT.a, 5.6, 0.3) + l(d, O, 4.4) + l(d, LT.a, 2.4) + l(d, LT.b, 0.8) +
+      tgt(16, 21.5) + tgt(31, 14.8) + tgt(34.4, 35.4) + dot(6.8, 7.8, 2, LT.b, 0.8);
+  };
+
+  D.spell_nova = () => {
+    let sp = '';
+    for (let i = 0; i < 8; i++) {
+      const a = (i * 45 + 22.5) * Math.PI / 180, r0 = i % 2 ? 15.2 : 14.2, r1 = i % 2 ? 18.6 : 19.8;
+      sp += 'M' + n(24 + Math.cos(a) * r0) + ' ' + n(24 + Math.sin(a) * r0) + 'L' + n(24 + Math.cos(a) * r1) + ' ' + n(24 + Math.sin(a) * r1);
+    }
+    return tile(LT) + dot(24, 24, 17, LT.a, 0.12) +
+      inkRing(24, 24, 12.6, LT.a, 2.2) + ring(24, 24, 12.6, 12.6, LT.b, 0.7) +
+      ring(24, 24, 7.6, 7.6, LT.c, 1.3) + l(sp, O, 3.6) + l(sp, LT.b, 1.5) +
+      p('M25.8 17L20.4 24.8H23.4L21.6 31L27.6 23H24.4L26.8 17Z', LT.b) + h('M25.6 17.8L21.4 24.2H22.4L26.2 17.8Z', '#fff');
+  };
+
+  D.spell_storm = () => tile(LT) +
+    l('M13 41.4H35', LT.a, 1.4, 0.55) + l('M17 39.6l-2.6-1.6M31 39.6l2.6-1.6', LT.a, 1.1, 0.7) +
+    l('M16.6 26.5l-1.4 4M33.6 27l-1.4 4M30 35l-1.2 3.4M12.6 37.5l-1 3M38.5 35.5l-1 3', '#a9b8d8', 1.1, 0.8) +
+    p('M26.6 21.5L19.6 32.5H24.2L20.2 42.5L30.6 29.6H25.8L30 21.5Z', LT.a) + h('M26.4 22.6L21 31.4H22.2L27.6 22.6Z', LT.b) +
+    p('M13.6 21.5L9.6 28H12.2L10.2 33.6L16 26.6H13.4L15.6 21.5Z', LT.a) +
+    p('M37.6 21.5L34.2 27H36.8L34.8 32.4L40 25.8H37.8L39.8 21.5Z', LT.a) +
+    cloud('#454c66', '#6c7596', '#2c3146');
+
+  // ── spells: frost ──────────────────────────────────────────────────────────────────────────
+  D.spell_lance = () => tile(FR) +
+    l('M6.5 31.5L13 25M9 38.5L5.5 42M14.5 41L18.5 37M17 31L20.5 27.5', FR.a, 1.2, 0.7) +
+    dot(11.5, 36.5, 5.5, '#eaf8ff', 0.18) + dot(9, 39, 3.2, '#eaf8ff', 0.25) +
+    p('M41.5 6.5L34 20L13.2 37.4L10.6 34.8L28 14Z', FR.a) +
+    h('M41.5 6.5L28 14L10.6 34.8L11.8 36Z', FR.b) + h('M41.5 6.5L34 20L13.2 37.4L11.8 36Z', '#4e9ad0') +
+    l('M41 7L12 36', '#fff', 0.8, 0.9) + l('M28 14l2.4 2.4M23.6 19.4l2.2 2.2M19 24.8l2 2', O, 0.9, 0.5) +
+    dot(41, 7, 1.4, '#fff') + l('M40 26v4.4M37.8 28.2h4.4M8 9v3.6M6.2 10.8h3.6', FR.b, 1.1);
+
+  D.spell_shield = () => {
+    const P = [];
+    for (let i = 0; i < 6; i++) { const a = (-90 + i * 60) * Math.PI / 180; P.push(n(24 + Math.cos(a) * 17) + ' ' + n(24.5 + Math.sin(a) * 17)); }
+    const cols = ['#dff6ff', '#a6e0ff', '#6cb8e6', '#4a90c4', '#7ec8ee', '#bce9ff'];
+    let facets = '';
+    for (let i = 0; i < 6; i++) facets += h('M24 24.5L' + P[i] + 'L' + P[(i + 1) % 6] + 'Z', cols[i]);
+    let inner = '';
+    for (let i = 0; i < 6; i++) { const a = (-90 + i * 60) * Math.PI / 180; inner += (i ? 'L' : 'M') + n(24 + Math.cos(a) * 9.5) + ' ' + n(24.5 + Math.sin(a) * 9.5); }
+    return tile(FR) + dot(24, 24.5, 19.5, FR.a, 0.2) +
+      p('M' + P.join('L') + 'Z', FR.a) + facets + l(inner + 'Z', '#eaf8ff', 1, 0.8) +
+      l('M24 24.5L' + P.join('M24 24.5L'), '#2a6a9a', 0.7, 0.45) +
+      l('M24 17.5V31.5M24 22.2L19.6 17.8M24 22.2L28.4 17.8', K.u1, 2.4) +
+      dot(17, 13.5, 1.2, '#fff') + l('M38.5 6.5v4M36.5 8.5h4', '#fff', 1);
+  };
+
+  D.spell_blizzard = () => {
+    const flake = (x, y, r) => l('M' + x + ' ' + (y - r) + 'V' + (y + r) + 'M' + n(x - r * 0.87) + ' ' + n(y - r / 2) + 'L' + n(x + r * 0.87) + ' ' + n(y + r / 2) +
+      'M' + n(x - r * 0.87) + ' ' + n(y + r / 2) + 'L' + n(x + r * 0.87) + ' ' + n(y - r / 2), '#fff', 1);
+    return tile(FR) +
+      s('M15 26l-3.4 6.4M24 26.5l-3.4 6.4M33 26l-3.4 6.4M19.4 34.6l-3 5.6M28.4 34.6l-3 5.6M37.4 33.4l-2.4 4.6', FR.a, 1.5) +
+      l('M15 26l-1.4 2.6M24 26.5l-1.4 2.6M33 26l-1.4 2.6', '#fff', 0.7) +
+      flake(10, 38, 2.4) + flake(39.5, 28.5, 2.2) + flake(12.5, 29.5, 1.6) +
+      g('translate(0 -1.5)', cloud('#9fbbd0', '#eaf6ff', '#6a8aa6')) +
+      l('M7.5 25.5C13 23.2 17 27.5 23.5 24.8C28 23 31 24 34.5 25.8', '#eaf8ff', 1.3, 0.85);
+  };
+
+  D.spell_avatar = () => tile(FR) + dot(24, 24, 18, FR.a, 0.16) +
+    p('M13.5 18.5L10.6 8.4L18.4 14.2Z', '#d8f3ff') + p('M18 13.6L18.4 4.6L22.8 11.6Z', '#e8f8ff') +
+    p('M21.4 11L24 2.6L26.6 11Z', '#f4fcff') + p('M25.2 11.6L29.6 4.6L30 13.6Z', '#e8f8ff') + p('M29.6 14.2L37.4 8.4L34.5 18.5Z', '#d8f3ff') +
+    h('M24 2.6L26.6 11H24ZM29.6 4.6L30 13.6L28.4 12.6ZM37.4 8.4L34.5 18.5L33.4 16.6Z', '#8fd0f6') +
+    p('M11.5 27C11.5 17 16.5 10.5 24 10.5C31.5 10.5 36.5 17 36.5 27Z', '#7fc0e6') +
+    h('M24 11.5C18 11.5 13.4 16.5 12.6 25.5H15.6C16.1 18.2 19 13.6 24 11.5Z', '#c8eeff') +
+    h('M31 13.6C33.6 16.4 35.2 20.6 35.4 25.5H32.6C32.4 20.6 32 16.8 31 13.6Z', '#4f8cbc') +
+    p('M10.5 24.5H37.5V28.6H10.5Z', '#4a8cc0') + h('M11.3 25.3H36.7V26.4H11.3Z', '#a6dcff') +
+    p('M12.4 28.6H35.6V33.4C35.6 38 31 41.6 24 42.4C17 41.6 12.4 38 12.4 33.4Z', '#5aa2d0') +
+    h('M13.4 29.4H16V35C16 37.2 17.2 39 19 40.2C15.4 39.2 13.4 36.6 13.4 33.4Z', '#9fd8f6') +
+    p('M16 42.2L17.4 45.2L19.6 41.6ZM28.4 41.6L30.6 45.2L32 42.2Z', '#e8f8ff') + p('M21.6 42.4L24 45.8L26.4 42.4Z', '#f4fcff') +
+    both(dot(18.6, 31.4, 3, FR.a, 0.5) + p('M14.6 29.6H22.2L21.4 33H15.6Z', '#07131e') + dot(18.6, 31.3, 1.4, '#eaffff')) +
+    p('M22.6 28.6H25.4V37.6H22.6Z', '#4a8cc0') + h('M23.2 29.2H24V37H23.2Z', '#a6dcff') +
+    glowRune('M24 15.5V22M24 17.6L21.8 15.6M24 17.6L26.2 15.6', '#eaffff', 1.2);
+
+  // ── spells: nature & spirits ───────────────────────────────────────────────────────────────
+  D.spell_heal = () => tile(NA) +
+    dot(24, 20.5, 12, NA.a, 0.22) +
+    p('M24 41.5C15.5 41.5 8.4 35.4 8.2 26.4C14.6 26.2 21.8 31.2 24 41.5Z', '#4f9a3a') + h('M9.4 27.4C14.4 27.8 19.6 31.4 22.4 37.6C18 32.6 13.6 29.6 9.4 27.4Z', '#8fd070') +
+    p('M24 41.5C32.5 41.5 39.6 35.4 39.8 26.4C33.4 26.2 26.2 31.2 24 41.5Z', '#3f8230') + h('M38.6 27.4C33.6 27.8 28.4 31.4 25.6 37.6C30 32.6 34.4 29.6 38.6 27.4Z', '#6fb658') +
+    l('M24 41V30', '#2c5a20', 1.4) +
+    p('M21.4 9.5H26.6V15.8H32.9V21H26.6V27.3H21.4V21H15.1V15.8H21.4Z', NA.b) +
+    h('M22.2 10.3H23.6V16.6H16V17.9H23.6V26.5H22.2V17.6H15.9V16.6H22.2Z', '#fff') +
+    h('M25.8 16.6H32.1V20.2H25.8ZM21.4 21H26.6V26.5H21.4Z', '#b6f0a2', 0.6) +
+    dot(11.5, 13, 1.2, NA.a) + dot(36.5, 10, 1.1, NA.a) + dot(38, 18.5, 0.9, NA.b) + dot(10, 20.5, 0.9, NA.b);
+
+  D.spell_thorns = () => {
+    let th = '';
+    for (let i = 0; i < 12; i++) {
+      const a = (i * 30 + 15) * Math.PI / 180, b1 = a - 0.16, b2 = a + 0.16, r0 = 13.2, r1 = i % 2 ? 18.2 : 19.6;
+      th += 'M' + n(24 + Math.cos(b1) * r0) + ' ' + n(24 + Math.sin(b1) * r0) + 'L' + n(24 + Math.cos(a) * r1) + ' ' + n(24 + Math.sin(a) * r1) +
+        'L' + n(24 + Math.cos(b2) * r0) + ' ' + n(24 + Math.sin(b2) * r0) + 'Z';
+    }
+    return tile(NA) + dot(24, 24, 9.5, '#ff6a4a', 0.22) +
+      p(th, '#c8d68a') +
+      '<circle cx="24" cy="24" r="12.4" stroke="' + O + '" stroke-width="5.6"/>' +
+      '<circle cx="24" cy="24" r="12.4" stroke="#5a7a2c" stroke-width="3"/>' +
+      '<circle cx="24" cy="24" r="12.4" stroke="#8cb050" stroke-width="0.9" stroke-dasharray="5 4"/>' +
+      p('M33.6 14.4C36.6 12 39.6 12.6 40.6 13.6C39.4 16.4 36.4 17 33.6 14.4Z', '#6fb658') +
+      p('M13.6 33.8C11 36.6 11.2 39.6 12.2 40.6C15 39.6 15.8 36.6 13.6 33.8Z', '#6fb658') +
+      heart(24, 24.6, 1.05, K.r2, '#f58a78') +
+      dot(19.4, 16.4, 0.9, NA.a) + dot(29.6, 31.6, 0.9, NA.a) + dot(30.4, 18.4, 0.8, NA.b);
+  };
+
+  D.spell_wolves = () => tile(NA) + dot(30, 19, 11, NA.a, 0.16) +
+    spiritWolf(30.5, 18.5, 0.5, '#3f8a6a', '#7ad0a8', '#eafff2') +
+    l('M21.5 40.5C19 42.5 15 42.5 12.5 41M36 33C38.5 34.5 40 37 40 39.5', NA.a, 1.2, 0.7) +
+    spiritWolf(19.5, 27.5, 0.62, '#5fc79a', '#b4f5d2', '#ffffff') +
+    dot(9, 10, 1.1, NA.b) + dot(40.5, 9, 1, NA.a) + dot(41, 25, 0.8, NA.b);
+
+  D.spell_ravens = () => tile(RV) + dot(22, 19, 13, RV.a, 0.26) +
+    dot(38, 35, 6, RV.a, 0.28) + dot(30.5, 38.5, 4.5, RV.a, 0.22) +
+    l('M26 37.5C31 40.5 37.5 40 42.5 35.5M31 34C35 35.5 39 35 42 32.5', RV.a, 1.4, 0.85) +
+    p('M21.6 26.8C18.8 20.4 15.8 13.6 13.4 6.6C18.8 9.4 22.8 14.4 26.6 22Z', '#3a3060') + l('M15.2 9.6C18.4 12.2 21.4 16 23.6 20.6', '#7a68c0', 1, 0.8) +
+    p('M8 27C9.4 24.2 12.2 23 14.8 23.4C19 22.4 27 23 33 26.4L42 29.4L39.2 31L42.2 34L33.6 32.6C27.2 35.2 18.4 34.2 14 30.6C11.8 30.8 9.8 29.8 8 27Z', '#2a2444') +
+    h('M14.8 23.4C19 22.4 26.8 23 32.6 26.2C26 25 19.4 25 15.2 26.4C13.6 25.6 13.8 24.2 14.8 23.4Z', '#5a4c8a') +
+    p('M8.6 25.8L3.6 27.4L8.6 28.6Z', '#4a4466') +
+    p('M19 27C22 19 27.4 11.8 35.4 5.4L37 8.4L39.6 7.4L39 11L42 11.4L37.6 16L39 17.6L33 21C30 24 27 26.4 25 28Z', '#3e3470') +
+    h('M20.6 26C23.6 19.6 28.4 13.4 34.6 8C30.8 13.4 27.6 19 25.4 25.4Z', '#7462b8') +
+    l('M27 22.4L36 13.6M29.4 24L38 17M25 20.4L32.6 11.6', '#120f1e', 0.9, 0.7) +
+    dot(11.8, 25.4, 2.4, RV.a, 0.6) + dot(11.8, 25.4, 1.1, '#f2f6ff') +
+    l('M8 38.5l2.4 1.6 2.4-1.6M14 42.4l1.8 1.2 1.8-1.2', RV.a, 1.2);
+
+  // ── talent passives ────────────────────────────────────────────────────────────────────────
+  D.tal_power = () => tdisc() + dot(24, 22, 12, K.fm, 0.14) +
+    s('M9.8 26L14 21.6L18.2 26M9.8 32L14 27.6L18.2 32M29.8 26L34 21.6L38.2 26M29.8 32L34 27.6L38.2 32', K.fm, 2.2) +
+    p('M24 6.5L27.2 10.6V29H20.8V10.6Z', K.s3) + h('M24 8L25.8 10.8V28.2H24Z', K.s2) + l('M24 11V28', '#fff', 0.8, 0.8) +
+    p('M16.5 29H31.5V32.6H16.5Z', K.b3) + h('M17.3 29.8H30.7V30.8H17.3Z', HI) +
+    p('M22.3 32.6H25.7V38.4H22.3Z', K.l2) + l('M22.3 34.4l3.4-1M22.3 36.6l3.4-1', K.l1, 0.9) + c(24, 40, 2.2, K.b3);
+
+  D.tal_crit = () => tdisc() +
+    inkRing(24, 24, 11.2, K.b3, 2.2) +
+    s('M24 7.6V14.4M24 33.6V40.4M7.6 24H14.4M33.6 24H40.4', K.b3, 2) +
+    dot(24, 24, 7, K.r3, 0.3) +
+    p('M24 17.4L30.6 24L24 30.6L17.4 24Z', K.r3) + h('M24 18.8L19 24H24Z', '#ffb0a0') + h('M24 29.2L29.2 24H24Z', K.r1) +
+    l('M36.6 9.6l-2.8 2.8M36.6 12.4l-2.8-2.8', '#fff', 1.2) + dot(35.2, 11, 0.8, '#fff');
+
+  D.tal_mana = () => tdisc() + dot(21, 24, 12, '#5a68f0', 0.22) +
+    crystal(21, 24, 1.02) +
+    c(33.4, 32.4, 5.8, K.b2) + h('M33.4 27.4A5 5 0 0 0 28.4 32.4H29.6A3.8 3.8 0 0 1 33.4 28.6Z', HI) +
+    p('M32.2 28.8H34.6V31.2H37V33.6H34.6V36H32.2V33.6H29.8V31.2H32.2Z', '#1b1920');
+
+  D.tal_regen = () => tdisc() +
+    s('M11.8 19.4C14.2 12.8 21.6 9 28.6 10.8C31.6 11.6 34 13.2 35.6 15.4', K.m3, 2.4) + p('M38.6 13.6L37.4 21.4L30.8 17.4Z', K.m3) +
+    s('M36.2 28.6C33.8 35.2 26.4 39 19.4 37.2C16.4 36.4 14 34.8 12.4 32.6', K.m3, 2.4) + p('M9.4 34.4L10.6 26.6L17.2 30.6Z', K.m3) +
+    crystal(24, 24.4, 0.62);
+
+  D.tal_cd = () => tdisc() +
+    p('M13.4 8.4H34.6V12.4H13.4Z', K.b2) + h('M14.2 9.2H33.8V10.2H14.2Z', HI) +
+    p('M13.4 35.6H34.6V39.6H13.4Z', K.b2) + h('M14.2 36.4H33.8V37.4H14.2Z', HI) +
+    p('M16.6 12.4H31.4C31.4 18.4 26 21.4 25.6 24C26 26.6 31.4 29.6 31.4 35.6H16.6C16.6 29.6 22 26.6 22.4 24C22 21.4 16.6 18.4 16.6 12.4Z', '#2c3a4a') +
+    h('M18.6 14.4H29.4C29 17.6 26.2 19.6 24 21.8C21.8 19.6 19 17.6 18.6 14.4Z', K.b3, 0.55) +
+    h('M24 28.4C27.2 29 30.2 31.6 30.4 34.8H17.6C17.8 31.6 20.8 29 24 28.4Z', K.b3) + l('M24 22.6V29', K.b3, 1.1) +
+    h('M17.8 13.4H19.4C19.6 17 22 19.6 23 21.6C20.4 19.6 18 17.4 17.8 13.4Z', '#c4e0f0', 0.5) +
+    s('M11 12.4V35.6M37 12.4V35.6', K.w2, 1.8) +
+    l('M39.6 18.4l2.6 1.6-2.6 1.6M39.6 26.4l2.6 1.6-2.6 1.6', K.u3, 1.3);
+
+  D.tal_range = () => tdisc() +
+    dash('M9.4 38.6L13.8 34.2', K.n2, 1.4, '1.6 1.8') +
+    inkRing(32.4, 15.6, 6.2, K.r3, 1.8) + dot(32.4, 15.6, 2.4, K.r3) +
+    s('M13.4 34.6L28.6 19.4', K.w3, 2) +
+    p('M30.8 17.2L24 18.8L29.2 24Z', K.s3) + h('M30.8 17.2L24 18.8L26.6 21.4Z', K.s4) +
+    p('M13.4 34.6L10.6 33.4L11.6 31.2L15 32.8ZM13.4 34.6L14.6 37.4L16.8 36.4L15.2 33Z', K.r2) +
+    l('M38.6 24.4V26.8M36.2 30.6l1.6 1.6M30.4 33.6l.6 2', K.b3, 1.3);
+
+  D.tal_stun = () => {
+    const cuff = (x) => '<circle cx="' + x + '" cy="29.4" r="6.4" stroke="' + O + '" stroke-width="6.4"/>' +
+      '<circle cx="' + x + '" cy="29.4" r="6.4" stroke="' + K.s2 + '" stroke-width="3.6"/>' +
+      '<path d="M' + n(x - 5.2) + ' 26A6 6 0 0 1 ' + n(x - 1) + ' 23.2" stroke="' + K.s4 + '" stroke-width="1"/>' +
+      p('M' + n(x - 2) + ' 20.6H' + n(x + 2) + 'V24H' + n(x - 2) + 'Z', K.s1);
+    const star = (x, y, r, col) => {
+      let d = '';
+      for (let i = 0; i < 10; i++) { const a = (-90 + i * 36) * Math.PI / 180, rr = i % 2 ? r * 0.45 : r; d += (i ? 'L' : 'M') + n(x + Math.cos(a) * rr) + ' ' + n(y + Math.sin(a) * rr); }
+      return p(d + 'Z', col);
+    };
+    return tdisc() +
+      ring(21, 20.8, 2.4, 1.6, O, 3.4) + ring(21, 20.8, 2.4, 1.6, K.s3, 1.4) + ring(27, 20.8, 2.4, 1.6, O, 3.4) + ring(27, 20.8, 2.4, 1.6, K.s3, 1.4) +
+      cuff(15.6) + cuff(32.4) +
+      star(24, 11.4, 4.8, K.b3) + star(14.6, 13.4, 3.2, K.u3) + star(33.4, 13.4, 3.2, K.u3);
+  };
+
+  D.tal_armor = () => tdisc() +
+    p('M24 7.4C28.4 10 32.6 11.2 37.2 11.4C37.2 24.2 33.2 33.4 24 40.6C14.8 33.4 10.8 24.2 10.8 11.4C15.4 11.2 19.6 10 24 7.4Z', K.s2) +
+    h('M24 8.8C20.2 11 16.4 12.2 12.2 12.6C12.6 24 16.2 32 24 38.6Z', K.s3) +
+    h('M24 8.8V38.6C31.8 32 35.4 24 35.8 12.6C32.2 12.3 28.2 11.4 24 8.8Z', K.s1, 0.55) +
+    l('M24 11.6C27 13.2 30.4 14.4 34 14.7C33.6 23.8 30.4 30.6 24 36.4C17.6 30.6 14.4 23.8 14 14.7C17.6 14.4 21 13.2 24 11.6Z', K.b3, 1.4) +
+    l('M24 16.6V32M24 21.6L19.4 17M24 21.6L28.6 17', O, 4.2) + l('M24 16.6V32M24 21.6L19.4 17M24 21.6L28.6 17', K.b3, 2) +
+    l('M24 17.2V31.4', HI, 0.7);
+
+  D.tal_burst = () => {
+    let a = '', b = '', deb = '';
+    for (let i = 0; i < 16; i++) {
+      const ang = (-90 + i * 22.5) * Math.PI / 180, big = i % 4 === 0, odd = i % 2 === 1;
+      const r1 = odd ? 8 : (big ? 16.4 : 12.8), r2 = odd ? 4.8 : (big ? 10.6 : 8.2);
+      a += (i ? 'L' : 'M') + n(24 + Math.cos(ang) * r1) + ' ' + n(24 + Math.sin(ang) * r1);
+      b += (i ? 'L' : 'M') + n(24 + Math.cos(ang) * r2) + ' ' + n(24 + Math.sin(ang) * r2);
+      if (odd && i % 4 === 1) deb += 'M' + n(24 + Math.cos(ang) * 13) + ' ' + n(24 + Math.sin(ang) * 13) + 'l' + n(Math.cos(ang) * 2.6) + ' ' + n(Math.sin(ang) * 2.6);
+    }
+    return tdisc() + dot(24, 24, 15, K.fo, 0.18) + p(a + 'Z', K.fo) + h(b + 'Z', K.fm) +
+      dot(24, 24, 3.8, K.fy) + dot(23, 23, 1.4, '#fff') + l(deb, K.fy, 1.6);
+  };
+
+  D.tal_heal = () => tdisc() + dot(24, 24, 13, '#ff6a5a', 0.14) +
+    heart(24, 25.6, 2.05, K.r2, '#f58a78') +
+    p('M22 15.6H26V21.4H31.8V25.4H26V31.2H22V25.4H16.2V21.4H22Z', '#e8ffe0') + h('M22.8 16.4H24V30.4H22.8Z', '#fff') +
+    p('M30.6 11.2C32.4 7.6 36.4 7 38.4 8.4C37.2 11.6 33.6 12.8 30.6 11.2Z', K.m3) + l('M30.6 11.2L35.4 9', K.m1, 0.9);
+
+  D.tal_soul = () => tdisc() + dot(24, 26, 13, '#2fbf9a', 0.18) +
+    flameC(24, 40.6, 0.84, 0, '#2a9c80', '#6fe0c0', '#d8fff2') +
+    g('translate(24 31.4) scale(.52)', p('M0 9C-4.5 10-8.5 7.5-7.3 3.5C-6.3.3-2.8-2 0-2C2.8-2 6.3.3 7.3 3.5C8.5 7.5 4.5 10 0 9Z', '#0f2c26') +
+      e(-8.6, -3, 2.3, 3.1, '#0f2c26') + e(-3.2, -8.5, 2.4, 3.3, '#0f2c26') + e(3.2, -8.5, 2.4, 3.3, '#0f2c26') + e(8.6, -3, 2.3, 3.1, '#0f2c26')) +
+    l('M11.6 30C10.4 26.4 12.4 23.6 11 20.4M36.4 30C37.6 26.4 35.6 23.6 37 20.4', '#6fe0c0', 1.3, 0.8) + dot(12.4, 15.6, 1, '#d8fff2') + dot(35.6, 14.6, 1, '#d8fff2');
+
+  D.tal_summon = () => tdisc() + dot(24, 23, 13, '#9fffb0', 0.14) +
+    spiritWolf(24, 22.4, 0.6, '#5fc79a', '#b4f5d2', '#ffffff') +
+    s('M18.4 39.4L24 35.6L29.6 39.4', K.b3, 1.8) +
+    l('M10.6 32C9.4 29 11.2 26.6 10.2 24M37.4 32C38.6 29 36.8 26.6 37.8 24', '#9fffb0', 1.2, 0.8) + dot(12.6, 14.6, 1, '#d8fff2') + dot(35.4, 14.6, 1, '#d8fff2');
+
+  D.tal_thorns = () => tdisc() +
+    s('M11 38C16 33 16.6 26.4 22 23.6C27.4 20.8 30.4 15.4 36.4 10.6', '#6a8a34', 3.8) +
+    p('M14.4 33.8L9.4 31.6L15.8 30.4ZM18.2 28.2L16.6 22.8L20.8 25.8ZM23.6 22.8L25.6 17.4L27 22ZM27.6 20.6L33 21.6L28.8 23.8ZM31.4 15.6L30.4 9.8L34.2 13.2ZM34.4 12.6L40 13.8L36 15.6Z', '#e2e6a8') +
+    p('M17.8 30.6C20.4 31.4 22.4 34 22.2 36.6C19.4 36.2 17.6 33.6 17.8 30.6Z', '#6fb658') +
+    p('M29.6 17.6C31.8 15.6 35 15.6 36.6 17C35 19.4 32 19.8 29.6 17.6Z', '#6fb658') +
+    p('M31.4 22.4C31.4 22.4 34.4 26 34.4 27.8A3 3 0 0 1 28.4 27.8C28.4 26 31.4 22.4 31.4 22.4Z', K.r2) + dot(30.4, 27.6, 0.8, '#f58a78');
+
+  // ── trees (bronze badges with the god's emblem) ────────────────────────────────────────────
+  D.tree_thunder = () => badge('#221c0e') + dot(24, 22, 14, '#ffd35a', 0.14) +
+    l('M10.4 15.4L7.4 19.6L10.6 20.4L8 25M37.6 15.4L40.6 19.6L37.4 20.4L40 25', O, 3.6) +
+    l('M10.4 15.4L7.4 19.6L10.6 20.4L8 25M37.6 15.4L40.6 19.6L37.4 20.4L40 25', '#ffd35a', 1.6) +
+    p('M21.8 23.4H26.2V36.4H21.8Z', K.l2) + l('M21.8 26l4.4-1.4M21.8 29l4.4-1.4M21.8 32l4.4-1.4M21.8 35l4.4-1.4', K.l1, 0.9) +
+    ring(24, 39.4, 2.4, 2.4, O, 3.4) + ring(24, 39.4, 2.4, 2.4, K.b3, 1.4) +
+    p('M12.6 11.8L15 9.4H33L35.4 11.8V21L33 23.4H15L12.6 21Z', K.s2) +
+    h('M13.4 12.1L15.3 10.2H32.7L34.6 12.1V13.2H13.4Z', K.s4) + h('M13.4 20.4H34.6V20.7L32.7 22.6H15.3L13.4 20.7Z', K.s1) +
+    p('M20.4 9.4H27.6V23.4H20.4Z', K.s3) + l('M20.4 13.4H27.6M20.4 19.4H27.6', K.b2, 1.2) +
+    l('M24 13.8V19M24 15.4L22.4 14M24 15.4L25.6 14', '#ffd35a', 1.1);
+
+  D.tree_frost = () => badge('#0c1e2c') + dot(24, 22, 14, '#7fd0ff', 0.16) +
+    p('M8.6 36.4C12 33.4 18 32.6 24 32.6C30 32.6 36 33.4 39.4 36.4C36 39.8 30.4 41.4 24 41.4C17.6 41.4 12 39.8 8.6 36.4Z', '#dceef8') +
+    p('M12.4 35.4L10.4 21L15.4 15.8L19 21.4L18.6 35.4Z', '#6cb8e6') + h('M10.4 21L15.4 15.8L14.6 35.4H12.4Z', '#c4ecff') +
+    p('M29.4 35.4L29 21.4L32.6 15.8L37.6 21L35.6 35.4Z', '#4a90c4') + h('M32.6 15.8L37.6 21L35.6 35.4H33.4Z', '#2a6a9a') +
+    p('M19.2 36.4L18.6 14.6L24 6L29.4 14.6L28.8 36.4Z', '#8fd8ff') +
+    h('M24 6L18.6 14.6L19.2 36.4H23.6Z', '#e6f8ff') + h('M24 6L29.4 14.6L28.8 36.4H26.4L27 14.8Z', '#4a96cc') +
+    l('M24 17V30M24 20.6L21.4 18M24 20.6L26.6 18M24 26L21.4 23.4M24 26L26.6 23.4', K.u1, 1.4) +
+    dot(13.4, 12, 1, '#eaf8ff') + dot(35.6, 11, 1, '#eaf8ff') + l('M39 26v3.4M37.3 27.7h3.4', '#eaf8ff', 1);
+
+  D.tree_spirit = () => badge('#10220f') + dot(24, 19, 13, '#8fdc7a', 0.16) +
+    s('M24 40V24M24 33L16.4 39.4M24 33L31.6 39.4M24 29L18 24.4M24 28L30.6 23', K.w2, 2.2) +
+    c(24, 17.6, 8.4, '#4f8a3a') + c(15.4, 21.2, 5.8, '#447a32') + c(32.6, 21.2, 5.8, '#447a32') +
+    c(18.2, 13.4, 5.2, '#5f9a44') + c(29.8, 13.4, 5.2, '#5f9a44') +
+    h('M14 13.6C14.6 10.4 17.6 8.6 20.6 9.4C18 10.4 16.4 12.2 16 14.6ZM25.4 9.8C26.8 8 29.6 7.6 31.6 8.8C29.2 9.2 27.4 10.2 26.6 11.6Z', '#a8e08a') +
+    dot(24, 17.4, 2.6, '#d8ffc8', 0.85) + dot(15.4, 21.4, 1.4, '#d8ffc8', 0.8) + dot(32.6, 21.4, 1.4, '#d8ffc8', 0.8) +
+    l('M10.4 40.4C14.4 39.4 18 40.6 24 40.6C30 40.6 33.6 39.4 37.6 40.4', K.w1, 1.6);
+
+  // ── magic tab, mana, buff, combo ───────────────────────────────────────────────────────────
+  D.rune_magic = () =>
+    dot(33, 15, 12, '#9a7cff', 0.16) +
+    s('M9 42.5L29.6 18.4', K.w2, 2.6) + l('M10.8 39.4L28.4 18.8', K.w4, 0.8, 0.7) +
+    l('M13.6 35l1.6 1.2M16.6 31.4l1.6 1.2M19.6 27.8l1.6 1.2', K.w1, 1.1) +
+    s('M27.4 19.6C25.4 14.6 27.6 9.6 31.6 8.4M29.6 21.6C34.6 23.6 39.6 21.4 40.8 17.4', K.b2, 1.5) +
+    dot(33.6, 15.6, 7, '#b48cff', 0.35) + c(33.6, 15.6, 4.6, '#7b5ae0') + h('M31.2 13.8A3.2 3.2 0 0 1 34.6 12.2C33.4 13 32.6 14 32.4 15.4Z', '#e6dcff') +
+    dot(33.6, 15.6, 1.6, '#f4efff') +
+    rune('M8.6 9.4L5.6 13L8.8 14.6L5.8 18.2', '#ffd35a', '#fff3b0', 1.5) +
+    rune('M40.6 30.4V38.6M38 32.2L43.2 36.8M43.2 32.2L38 36.8', '#7fd0ff', '#eaf8ff', 1.4) +
+    rune('M22.6 4.4V10.4M22.6 6.4L20.4 4.4M22.6 6.4L24.8 4.4', '#8fdc7a', '#e6ffd8', 1.3) +
+    dot(29.4, 31, 1, '#b48cff') + dot(15.4, 20.6, 0.9, '#b48cff');
+
+  D.mana = () => dot(24, 24, 18, '#5a68f0', 0.18) + crystal(24, 24.4, 1.4) +
+    l('M40 8.4v5M37.5 10.9h5M8.4 33.4v4M6.4 35.4h4', '#b4bcff', 1.3) + dot(38.6, 36.4, 1, '#b4bcff');
+
+  D.buff_mana = () => medal('#141a46') + crystal(25.4, 24.4, 0.92) +
+    l('M9.6 18.4H15.6M8.4 24.4H15.2M9.6 30.4H15.6', '#8f9cff', 1.6, 0.9) +
+    l('M35.4 13.6l3.2 3.2-3.2 3.2M35.4 28.4l3.2 3.2-3.2 3.2', '#b4bcff', 1.4);
+
+  D.superconduct = () => tile(EL.raven) + dot(24, 24, 12, '#ffffff', 0.12) +
+    p('M41 8.2L34.6 19.6L12.8 39L10 36.2L29 15Z', FR.a) + h('M41 8.2L29 15L10 36.2L11.4 37.6Z', FR.b) +
+    p('M10.4 7.4L19.6 21.6H15.8L23.4 30.6H19.8L35.6 41.6L26.6 27.6H30.2L22.4 18.4H25.6L15.2 7.4Z', LT.a) +
+    h('M11.8 8.2L20.6 20.8H18.4L14.2 8.2Z', LT.b) +
+    p('M24 16.6L26.2 21.8L31.4 24L26.2 26.2L24 31.4L21.8 26.2L16.6 24L21.8 21.8Z', '#ffffff') + dot(24, 24, 2.2, '#c8b8ff') +
+    l('M24 11v3M24 34v3M11 24h3M34 24h3', '#fff', 1.1, 0.8);
+
+  // ── scholar, portal, dungeons ──────────────────────────────────────────────────────────────
+  // scholar: open rune book with a glowing rune rising from it, quill
+  D.scholar = () => sign('#1c2350') +
+    dot(24, 16, 8, '#7fd0ff', 0.25) +
+    p('M24 27.5C20 25.2 15 25 10.6 26.4V37.4C15 36 20 36.2 24 38.5C28 36.2 33 36 37.4 37.4V26.4C33 25 28 25.2 24 27.5Z', K.n2) +
+    h('M24 27.5V38.5C28 36.2 33 36 37.4 37.4V26.4C33 25 28 25.2 24 27.5Z', K.n1) +
+    l('M13 29.2C16 28.6 19 28.8 21.6 30M13 32.2C16 31.6 19 31.8 21.6 33M26.4 30C29 28.8 32 28.6 35 29.2M26.4 33C29 31.8 32 31.6 35 32.2', '#8f7f5c', 1) +
+    l('M24 27.5V38.5', K.w1, 1) + p('M9.6 37.4C15 36 20 36.6 24 39.2C28 36.6 33 36 38.4 37.4V39.2C33 38 28 38.6 24 41C20 38.6 15 38 9.6 39.2Z', K.r1) +
+    glowRune('M24 10.6V21.4M24 13.4L20.8 10.6M24 13.4L27.2 10.6M24 17.6L20.8 14.8', '#a6dcff', 1.8) +
+    s('M36 9.4C33 13 31 17.4 30.4 22', K.n2, 1) + p('M36 9.4C38.6 9.6 38.6 13.6 35.2 15.6L32.2 17.2C32.8 14 34 11.4 36 9.4Z', K.n2);
+
+  // portal: stone ring on a dais, violet swirl, sealed by two rune chains
+  D.portal = () => {
+    let blocks = '';
+    for (let i = 0; i < 10; i++) {
+      const a = (i * 36 + 18) * Math.PI / 180;
+      blocks += 'M' + n(24 + Math.cos(a) * 12.6) + ' ' + n(22 + Math.sin(a) * 12.6) + 'L' + n(24 + Math.cos(a) * 18.4) + ' ' + n(22 + Math.sin(a) * 18.4);
+    }
+    const chain = (d) => l(d, O, 3.6) + dash(d, K.s3, 2, '2.4 1.1');
+    return dot(24, 22, 20, '#b48cff', 0.12) +
+      p('M4 45.5L6.6 40.6H41.4L44 45.5Z', K.g1) + h('M7.2 41.4H40.8L41.3 42.6H6.7Z', K.g2) +
+      dot(24, 22, 12.4, '#2a1450') +
+      '<path d="M24 12.6C29.6 12.6 32.6 17.2 31.6 21.6C30.6 25.6 26.4 27 23.6 25.4C21 23.8 21.4 20.2 24 19.6" stroke="#b48cff" stroke-width="2"/>' +
+      '<path d="M24 31.4C18.4 31.4 15.4 26.8 16.4 22.4C17.4 18.4 21.6 17 24.4 18.6" stroke="#7fd0ff" stroke-width="1.6"/>' +
+      dot(24, 22, 2.4, '#efe6ff') +
+      '<circle cx="24" cy="22" r="15.5" stroke="' + O + '" stroke-width="8.6"/>' +
+      '<circle cx="24" cy="22" r="15.5" stroke="' + K.g2 + '" stroke-width="6"/>' +
+      '<path d="M10.4 15.4A15.5 15.5 0 0 1 24 6.5" stroke="' + K.g3 + '" stroke-width="2"/>' +
+      l(blocks, O, 1, 0.8) +
+      chain('M12.6 12.4L35.4 31.6') + chain('M35.4 12.4L12.6 31.6') +
+      c(24, 22, 2.6, K.s2) +
+      p('M21.6 3.8H26.4L25.6 9.2H22.4Z', '#b48cff') + dot(24, 6.4, 1, '#fff') +
+      p('M5.2 19.6L10.6 20.4V23.6L5.2 24.4Z', '#7fd0ff') + p('M42.8 19.6L37.4 20.4V23.6L42.8 24.4Z', '#7fd0ff') +
+      s('M10.4 36.4V40.6M37.6 36.4V40.6', K.g2, 3);
+  };
+
+  // dungeon entrances: a mound with a dark mouth; the content of the mouth tells the realm
+  const mound = (a, hi, sh) =>
+    p('M2.5 45.5C3.4 31 8.6 18 18 11.6C22 9 26.4 9 30.4 11.6C39.4 18 44.6 31 45.5 45.5Z', a) +
+    h('M18 12.6C22 10.2 26.4 10.2 29.6 12C25 12.6 18.4 17.4 13.4 27C11 31.6 9.6 37 9 45H3.6C4.6 31.6 9.4 19 18 12.6Z', hi) +
+    h('M33.6 15C39.6 20.6 43.8 31.6 44.4 45H39.4C39 33.6 37 24 33.6 15Z', sh);
+  const mouth = 'M14.6 45.5C14.6 34 18.2 26.4 24 26.4C29.8 26.4 33.4 34 33.4 45.5Z';
+
+  // Draugr crypt: grassy barrow with a stone doorway, green ghost light, a helmeted draugr skull
+  D.dungeon_draugr = () =>
+    dot(24, 29, 15, '#8fdc7a', 0.1) +
+    mound('#3f5a2c', '#5f7f3e', '#2c4220') +
+    l('M8 33l1.6-1.6M12.6 22.6l1.4-1.8M37.4 26.4l1.2 1.6M40.4 37l1.4 1', '#7e9e52', 1.2) +
+    p(mouth, '#0c140c') + dot(24, 38, 8.4, '#8fdc7a', 0.28) +
+    p('M14.4 45.5V30.4H18V45.5ZM30 45.5V30.4H33.6V45.5Z', K.g2) + p('M12.4 27H35.6V31H12.4Z', K.g2) + h('M13.2 27.8H34.8V28.8H13.2Z', K.g3) +
+    l('M20.6 29l1.2-1.2M26 29.4l1.6-1.4', O, 0.9, 0.6) +
+    p('M18.6 39.4C18.6 35 21 33 24 33C27 33 29.4 35 29.4 39.4C29.4 41.4 28.4 42.4 27.6 42.6V45.5H20.4V42.6C19.6 42.4 18.6 41.4 18.6 39.4Z', K.n1) +
+    p('M18 37.2C18 33.2 20.6 31 24 31C27.4 31 30 33.2 30 37.2Z', '#6a5a44') + l('M24 31V37.2', '#3e3326', 1) +
+    p('M17.6 34.4L14.6 30.8L18.6 32.6Z', K.n2) + p('M30.4 34.4L33.4 30.8L29.4 32.6Z', K.n2) +
+    dot(21.8, 39.6, 1.4, '#9fffb0') + dot(26.2, 39.6, 1.4, '#9fffb0') + l('M22 43.8V45M24 43.8V45M26 43.8V45', K.dk, 0.8) +
+    l('M7 12.4C8.6 10.8 8 8.6 9.6 7.4M40.4 9.4C39.2 7.8 40 5.6 38.6 4.4', '#9fffb0', 1.2, 0.7) + dot(24, 5, 1, '#9fffb0');
+
+  // Niflheim ice caves: frozen rock, snow cap, icicles over a blue-glowing mouth
+  D.dungeon_niflheim = () =>
+    dot(24, 29, 15, '#8fd8ff', 0.12) +
+    mound('#5a7088', '#8aa6be', '#3c4e62') +
+    p('M15.4 14.6C19 10.6 22 9.6 24 9.6C26.4 9.6 29.4 10.6 33 14.6L29.6 16.6L27.4 14.6L24.6 17L21.6 14.6L18.4 17Z', '#eef8ff') +
+    p(mouth, '#0a1a2a') + dot(24, 38, 7.4, '#8fd8ff', 0.35) +
+    p('M14.6 45.5C14.6 34 18.2 26.4 24 26.4C29.8 26.4 33.4 34 33.4 45.5H31C31 36 28.6 29.4 24 29.4C19.4 29.4 17 36 17 45.5Z', '#a6dcff') +
+    p('M17.6 32.4L19 38.4L20.4 30.8ZM21.4 29.4L22.6 36.4L24 28.8ZM24.4 28.8L25.6 34.6L26.8 29.4ZM27.8 30.4L29 37.6L30.4 32.2Z', '#eaf8ff') +
+    p('M21.4 45.5L23 39.4L24.6 42L26.4 38.6L28 45.5Z', '#cfeeff') +
+    l('M8.4 38.4l2.4-3.6M38.6 33.4l2 3', '#eaf8ff', 1.2, 0.8) +
+    l('M39.6 8v4.6M37.3 10.3h4.6M38 8.7l3.2 3.2M41.2 8.7L38 11.9', '#eaf8ff', 1) + dot(8.6, 14, 1, '#eaf8ff');
+
+  // Muspelheim cavern: black basalt with lava veins, a mouth full of fire
+  D.dungeon_muspelheim = () =>
+    dot(24, 29, 15, K.fo, 0.14) +
+    mound('#2e2420', '#4a3a30', '#1a1310') +
+    l('M9.6 40.4L13 34.4L11.6 29.6L15.6 22.6M38.4 40.4L35.6 33.4L37.4 27.4L33.4 19.6M20.4 15.4L23.6 12.6L27.4 14.6', O, 3) +
+    l('M9.6 40.4L13 34.4L11.6 29.6L15.6 22.6M38.4 40.4L35.6 33.4L37.4 27.4L33.4 19.6M20.4 15.4L23.6 12.6L27.4 14.6', K.fm, 1.4) +
+    p(mouth, '#3a0e06') + dot(24, 38.4, 7, K.fo, 0.45) +
+    flameC(24, 45.5, 0.55, 0, K.fo, K.fm, K.fy) + flameC(19, 45.5, 0.34, -12, K.fo, K.fm, K.fy) + flameC(29, 45.5, 0.36, 12, K.fo, K.fm, K.fy) +
+    l('M24 7.4C22.6 5.6 25.4 4.4 24 2.6M30.6 8.6C29.4 7.2 31.8 6 30.6 4.6', '#8a7a70', 1.3, 0.8) + dot(14.4, 12.4, 1, K.fy) + dot(36.6, 13.4, 0.9, K.fm);
+
+  // ── items ──────────────────────────────────────────────────────────────────────────────────
+  // ash rune staff: bronze claw cap holding one blue gem, burnt-in runes, leather grip
+  D.rune_staff_wood = () => g('translate(.6 .6)', rot(45,
+    haft(12, 46.5, 3.8, K.w3) + grip(27, 35, 3.8) +
+    l('M24 16.6v3.6M24 17.6l1.4-1M24 38.6v3.6M24 40.6l-1.4 1.2', K.w1, 1.1) +
+    p('M21.6 12H26.4L27 15.6H21Z', K.b2) + h('M22.2 12.6H23.4L23.2 15H21.8Z', HI) +
+    s('M22.2 12.4C19.4 10 19.2 5.8 21.6 3.4M25.8 12.4C28.6 10 28.8 5.8 26.4 3.4', K.b2, 1.3) +
+    dot(24, 8.4, 5.6, '#9fd4ff', 0.4) + c(24, 8.4, 3.4, K.u2) + h('M22.2 7.2A2.2 2.2 0 0 1 24.8 6C23.8 6.6 23.2 7.4 23 8.6Z', '#eaf8ff') + dot(24, 8.4, 1, '#eaf8ff'))) +
+    dot(40.4, 26, 0.9, '#9fd4ff') + dot(27, 6, 0.8, '#9fd4ff');
+
+  // iron rune staff: dark haft with iron bands, forked iron head holding two gems
+  D.rune_staff_iron = () => g('translate(.6 .6)', rot(45,
+    haft(13.4, 46.5, 4, K.w1) + grip(28, 35.4, 4) +
+    p('M21.6 19H26.4V21.6H21.6ZM21.6 37.6H26.4V40.2H21.6ZM21.6 43.6H26.4V46.4H21.6Z', K.s2) + l('M21.6 19.8H26.4M21.6 38.4H26.4', K.s4, 0.7) +
+    p('M18.6 11.6H29.4L27.6 15H20.4Z', K.s2) + p('M21.2 15H26.8V17.6H21.2Z', K.s1) + h('M19.6 12.2H28.4L28.1 12.9H19.9Z', K.s4) +
+    s('M19.2 11.6C17 9 17 5 18.6 2.8M24 11.6V2.4M28.8 11.6C31 9 31 5 29.4 2.8', K.s2, 1.2) +
+    dot(20.8, 7.6, 4, '#bfe6ff', 0.4) + dot(27.2, 7.6, 4, '#bfe6ff', 0.4) +
+    c(20.8, 7.6, 2.6, '#6fb4ea') + c(27.2, 7.6, 2.6, '#6fb4ea') + dot(20.2, 7, 0.8, '#fff') + dot(26.6, 7, 0.8, '#fff'))) +
+    dot(41, 24.4, 0.9, '#bfe6ff') + dot(28.6, 5.6, 0.8, '#bfe6ff');
+
+  // socket runes: tumbled stones with one glowing rune each
+  const runeStone = (stone, hi, sh, glyph, col, glow) =>
+    dot(24, 24.5, 19, glow, 0.16) +
+    p('M9.6 31C7.6 20.4 13.6 8.6 25 7.8C35.6 7.2 41.4 15.2 40.4 26.4C39.8 36.6 32.2 42.2 23 41.6C15.2 41.2 10.8 37.6 9.6 31Z', stone) +
+    h('M10.8 28C10.4 19 15.4 10.2 24.4 9.2C18.6 12.6 14.2 19 13.6 29.4Z', hi) +
+    h('M39.2 26.6C38.6 35.4 32 40.4 23.6 40.4C30.4 38.4 35.4 33.6 36.2 25.4C36.8 20.4 35.8 16 33.4 12.8C37.6 15.6 39.6 20.6 39.2 26.6Z', sh) +
+    dot(24.6, 24.6, 10, glow, 0.3) + l(glyph, O, 5) + l(glyph, col, 2.8) + l(glyph, '#fff', 0.9, 0.85);
+  D.rune_thunder = () => runeStone('#56514a', '#7c766c', '#38342e', 'M28.4 13.6L20.4 22L28.8 26.8L20.6 35.6', '#ffd35a', '#ffd35a') +
+    dot(40.6, 8.6, 1, '#ffe27a') + dot(7.4, 40.4, 0.9, '#ffe27a');
+  D.rune_frost = () => runeStone('#5c7284', '#8aa4b8', '#3c4c5c', 'M24.6 13.4V35.8M18.6 18.6L30.6 30.6M30.6 18.6L18.6 30.6', '#7fd0ff', '#7fd0ff') +
+    l('M40.4 6.4v4M38.4 8.4h4', '#eaf8ff', 1) + dot(7.4, 40.4, 0.9, '#eaf8ff');
+  D.rune_soul = () => runeStone('#56634a', '#7c8c68', '#38432e', 'M24.6 14.4V35.6M24.6 22.2L18.6 15.6M24.6 22.2L30.6 15.6', '#8fdc7a', '#8fdc7a') +
+    dot(40.6, 8.6, 1, '#b8f5a0') + dot(7.4, 40.4, 0.9, '#b8f5a0');
+
+  // ancient rune tome: thick violet-leather folio, gold corners, glowing rune seal, clasp
+  D.rune_tome = () =>
+    p('M11.6 9.6H40.4V44.6H11.6Z', K.n1) + l('M38.8 11.6V43M37.2 11.6V43.6M13 41.4H38.8M13 43H38', '#a8956c', 0.9) +
+    p('M6.6 5H35.2C36.8 5 37.8 6 37.8 7.6V39.6C37.8 41.2 36.8 42.2 35.2 42.2H6.6Z', '#5a3488') +
+    h('M7.4 5.8H35.2C36.2 5.8 36.8 6.4 37 7.2H7.4Z', '#8a62c0') + h('M35.2 8H37V39.6C37 40.6 36.4 41.4 35.2 41.4Z', '#3a1e5c') +
+    p('M4.4 5H10.6V42.2H4.4Z', '#3a1e5c') + h('M5.2 5.8H6.8V41.4H5.2Z', '#5a3488') + l('M4.4 10.6H10.6M4.4 36.4H10.6', K.b2, 1.8) +
+    p('M37.8 5V11.4L31.4 5Z', K.b2) + p('M37.8 42.2V35.8L31.4 42.2Z', K.b2) + p('M10.6 5H16.6L10.6 11Z', K.b2) + p('M10.6 42.2H16.6L10.6 36.2Z', K.b2) +
+    dot(24.2, 23.4, 10, '#b48cff', 0.3) + c(24.2, 23.4, 7.4, '#24103e') + ring(24.2, 23.4, 7.4, 7.4, K.b2, 1.4) +
+    glowRune('M24.2 17.4V29.4M24.2 20.6L20.8 17.6M24.2 20.6L27.6 17.6M24.2 25.2L20.8 22.4M24.2 25.2L27.6 22.4', '#d6c2ff', 1.7) +
+    p('M36.4 20H43.6V27H36.4Z', K.l2) + p('M41.2 19.2H44.6V27.8H41.2Z', K.b2) + dot(42.9, 23.5, 0.9, K.dk) +
+    l('M14 9.2l1.4 1.4M33 38l1.4-1.4', HI, 0.9);
+
+  // mana mead: round glass flask with deep blue glowing mead, cork, rune tag
+  D.mana_mead = () =>
+    dot(24, 30, 15, '#5a6cff', 0.18) +
+    p('M20.2 7.6H27.8V16.4C34.6 18 39 23.8 39 30.4C39 38.6 32.4 44.6 24 44.6C15.6 44.6 9 38.6 9 30.4C9 23.8 13.4 18 20.2 16.4Z', '#a9b8d6') +
+    p('M10.4 26C14 24.4 18 25.6 24 25.6C30 25.6 34 24.4 37.6 26C38.4 27.4 38.8 28.8 38.8 30.4C38.8 38.4 32.4 44.4 24 44.4C15.6 44.4 9.2 38.4 9.2 30.4C9.2 28.8 9.6 27.4 10.4 26Z', '#3f4fd8') +
+    h('M37.6 26C38.4 27.4 38.8 28.8 38.8 30.4C38.8 38.4 32.4 44.4 24 44.4C30.6 42.6 35.2 37.2 35.6 30.6C35.8 28.8 35.6 27.2 35 26Z', '#262f9a') +
+    h('M11.6 27C14.6 26 18 26.8 22.4 26.8C17.6 27.8 14.4 28.4 11.4 28.6Z', '#8f9cff') +
+    dot(24, 34.8, 5.6, '#8f9cff', 0.4) + l('M24 30.6V39.4M24 30.6L27.4 34.2L24 37.8M24 30.6L20.6 34.2L24 37.8', '#e6eaff', 1.3) +
+    h('M13.6 22.4C12 25 11.2 28 11.6 31.4C12.4 27.6 14 24.8 16.4 22.6C15.6 22.2 14.4 22.2 13.6 22.4Z', '#fff', 0.7) +
+    p('M19.4 3H28.6V8.6H19.4Z', K.w3) + h('M20.2 3.8H22.2V7.8H20.2Z', K.w4) + l('M19.4 5.8H28.6', K.w1, 0.9) +
+    s('M19.8 12.4H28.2', K.fb, 1.2) + s('M27.6 12.6C31 13.4 32.4 15.4 32 18', K.fb, 0.9) +
+    p('M29.6 16.6L34.6 18.2L33.2 22.6L28.4 21Z', K.n2) + l('M31.6 18.4L31 20.6', '#3f4fd8', 1.1) +
+    dot(17.4, 36.6, 1, '#c8d0ff') + dot(30.6, 31.4, 0.8, '#c8d0ff') + dot(27.4, 39.4, 0.7, '#c8d0ff');
+
   return D;
 })();
 
@@ -1366,7 +1841,19 @@ const ICO_ALIAS = {
   savegame: 'save_slot', autosave: 'save_slot', export: 'file_export', download: 'file_export', import: 'file_import', upload: 'file_import',
   file: 'file_export', sensitivity: 'mouse', maus: 'mouse', runestone_read: 'runestone', runenstein: 'runestone', thunder: 'elem_thunder',
   lightning: 'elem_thunder', shadow: 'elem_shadow', spirit: 'summon', spirits: 'summon', elemental: 'summon', elementals: 'summon',
-  dismiss: 'summon', ritual: 'rune_altar', companion_tamed: 'companion', pet: 'companion', bed_home: 'home', unexplored: 'fog', you: 'player'
+  dismiss: 'summon', ritual: 'rune_altar', companion_tamed: 'companion', pet: 'companion', bed_home: 'home', unexplored: 'fog', you: 'player',
+  // v5 – Runenmagie (tree ids 'thunder' / 'frost' / 'spirit' keep their v4 meaning; use MAGIC_TREES[i].icon)
+  magic: 'rune_magic', magie: 'rune_magic', runenmagie: 'rune_magic', runemagic: 'rune_magic', talent: 'rune_magic', talents: 'rune_magic',
+  mp: 'mana', manabar: 'mana', mana_bar: 'mana', npc_scholar: 'scholar', gelehrter: 'scholar', runengelehrter: 'scholar',
+  runen_gelehrter: 'scholar', rune_scholar: 'scholar', eyvind: 'scholar', rune_portal: 'portal', runenportal: 'portal', dungeons: 'portal',
+  draugr_crypt: 'dungeon_draugr', niflheim_caves: 'dungeon_niflheim', muspelheim_cavern: 'dungeon_muspelheim', tree_nature: 'tree_spirit',
+  tome: 'rune_tome', foliant: 'rune_tome', staff: 'rune_staff_wood', runenstab: 'rune_staff_wood', mana_buff: 'buff_mana',
+  runenfluss: 'buff_mana', supraleiter: 'superconduct', bolt: 'spell_bolt', chain: 'spell_chain', nova: 'spell_nova', storm: 'spell_storm',
+  lance: 'spell_lance', blizzard: 'spell_blizzard', avatar: 'spell_avatar', heal: 'spell_heal', thorns: 'spell_thorns',
+  wolves: 'spell_wolves', ravens: 'spell_ravens', frost_shield: 'spell_shield', frostschild: 'spell_shield',
+  // timed self effects of G.magic.activeEffects() shown as buff badges ('buff_' + id fallback of the UI)
+  buff_shield: 'spell_shield', buff_thorns: 'spell_thorns', buff_avatar: 'spell_avatar', buff_ravens: 'spell_ravens',
+  buff_wolves: 'spell_wolves', buff_storm: 'spell_storm', buff_blizzard: 'spell_blizzard'
 };
 
 const ICO_bodyCache = new Map();          // canonical id → svg body
@@ -1380,6 +1867,24 @@ function ICO_resolve(id) {
   if (ICO_DRAW[lower]) return lower;
   const al = Object.prototype.hasOwnProperty.call(ICO_ALIAS, lower) ? ICO_ALIAS[lower] : null;
   if (al && ICO_DRAW[al]) return al;
+  // v5 tables: talent / spell / tree / dungeon ids → their icon field
+  const viaIcon = (rec) => (rec && typeof rec.icon === 'string' && ICO_DRAW[rec.icon]) ? rec.icon : null;
+  const own = (o) => o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, key) ? o[key] : null;
+  if (typeof TALENTS !== 'undefined') {
+    const t = own(TALENTS);
+    if (t) {
+      const sp = typeof SPELLS !== 'undefined' && SPELLS && typeof t.spell === 'string' &&
+        Object.prototype.hasOwnProperty.call(SPELLS, t.spell) ? SPELLS[t.spell] : null;
+      return viaIcon(t) || viaIcon(sp) || 'rune_magic';
+    }
+  }
+  if (typeof SPELLS !== 'undefined') { const sp = own(SPELLS); if (sp) return viaIcon(sp) || 'rune_magic'; }
+  if (typeof MAGIC_TREES !== 'undefined' && Array.isArray(MAGIC_TREES)) {
+    for (const tr of MAGIC_TREES) if (tr && tr.id === key) return viaIcon(tr) || 'rune_magic';
+  }
+  if (typeof RUNE_DUNGEONS !== 'undefined' && Array.isArray(RUNE_DUNGEONS)) {
+    for (const dg of RUNE_DUNGEONS) if (dg && dg.id === key) return viaIcon(dg) || 'portal';
+  }
   // engram ids → icon of the first thing the engram unlocks; era objects/numbers → era icon
   if (typeof ENGRAMS !== 'undefined' && Object.prototype.hasOwnProperty.call(ENGRAMS, key)) {
     const en = ENGRAMS[key];

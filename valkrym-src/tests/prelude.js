@@ -20,6 +20,9 @@ const frames = async (n = 2) => { for (let i = 0; i < n; i++) await raf(); };
 const SHOT_T = {};
 const shot = async (name) => { const t0 = performance.now(); await frames(3); const t1 = performance.now(); let res = 'ok'; try { await window.__shot(SHOTS + name + '.png'); } catch (e) { try { await window.__shot(SHOTS + name + '.png'); res = 'retry'; } catch (e2) { res = 'FAIL ' + String(e2.message).slice(0, 60); } } if (res !== 'ok') { SHOT_T[name] = [Math.round(t1 - t0), Math.round(performance.now() - t1), res]; INFO.shots = SHOT_T; } };
 const P = G.player;
+// v5 (§22.13/§22.20): runestone chests raise rune guards when the player comes within 30 m. The v1–v4 scenarios teleport next to
+// chests without expecting them (e.g. the s2 tundra spot), so they run with guards off; scenarios about guards set it back to true.
+if (G.world) G.world.chestGuards = false;
 const face = (x, z, pitch) => { const a = Math.atan2(x - P.pos.x, z - P.pos.z); P.camYaw = a; P.yaw = a; if (pitch !== undefined) P.camPitch = pitch; step(2); };
 const dist2 = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const NOTES = [];

@@ -39,8 +39,11 @@ const CRT_ALPHA = {
   boar:    { trophy: null,           silver: [60, 85],   eye: [0.135, 0.035, 0.22, 0.026] },
   wolf:    { trophy: 'wolf_pelt',    silver: [60, 95],   eye: [0.064, 0.048, 0.148, 0.028] },
   horse:   { trophy: null,           silver: [60, 90],   eye: [0.103, -0.05, 0.16, 0.032] },
-  bear:    { trophy: 'bear_pelt',    silver: [80, 120],  eye: [0.118, 0.08, 0.335, 0.034] },
-  mammoth: { trophy: 'mammoth_tusk', silver: [100, 140], eye: [0.56, 0.19, 0.86, 0.082] }
+  // v5 (§22.12): rare: extra rolls (Math.random) on an alpha kill — { id, chance, min = 1, max = 1 }
+  bear:    { trophy: 'bear_pelt',    silver: [80, 120],  eye: [0.118, 0.08, 0.335, 0.034],
+             rare: [{ id: 'rune_tome', chance: 0.5, min: 1, max: 1 }, { id: 'rune_frost', chance: 0.35 }, { id: 'rune_soul', chance: 0.2 }] },
+  mammoth: { trophy: 'mammoth_tusk', silver: [100, 140], eye: [0.56, 0.19, 0.86, 0.082],
+             rare: [{ id: 'rune_tome', chance: 0.75, min: 1, max: 2 }, { id: 'rune_thunder', chance: 0.4 }, { id: 'rune_soul', chance: 0.25 }] }
 };
 const CRT_RUMOR_SPECIES = ['wolf', 'bear', 'mammoth'];
 
@@ -56,6 +59,29 @@ const CRT_VANISH = 0.4;                 // s scale-out after a dismissal
 const CRT_SUMMON_RADII = [2.5, 4.5, 7];
 const CRT_elemOpts = { speed: 0, running: false, ridden: false };     // Models.elementalLook update options (reused)
 const CRT_sv = new THREE.Vector3();     // summon spot probe
+
+// v5 (§22.12): spirit wolves (transient companions of the rune magic), chest guards
+const CRT_SPIRIT_COLOR = 0x9fffe0;      // look, summon / vanish fx
+const CRT_SPIRIT_CSS = '#9fffe0';       // name tag
+const CRT_SPIRIT_TP = 60;               // m: a spirit wolf further from the player than this is fetched to his side
+const CRT_SPIRIT_MAX = 6;               // at most this many at once
+const CRT_GUARD_R = [5, 9];             // m: chest guards appear on land this far around the chest
+const CRT_GUARD_FAR = 300;              // m: guards of a chest the player left far behind fade away (not population)
+
+// A multiplier from the rune magic (G.magic.elemHpMult / elemDmgMult) — 1 while 65-magic is missing or odd.
+function CRT_magicMult(fn) {
+  const m = G.magic;
+  if (!m || typeof m[fn] !== 'function') return 1;
+  let v = 1;
+  try { v = m[fn](); } catch (err) { return 1; }
+  return typeof v === 'number' && v > 0 && v < 1e3 ? v : 1;
+}
+
+// Releases a look handle (Models.spiritLook) of a creature that left the world (cosmetic; never throws).
+function CRT_disposeFx(fx) {
+  if (!fx || typeof fx.dispose !== 'function') return;
+  try { fx.dispose(); } catch (err) { /* cosmetic only */ }
+}
 
 // Per-species behaviour / feel. atkDur + impact (fraction of the animation at which the blow lands) match 30-models.
 const CRT_AI = {
@@ -387,7 +413,15 @@ class Creature {
     this.burnT = 0; this.burnDps = 0; this.burnSrc = null; this.burnAcc = 0;   // embers: seconds left, dps, who lit it
     this._tint = false;                 // frost tint applied (Models.tintCreature)
     this._appearT = 0;                  // summon: scale-in timer
-    this._banishQ = 0;                  // leaves during the frame update, right after the creature loop: 1 dismissed, 2 banished
+    this._banishQ = 0;                  // leaves during the frame update, right after the creature loop: 1 dismissed, 2 banished, 3 vanishes (spirit wolf)
+
+    // ── v5 (§22.12) ──
+    this.chillT = 0;                    // chilled („unterkühlt“, rune frost) — seconds left; does not slow by itself; not saved
+    this.transient = false;             // spirit wolf of the rune magic: tamed, but not in _tamed, never saved, vanishes
+    this.lifeT = 0;                     // transient: seconds until it vanishes
+    this.spiritPower = 1;               // transient: × max. hp and × damage
+    this.guard = false;                 // wild rune-chest guard (not population, not saved)
+    this._loadHp = 0;                   // elemental restored from a save: its saved hp (Seelenstärke arrives after the load)
 
     this.setLevel(level, true);
   }
@@ -398,7 +432,9 @@ class Creature {
     const oldMax = this.maxHp;
     this.level = L;
     const F = this.form();
-    this.maxHp = Math.round(def.hp * (1 + 0.06 * (L - 1)) * (this.alpha ? CRT_ALPHA_HP : 1) * (F ? CRT_num(F.hpMult, 1) : 1));
+    // v5: Seelenstärke (G.magic.elemHpMult) on elementals; a spirit wolf × its spiritPower
+    this.maxHp = Math.max(1, Math.round(def.hp * (1 + 0.06 * (L - 1)) * (this.alpha ? CRT_ALPHA_HP : 1) *
+      (F ? CRT_num(F.hpMult, 1) * CRT_magicMult('elemHpMult') : 1) * (this.transient ? CRT_num(this.spiritPower, 1) : 1)));
     this.maxStamina = Math.round(def.stamina * (1 + 0.03 * (L - 1)));
     if (fill) { this.hp = this.maxHp; this.stamina = this.maxStamina; }
     else {
@@ -468,8 +504,11 @@ class Creature {
   canRide() { return this.alive && this.tamed && (this.elem ? !!this.form() : (!!this.def.rideable && this.saddled)); }
 
   // def.dmg scaled by level; tamed creatures additionally by the player's beastmaster skill.
+  // v5: × G.magic.elemDmgMult() for an elemental (Seelenstärke), × spiritPower for a spirit wolf.
   dmgValue() {
-    const v = this.def.dmg * (1 + 0.05 * (this.level - 1)) * (this.alpha ? CRT_ALPHA_DMG : 1);
+    let v = this.def.dmg * (1 + 0.05 * (this.level - 1)) * (this.alpha ? CRT_ALPHA_DMG : 1);
+    if (this.elem && this.form()) v *= CRT_magicMult('elemDmgMult');
+    if (this.transient) v *= CRT_num(this.spiritPower, 1);
     return this.tamed ? v * CRT_beastBonus() : v;
   }
 
@@ -1083,7 +1122,7 @@ class CRT_Bar {
     g.strokeStyle = 'rgba(8,6,4,0.92)';
     g.strokeText(text, tx, ty);
     const F = c.elem ? c.form() : null;                // v4: an elemental's name glows in its form's colour
-    g.fillStyle = F && typeof F.css === 'string' ? F.css : (c.tamed ? '#f6dfa4' : (alpha ? '#ffb45e' : '#ece5d6'));
+    g.fillStyle = F && typeof F.css === 'string' ? F.css : (c.transient ? CRT_SPIRIT_CSS : (c.tamed ? '#f6dfa4' : (alpha ? '#ffb45e' : '#ece5d6')));
     g.fillText(text, tx, ty);
     if (alpha) {                         // a small ember crown marks the alpha beast
       const dx = tx - w2 / 2 - 14, dy = ty - size * 0.36, u = Math.max(0.7, size / 25);
@@ -1174,6 +1213,7 @@ class MountAndTamingSystem {
       for (let i = 0; i < this._packs.length; i++) if (this._packs[i].target === 'player') this._packs[i].target = null;
       this._endStalk();                               // the night hunt is over for now: no pack waits at the respawn point
       this._huntT = rand(70, 100);
+      this.dismissSpiritWolves();                     // v5: the spirit wolves fade with their summoner
     };
     // effects
     this._ring = null; this._ringMat = null; this._ringT = 0; this._ringDur = 1; this._ringR = 1;
@@ -1189,6 +1229,11 @@ class MountAndTamingSystem {
     this._sndQ = '';  this._sndQT = 0; this._sndQX = 0; this._sndQY = 0; this._sndQZ = 0;   // one delayed sound (ritual → summon)
     this._burnOpts = { torpor: 0, source: null, knockback: 0, dirX: 0, dirZ: 0, float: true };
     this._onTeleport = (e) => this._playerTeleported(e);
+
+    // ── v5: rune magic (§22.12) ──
+    this._spiritWolves = [];                        // live transient spirit wolves (spiritWolves())
+    this._swX = new Float64Array(CRT_SPIRIT_MAX); this._swZ = new Float64Array(CRT_SPIRIT_MAX);   // spots taken by this summon
+    this._onTalents = (e) => this._refreshSoul(e);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -1212,6 +1257,7 @@ class MountAndTamingSystem {
     this._populate();
     G.events.on('playerDied', this._onPlayerDied);
     G.events.on('playerTeleported', this._onTeleport);
+    G.events.on('talentsChanged', this._onTalents);
   }
 
   _buildFx() {
@@ -1322,7 +1368,7 @@ class MountAndTamingSystem {
       const v = V[i];
       v.t += dt;
       const u = v.t / CRT_VANISH;
-      if (u >= 1) { if (v.g.parent) v.g.parent.remove(v.g); V.splice(i, 1); continue; }
+      if (u >= 1) { if (v.g.parent) v.g.parent.remove(v.g); CRT_disposeFx(v.fx); V.splice(i, 1); continue; }
       v.g.scale.setScalar(Math.max(0.01, v.s * (1 - u * u)));
       v.g.position.y += dt * 0.6;
     }
@@ -1338,7 +1384,8 @@ class MountAndTamingSystem {
   _newPack(species, x, z) {
     const pack = { species, members: [], hx: x, hz: z, target: null, driftT: rand(40, 110), hungerT: rand(40, 120), howlCd: 0,
       stalk: false, sx: x, sz: z, told: false, biteAt: 0,            // night hunt: on the player's trail / own ground to return to
-      alpha: false };                                                // an alpha beast's own ground: nobody joins, it is not population
+      alpha: false,                                                  // an alpha beast's own ground: nobody joins, it is not population
+      guard: false };                                                // v5: rune-chest guards (home = the chest): same rules as alpha
     this._packs.push(pack);
     return pack;
   }
@@ -1476,13 +1523,21 @@ class MountAndTamingSystem {
     if (o.tamed) {
       c.tamed = true;
       c.tameProgress = 1;
-      c.name = this._cleanName(o.name) || this._pickName(c);
+      // v5: transient (spirit wolf): not a member of _tamed — no slot, no name pick, no 'creaturesChanged'
+      c.transient = !!o.transient;
+      c.name = this._cleanName(o.name) || (c.transient ? def.name : this._pickName(c));
       c.mode = CRT_MODES.indexOf(o.mode) >= 0 ? o.mode : 'follow';
       c.state = c.mode === 'stay' ? 'stay' : 'follow';
-      c.saddled = !!o.saddled && !!def.saddle;
+      c.saddled = !c.transient && !!o.saddled && !!def.saddle;
       if (c.saddled) c.model.setSaddle(true);
-      this._tamed.push(c);
-      this._reslot();
+      if (c.transient) {
+        c.lifeT = Math.max(0.1, CRT_num(o.life, 25));
+        c.spiritPower = clamp(CRT_num(o.power, 1), 0.1, 10);
+        c.setLevel(c.level, true);                              // (max. hp × spiritPower)
+      } else {
+        this._tamed.push(c);
+        this._reslot();
+      }
     } else {
       const pack = own ? this._newPack(species, x, z) : o.pack;
       if (alpha) pack.alpha = true;
@@ -1499,7 +1554,7 @@ class MountAndTamingSystem {
     c.model.update(0.016, this._animState(c));
     this.group.add(c.model.group);
     this.list.push(c);
-    if (o.tamed) G.events.emit('creaturesChanged');
+    if (o.tamed && !c.transient) G.events.emit('creaturesChanged');
     return c;
   }
 
@@ -1590,6 +1645,7 @@ class MountAndTamingSystem {
     for (let i = 0; i < sp.length; i++) {
       const r = sp[i];
       if (r.rest > 0) r.rest = Math.max(0, r.rest - dt);
+      if (r._loadHp > 0) { r.hp = clamp(r._loadHp, 1, r.maxHp); r._loadHp = 0; }   // (no 'talentsChanged' load came: magic missing)
       if (r.hp < r.maxHp) r.hp = Math.min(r.maxHp, r.hp + r.maxHp * CRT_SPIRIT_REGEN * dt);
     }
 
@@ -1600,7 +1656,12 @@ class MountAndTamingSystem {
     // elementals struck down during the loop go to the spirit realm now (the list may be spliced again)
     if (this._banishQ.length) {
       const q = this._banishQ;
-      for (let i = 0; i < q.length; i++) { const c = q[i], m = c._banishQ; c._banishQ = 0; if (this.list.indexOf(c) >= 0) this._dismiss(c, m === 2, false); }
+      for (let i = 0; i < q.length; i++) {
+        const c = q[i], m = c._banishQ;
+        c._banishQ = 0;
+        if (m === 3 || c.transient) this._vanishSpirit(c, false);      // v5: a spirit wolf fades (life over / struck down)
+        else if (this.list.indexOf(c) >= 0) this._dismiss(c, m === 2, false);
+      }
       q.length = 0;
     }
     this._separate(dt);
@@ -1668,6 +1729,11 @@ class MountAndTamingSystem {
     if (c.stompT > 0) { c.stompT -= dt; if (c.stompT <= 0) this._stompImpact(c); }
     // v4: status effects (frost slow, embers) and the scale-in of a fresh summon
     if (c.slowT > 0) { c.slowT -= dt; if (c.slowT <= 0) this._endSlow(c); }
+    if (c.chillT > 0) { c.chillT -= dt; if (c.chillT <= 0) { c.chillT = 0; if (!(c.slowT > 0)) this._tintFrost(c, false); } }   // v5
+    if (c.transient) {                                          // v5: a spirit wolf's time runs out → it fades
+      c.lifeT -= dt;
+      if (c.lifeT <= 0 && !c._banishQ) { c.lifeT = 0; this._queueVanish(c); return false; }
+    }
     if (c.burnT > 0) {
       c.burnT -= dt;
       c.burnAcc += dt;
@@ -1777,7 +1843,12 @@ class MountAndTamingSystem {
       const was = c.slowT > 0;
       c.slowK = was ? Math.min(c.slowK, k) : k;
       if (t > c.slowT) c.slowT = t;
-      if (!was) this._tintFrost(c, true);
+      this._tintFrost(c, true);                                  // (idempotent: one _tint flag for slow + chill)
+      return true;
+    }
+    if (kind === 'chill') {                                      // v5: chilled — the Supraleiter mark; no slow of its own
+      if (t > c.chillT) c.chillT = t;
+      this._tintFrost(c, true);
       return true;
     }
     if (kind === 'burn') {
@@ -1796,12 +1867,98 @@ class MountAndTamingSystem {
 
   _endSlow(c) {
     c.slowT = 0; c.slowK = 1;
-    this._tintFrost(c, false);
+    if (!(c.chillT > 0)) this._tintFrost(c, false);             // (v5: a chilled animal stays frosted)
   }
 
   _clearStatus(c) {
+    c.chillT = 0;
     if (c.slowT > 0 || c._tint) this._endSlow(c);
     c.burnT = 0; c.burnDps = 0; c.burnSrc = null; c.burnAcc = 0;
+  }
+
+  // v5 (§22.12): is the status 'slow' | 'burn' | 'chill' active on c?
+  hasStatus(c, kind) {
+    if (!(c instanceof Creature) || !c.alive) return false;
+    if (kind === 'chill') return c.chillT > 0;
+    if (kind === 'slow') return c.slowT > 0;
+    if (kind === 'burn') return c.burnT > 0;
+    return false;
+  }
+
+  // v5: ends (consumes) one status; the frost tint goes when nothing frosty is left. Returns true when it was active.
+  clearStatus(c, kind) {
+    if (!(c instanceof Creature)) return false;
+    if (kind === 'chill') {
+      if (!(c.chillT > 0)) return false;
+      c.chillT = 0;
+      if (!(c.slowT > 0)) this._tintFrost(c, false);
+      return true;
+    }
+    if (kind === 'slow') {
+      if (!(c.slowT > 0)) return false;
+      this._endSlow(c);
+      return true;
+    }
+    if (kind === 'burn') {
+      if (!(c.burnT > 0)) return false;
+      c.burnT = 0; c.burnDps = 0; c.burnSrc = null; c.burnAcc = 0;
+      return true;
+    }
+    return false;
+  }
+
+  // v5: heals a companion (tamed or spirit wolf) by n, capped at its max. hp. Green '+n' float unless opts.float === false
+  // (only when at least 1 hp was restored). Returns the hp actually restored.
+  heal(c, n, opts) {
+    if (!(c instanceof Creature) || !c.alive || !c.tamed || c._banishQ) return 0;
+    const amt = Math.max(0, CRT_num(n, 0));
+    if (!(amt > 0) || c.hp >= c.maxHp) return 0;
+    const before = c.hp;
+    c.hp = Math.min(c.maxHp, c.hp + amt);
+    const healed = c.hp - before;
+    if (healed >= 1 && !(opts && opts.float === false)) CRT_float(c, '+' + Math.round(healed), '#8fdc7a');
+    return healed;
+  }
+
+  // v5 Seelenstärke: talents changed → every live elemental recomputes its max. hp (hp keeps its share). Spirits in the
+  // realm take the new maximum on their next summon.
+  // On a load (65-magic restores after creatures) the saved hp counts, not the ratio against the pre-load talents.
+  _refreshSoul(e) {
+    if (!this._ready) return;
+    const tl = this._tamed, load = !!(e && e.reason === 'load');
+    let changed = false;
+    for (let i = 0; i < tl.length; i++) {
+      const c = tl[i];
+      if (!c.elem || !c.alive || c._banishQ) { c._loadHp = 0; continue; }
+      const old = c.maxHp, ratio = old > 0 ? clamp(c.hp / old, 0, 1) : 1;
+      c.setLevel(c.level, false);
+      if (load && c._loadHp > 0) c.hp = clamp(c._loadHp, 1, c.maxHp);
+      else c.hp = clamp(Math.round(c.maxHp * ratio * 100) / 100, 1, c.maxHp);
+      c._loadHp = 0;
+      if (c.maxHp !== old) changed = true;
+    }
+    // final fix: bound elementals resting in the spirit realm follow the talents too (their record's maxHp was computed
+    // with the talents of the moment it was written — on a load that is BEFORE 65-magic restored, so the saved hp is
+    // kept raw in rec._loadHp and only clamped here)
+    const sp = this._spirits;
+    for (let i = 0; i < sp.length; i++) {
+      const r = sp[i], m = this._spiritMaxHp(r);
+      if (!(m > 0)) { r._loadHp = 0; continue; }
+      const old = CRT_num(r.maxHp, m), ratio = old > 0 ? clamp(CRT_num(r.hp, old) / old, 0, 1) : 1;
+      if (load && r._loadHp > 0) r.hp = Math.round(clamp(r._loadHp, 1, m) * 100) / 100;
+      else if (m !== old) r.hp = Math.round(clamp(m * ratio, 1, m) * 100) / 100;
+      r._loadHp = 0;
+      if (m !== old) { r.maxHp = m; changed = true; }
+    }
+    if (changed) { G.events.emit('elementalsChanged'); G.events.emit('creaturesChanged'); }
+  }
+
+  // max. hp of a spirit record with the current talents (= Creature.setLevel for an elemental); 0 for an odd record
+  _spiritMaxHp(r) {
+    const def = r ? CREATURE_DEFS[r.species] : null, F = def && typeof ELEMENTALS !== 'undefined' ? ELEMENTALS[r.species] : null;
+    if (!def || !F) return 0;
+    const level = clamp(Math.floor(CRT_num(r.level, 1)), 1, CRT_MAX_LEVEL);
+    return Math.max(1, Math.round(def.hp * (1 + 0.06 * (level - 1)) * CRT_num(F.hpMult, 1) * CRT_magicMult('elemHpMult')));
   }
 
   _tintFrost(c, on) {
@@ -1895,7 +2052,7 @@ class MountAndTamingSystem {
       if (p.hungerT > 0) p.hungerT -= 1;
       if (p.target && !this._valid(p.target)) p.target = null;
       p.driftT -= 1;
-      if (p.driftT <= 0 && !p.target && !p.stalk && !p.alpha) {          // (an alpha holds its ground: the rumour stays true)
+      if (p.driftT <= 0 && !p.target && !p.stalk && !p.alpha && !p.guard) {   // (an alpha holds its ground: the rumour stays true; guards: their chest)
         p.driftT = rand(50, 120);
         const def = CREATURE_DEFS[p.species];
         for (let t = 0; t < 6; t++) {                      // the herd / pack moves on to new ground
@@ -1910,11 +2067,12 @@ class MountAndTamingSystem {
       }
     }
     this._nightHunt();
+    this._guardTick();
     // respawn of the wild population (out of sight)
     for (const id in CREATURE_DEFS) {
       const def = CREATURE_DEFS[id];
       let alive = 0;
-      for (let i = 0; i < this.list.length; i++) { const c = this.list[i]; if (c.species === id && c.alive && !c.tamed && !c.alpha) alive++; }
+      for (let i = 0; i < this.list.length; i++) { const c = this.list[i]; if (c.species === id && c.alive && !c.tamed && !c.alpha && !c.guard) alive++; }
       if (alive >= def.count) { if (this._respawnT[id] < 30) this._respawnT[id] = rand(40, 80); continue; }
       this._respawnT[id] -= 1;
       if (this._respawnT[id] > 0) continue;
@@ -1923,7 +2081,7 @@ class MountAndTamingSystem {
       let joined = false;
       for (let i = 0; i < packs.length && !joined; i++) {
         const p = packs[i];
-        if (p.species !== id || p.alpha || p.members.length >= gs || p.target) continue;
+        if (p.species !== id || p.alpha || p.guard || p.members.length >= gs || p.target) continue;
         const dx = p.hx - this._px, dz = p.hz - this._pz;
         if (dx * dx + dz * dz < 125 * 125) continue;
         if (CRT_safeNear(p.hx, p.hz, 6)) continue;         // (a pack whose ground touches the village gets no recruits there)
@@ -1960,7 +2118,7 @@ class MountAndTamingSystem {
     let best = null, bd = 420;
     for (let i = 0; i < packs.length; i++) {
       const p = packs[i];
-      if (p.species !== 'wolf' || p.alpha || !p.members.length) continue;
+      if (p.species !== 'wolf' || p.alpha || p.guard || !p.members.length) continue;
       const m = p.members[0], d = Math.hypot(m.pos.x - px, m.pos.z - pz);
       if (p.stalk && d < 520) { best = p; bd = d; break; }        // the pack that is already on the trail stays on it
       if (d < bd) { bd = d; best = p; }
@@ -2297,6 +2455,13 @@ class MountAndTamingSystem {
     for (let i = 0; i < tl.length; i++) {
       const o = tl[i];
       if (!o.alive || o.rider) continue;
+      const d = Math.hypot(o.pos.x - c.pos.x, o.pos.z - c.pos.z);
+      if (d < tr && d < bd && !(zone && CRT_inSafe(o.pos.x, o.pos.z))) { best = o; bd = d; }
+    }
+    const sw = this._spiritWolves;                         // v5: the player's spirit wolves are fair game as well
+    for (let i = 0; i < sw.length; i++) {
+      const o = sw[i];
+      if (!o.alive || o._banishQ) continue;
       const d = Math.hypot(o.pos.x - c.pos.x, o.pos.z - c.pos.z);
       if (d < tr && d < bd && !(zone && CRT_inSafe(o.pos.x, o.pos.z))) { best = o; bd = d; }
     }
@@ -3056,13 +3221,20 @@ class MountAndTamingSystem {
       return;
     }
     c.state = 'follow';
-    if (c.pd > 120 && this._pOk && !this._pBoat) { if (this._teleportToPlayer(c)) return; }
+    if (c.pd > (c.transient ? CRT_SPIRIT_TP : 120) && this._pOk && !this._pBoat) { if (this._teleportToPlayer(c)) return; }
     if ((c.sub === 'forage' || c.sub === 'munch') && this._actForage(c, dt, full, wade)) return;
     // Own slot at heel: behind-left / behind-right of the player first, then level with him on either side —
     // never straight behind, that is where the third-person camera sits.
+    // v5: spirit wolves keep fixed slots of their own, behind-left / behind-right at 2.5 m (further pairs behind).
     const idx = c.slot, j = idx & 3;
-    const ang = this._pYaw + Math.PI + ((j & 1) ? -1 : 1) * (1.0 + (j >> 1) * 0.5);
-    const dist0 = 2.4 + def.radius * 1.5 + this._pRad + (idx >> 2) * 2.5;
+    let ang, dist0;
+    if (c.transient) {
+      ang = this._pYaw + Math.PI + ((idx & 1) ? -0.8 : 0.8);
+      dist0 = 2.5 + Math.max(0, this._pRad - CRT_PLAYER_R) + (idx >> 1) * 1.8;
+    } else {
+      ang = this._pYaw + Math.PI + ((j & 1) ? -1 : 1) * (1.0 + (j >> 1) * 0.5);
+      dist0 = 2.4 + def.radius * 1.5 + this._pRad + (idx >> 2) * 2.5;
+    }
     // Inside / next to a hut: the slot moves in until it lies on the master's side of the timber (refreshed ~3 Hz).
     if (c.fWayT - dt <= 0) c.slotK = this._slotRoom(c, ang, dist0);
     const dist = dist0 * c.slotK;
@@ -3080,7 +3252,8 @@ class MountAndTamingSystem {
     // a wall → straight to him (it stops at his side).
     c.fWayT -= dt;
     if (c.fWayT <= 0) { c.fWayT = 0.3; c.fWay = this._followWay(c, sx, sz); }
-    let gx = sx, gz = sz, arrive = 0.9 + def.radius * 0.4, far = 3.4 + def.radius;
+    // (spirit wolves keep their close slots tightly: a loose band would let them idle in the camera lens)
+    let gx = sx, gz = sz, arrive = c.transient ? 0.5 : 0.9 + def.radius * 0.4, far = c.transient ? 1.4 : 3.4 + def.radius;
     if (c.fWay === 1) {
       gx = c.gapX; gz = c.gapZ; arrive = 0.3; far = 0.4;
       // close to the spot: on along the free line towards the master (a point 1.5 m further on: it steers onto the line)
@@ -3137,7 +3310,10 @@ class MountAndTamingSystem {
   _teleportToPlayer(c) {
     const w = G.world, back = this._pYaw + Math.PI;
     for (let t = 0; t < 10; t++) {
-      const a = back + (t === 0 ? 0 : rand(-1.7, 1.7)), r = 5 + c.rad + t * 0.8;
+      // (v5: a spirit wolf lands on its own slot first — behind-left / behind-right, 2.5 m)
+      const sw = c.transient && t < 2;
+      const a = sw ? back + ((c.slot & 1) ? -0.8 : 0.8) : back + (t === 0 ? 0 : rand(-1.7, 1.7));
+      const r = sw ? 2.5 + Math.max(0, this._pRad - CRT_PLAYER_R) + t * 0.8 : 5 + c.rad + t * 0.8;
       const x = this._px + Math.sin(a) * r, z = this._pz + Math.cos(a) * r;
       if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) continue;
       const h = w.getHeight(x, z);
@@ -3268,6 +3444,7 @@ class MountAndTamingSystem {
     const def = c.def;
     this._leavePack(c);
     this._clearStatus(c);                                       // (companions are never slowed / burning)
+    c.guard = false;                                            // (v5: a tamed chest guard is an ordinary companion)
     c.tamed = true;
     c.tameProgress = 1;
     c.torpor = 0;
@@ -3327,6 +3504,14 @@ class MountAndTamingSystem {
       res.banished = true;
       if (this._inUpdate) { if (!c._banishQ) this._banishQ.push(c); c._banishQ = 2; }
       else this._dismiss(c, true, false);
+      return res;
+    }
+    if (c.transient && amount > 0 && c.hp - amount <= 0) {
+      // v5: a spirit wolf struck down simply fades — no corpse, no loot, no XP, no message
+      c.hp = 0;
+      CRT_float(c, String(Math.max(1, Math.round(amount))), '#ff7a6a');
+      res.vanished = true;
+      this._queueVanish(c);
       return res;
     }
 
@@ -3443,6 +3628,7 @@ class MountAndTamingSystem {
   }
 
   _kill(c, src) {
+    if (c.transient) { c.hp = 0; this._queueVanish(c); return; }   // v5: spirit wolves never leave a corpse
     const def = c.def, wasTamed = c.tamed;
     c.alive = false;
     c.state = 'dead';
@@ -3478,9 +3664,19 @@ class MountAndTamingSystem {
         const AL = CRT_ALPHA[c.species];
         if (AL.trophy && ITEMS[AL.trophy]) this._addDrop(drops, AL.trophy, 2, true);
         if (ITEMS.hacksilver) this._addDrop(drops, 'hacksilver', randInt(AL.silver[0], AL.silver[1]), false);
+        // v5 (§22.12): rare rune loot of the great beasts (tomes, socket runes) — own rolls, same notification
+        const rare = AL.rare;
+        if (rare) {
+          for (let k = 0; k < rare.length; k++) {
+            const r = rare[k];
+            if (!r || !ITEMS[r.id] || !(Math.random() < CRT_num(r.chance, 0))) continue;
+            const mn = Math.max(1, Math.floor(CRT_num(r.min, 1))), mx = Math.max(mn, Math.floor(CRT_num(r.max, mn)));
+            this._addDrop(drops, r.id, randInt(mn, mx), false);
+          }
+        }
       }
     }
-    if ((playerSide && !wasTamed) || (wasTamed && c.pd < 45)) {
+    if ((playerSide && !wasTamed) || (wasTamed && !c.transient && c.pd < 45)) {
       // whatever it carried (taming food, loot, its saddle) is not lost
       const slots = c.inv.slots;
       for (let i = 0; i < slots.length; i++) if (slots[i]) drops.push({ id: slots[i].id, count: slots[i].count });
@@ -3490,7 +3686,7 @@ class MountAndTamingSystem {
     if (c.saddled) { c.saddled = false; c.model.setSaddle(false); }
     if (drops.length) {
       let primary = G.inv, secondary = null;
-      if (killer && killer.alive) {
+      if (killer && killer.alive && !killer.transient) {        // (v5: a spirit wolf's quarry goes to the player's bag)
         if (killer.rider || killer.pd < 40) secondary = killer.inv;
         else { primary = killer.inv; secondary = null; }
       } else if (this.mounted && this.mounted.alive) secondary = this.mounted.inv;
@@ -3503,7 +3699,7 @@ class MountAndTamingSystem {
       if (cr && typeof cr.addXP === 'function') cr.addXP(Math.round(killer ? xp * 0.6 : xp));
       if (killer) {
         if (cr && typeof cr.addSkillXP === 'function') cr.addSkillXP('beastmaster', xp * 0.25);
-        this._gainXP(killer, xp);
+        if (!killer.transient) this._gainXP(killer, xp);         // (a spirit wolf does not grow)
       }
       // Kill assists: every other companion that drew blood from it moments ago shares the experience — the last
       // bite alone does not decide who grows (two companions on one boar: both learn).
@@ -3521,8 +3717,10 @@ class MountAndTamingSystem {
       const tl = this._tamed;
       for (let i = 0; i < tl.length; i++) if (tl[i].hitWho === c) tl[i].hitWho = null;
     }
+    const sw = this._spiritWolves;
+    for (let i = 0; i < sw.length; i++) if (sw[i].hitWho === c) sw[i].hitWho = null;
     if (this._rumorC === c) { this._rumorC = null; this._rumorT = 0; }
-    if (wasTamed) {
+    if (wasTamed && !c.transient) {
       const i = this._tamed.indexOf(c);
       if (i >= 0) this._tamed.splice(i, 1);
       this._reslot();
@@ -3640,7 +3838,7 @@ class MountAndTamingSystem {
     let best = null, bd = 3.0;
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
-      if (!c.alive || c.rider) continue;
+      if (!c.alive || c.rider || c.transient) continue;          // (v5: a spirit wolf has no menu and carries nobody)
       if (!c.tamed && !(c.state === 'unconscious' && c.def.tameable)) continue;
       const dx = c.pos.x - pos.x, dz = c.pos.z - pos.z, lim = bd + c.rad;
       if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
@@ -3669,7 +3867,7 @@ class MountAndTamingSystem {
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   mount(c) {
     if (this._mounting) return true;
-    if (!(c instanceof Creature) || !c.alive || !c.tamed || c.state === 'unconscious') return false;
+    if (!(c instanceof Creature) || !c.alive || !c.tamed || c.state === 'unconscious' || c.transient) return false;
     if (!c.canRide()) {                                          // (v4: an elemental needs no saddle)
       if (!c.def.rideable) { CRT_notify(c.displayName() + ' lässt sich nicht reiten.', 'warn'); return false; }
       CRT_notify('Zum Reiten fehlt der Sattel: ' + itemName(c.def.saddle), 'warn'); CRT_sound('error'); return false;
@@ -3825,7 +4023,7 @@ class MountAndTamingSystem {
   // companion management
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   equipSaddle(c) {
-    if (!(c instanceof Creature) || !c.alive || !c.tamed || c.saddled) return false;
+    if (!(c instanceof Creature) || !c.alive || !c.tamed || c.saddled || c.transient) return false;
     if (c.elem) { CRT_notify('Ein Elementar-Gefährte trägt dich ohne Sattel.', 'info'); return false; }
     const id = c.def.saddle;
     if (!id) return false;
@@ -3861,7 +4059,7 @@ class MountAndTamingSystem {
   }
 
   setMode(c, mode) {
-    if (!(c instanceof Creature) || !c.tamed || !c.alive || CRT_MODES.indexOf(mode) < 0) return false;
+    if (!(c instanceof Creature) || !c.tamed || !c.alive || c.transient || CRT_MODES.indexOf(mode) < 0) return false;
     if (c.mode !== mode) {
       this._applyMode(c, mode);
       G.events.emit('creaturesChanged');
@@ -3896,7 +4094,7 @@ class MountAndTamingSystem {
   }
 
   rename(c, name) {
-    if (!(c instanceof Creature) || !c.tamed) return false;
+    if (!(c instanceof Creature) || !c.tamed || c.transient) return false;
     c.name = this._cleanName(name) || this._pickName(c);
     G.events.emit('creaturesChanged');
     if (c.elem) G.events.emit('elementalsChanged');
@@ -3905,7 +4103,7 @@ class MountAndTamingSystem {
 
   // Back into the wild: saddle and pack contents return to the player (as far as they fit).
   release(c) {
-    if (!(c instanceof Creature) || !c.tamed || !c.alive) return false;
+    if (!(c instanceof Creature) || !c.tamed || !c.alive || c.transient) return false;
     if (c.elem) {                                              // v4: bound to the rune talisman for good
       CRT_notify('Ein seelengebundenes Tier lässt sich nicht freilassen.', 'warn');
       CRT_sound('error');
@@ -4012,7 +4210,7 @@ class MountAndTamingSystem {
   performRitual(c, x, z, opts) {
     const free = !!(opts && opts.free === true);
     const fail = (reason) => { CRT_sound('error'); return { ok: false, reason }; };
-    if (!this._ready || !(c instanceof Creature) || !c.alive || !c.tamed || this.list.indexOf(c) < 0) return fail('Kein gezähmtes Tier am Altar.');
+    if (!this._ready || !(c instanceof Creature) || !c.alive || !c.tamed || c.transient || this.list.indexOf(c) < 0) return fail('Kein gezähmtes Tier am Altar.');
     const F = typeof ELEMENTALS !== 'undefined' ? ELEMENTALS[c.species] : null;
     if (!F) return fail('Dieses Tier kennt kein Seelen-Ritual.');
     x = CRT_num(x, c.pos.x); z = CRT_num(z, c.pos.z);
@@ -4120,6 +4318,8 @@ class MountAndTamingSystem {
     if (i < 0) return fail('Dieser Gefährte ist nicht an deinen Runen-Talisman gebunden.');
     this._spirits.splice(i, 1);
     const e = Object.assign({}, rec, { x, z, ax: x, az: z, yaw: this._pYaw, mode: 'follow' });
+    if (rec._loadHp > 0) e.hp = rec._loadHp;                  // (talents not restored yet: the raw saved hp)
+    delete e._loadHp;
     const c = this._restore(e, true);
     if (!c || !c.elem) {
       if (c) { const j = this.list.indexOf(c); if (j >= 0) this._removeAt(j); const t = this._tamed.indexOf(c); if (t >= 0) this._tamed.splice(t, 1); this._reslot(); c.alive = false; }
@@ -4127,6 +4327,7 @@ class MountAndTamingSystem {
       return fail('Die Beschwörung ist misslungen.');
     }
     c.state = 'follow'; c.moving = false;
+    c._loadHp = 0;
     c._appearT = CRT_APPEAR;
     c.model.group.scale.setScalar(0.01);
     this._summonCd = CRT_SUMMON_CD;
@@ -4140,7 +4341,9 @@ class MountAndTamingSystem {
 
   // A free spot beside the player for a body of radius rad (→ _exX / _exZ): 16 directions × 3 rings, land above the
   // water line, moderate slope, nothing solid there (village / trees / own buildings), no timber between.
-  _summonSpot(rad, collR) {
+  // v5: avoidN > 0 skips spots within ~1.6 m + rad of the first avoidN entries of _swX/_swZ (spots already taken by
+  // the spirit wolves of the same summon).
+  _summonSpot(rad, collR, avoidN = 0, front = false) {
     const w = G.world, bl = G.building, P = G.player;
     const hasB = !!bl && typeof bl.collide === 'function' && !!bl.pieces && bl.pieces.length > 0;
     const hasR = !!bl && typeof bl.raycast === 'function' && !!bl.pieces && bl.pieces.length > 0;
@@ -4152,10 +4355,21 @@ class MountAndTamingSystem {
     for (let ri = 0; ri < CRT_SUMMON_RADII.length; ri++) {
       const r = CRT_SUMMON_RADII[ri] + rad;
       for (let k = 0; k < 16; k++) {
-        // beside the player first (right, left), then fanning out towards front and back
-        const a = base + ((k & 1) ? Math.PI : 0) + ((k >> 1) & 1 ? -1 : 1) * Math.floor((k + 2) / 4) * (Math.PI / 8);
+        // beside the player first (right, left), then fanning out towards front and back; `front` (v5 spirit wolves): front-right /
+        // front-left first, fanning out backwards — the summon runes play in view, never right in front of the camera
+        const a = front ? this._pYaw + ((k & 1) ? -1 : 1) * (0.65 + (k >> 1) * (Math.PI / 8))
+          : base + ((k & 1) ? Math.PI : 0) + ((k >> 1) & 1 ? -1 : 1) * Math.floor((k + 2) / 4) * (Math.PI / 8);
         const x = ox + Math.sin(a) * r, z = oz + Math.cos(a) * r;
         if (x > CRT_BOUND || x < -CRT_BOUND || z > CRT_BOUND || z < -CRT_BOUND) continue;
+        if (avoidN > 0) {
+          let taken = false;
+          const lim = 1.6 + rad * 2;
+          for (let s = 0; s < avoidN && s < CRT_SPIRIT_MAX && !taken; s++) {
+            const ax = x - this._swX[s], az = z - this._swZ[s];
+            if (ax * ax + az * az < lim * lim) taken = true;
+          }
+          if (taken) continue;
+        }
         const h = CRT_num(w.getHeight(x, z), NaN);
         if (!(h >= WATER_LEVEL + 0.1)) continue;
         if (typeof w.getSlope === 'function' && w.getSlope(x, z) > 0.8) continue;
@@ -4274,6 +4488,173 @@ class MountAndTamingSystem {
       if (c.state === 'chase' || c.state === 'attack') this._dropTarget(c);
       this._teleportToPlayer(c);
     }
+    const sw = this._spiritWolves;                              // v5: the spirit wolves always come along
+    for (let i = 0; i < sw.length; i++) {
+      const c = sw[i];
+      if (!c.alive || c._banishQ) continue;
+      if (c.state === 'chase' || c.state === 'attack') this._dropTarget(c);
+      this._teleportToPlayer(c);
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v5: spirit wolves of the rune magic, rune-chest guards (CONTRACT §22.12)
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // The live spirit wolves (internal array — read only).
+  spiritWolves() { return this._spiritWolves; }
+
+  // Calls n spirit wolves to the player's side (the live ones fade first). opts { life (s), level, power (× hp and damage) }.
+  // Transient companions: tamed, mode 'aggressive', named „Geisterwolf“, never in _tamed / the save. Returns the count.
+  summonSpiritWolves(n, opts) {
+    if (!this._ready) return 0;
+    const o = opts || CRT_NOOPTS, def = CREATURE_DEFS.wolf;
+    this.dismissSpiritWolves();
+    const P = G.player;
+    if (!def || !P || P.dead) return 0;
+    this._cachePlayer();
+    n = clamp(Math.floor(CRT_num(n, 2)), 0, CRT_SPIRIT_MAX);
+    const life = Math.max(0.5, CRT_num(o.life, 25));
+    const cr = G.craft, lv = clamp(Math.floor(CRT_num(o.level, cr ? CRT_num(cr.level, 1) : 1)), 1, CRT_MAX_LEVEL);
+    const power = clamp(CRT_num(o.power, 1), 0.1, 10);
+    const w = G.world, rad = def.radius, collR = Math.min(def.radius * 0.6, 1.0);
+    let count = 0;
+    for (let k = 0; k < n; k++) {
+      let x = NaN, z = NaN;
+      if (this._summonSpot(rad, collR, count, true)) { x = this._exX; z = this._exZ; }
+      else {
+        // no free spot (hut, rocks): right at the player's heels, if that is land
+        const a = this._pYaw + Math.PI + (k & 1 ? -0.6 : 0.6), r = 1.6 + rad + (k >> 1);
+        const qx = this._px + Math.sin(a) * r, qz = this._pz + Math.cos(a) * r;
+        if (CRT_num(w.getHeight(qx, qz), -99) >= WATER_LEVEL - 0.2) { x = qx; z = qz; }
+      }
+      if (!(x === x) || !(z === z)) continue;
+      const c = this.spawn('wolf', x, z, { tamed: true, mode: 'aggressive', name: 'Geisterwolf', level: lv, transient: true, life, power, yaw: this._pYaw });
+      if (!c) continue;
+      this._swX[count] = x; this._swZ[count] = z;
+      c.slot = this._spiritWolves.length;
+      c.state = 'follow'; c.moving = false;
+      if (typeof Models !== 'undefined' && typeof Models.spiritLook === 'function') {
+        try { c._elemFx = Models.spiritLook(c.model, CRT_SPIRIT_COLOR) || null; } catch (err) { c._elemFx = null; }
+        if (c._elemFx && typeof c._elemFx.update !== 'function') c._elemFx = null;
+      }
+      c._appearT = CRT_APPEAR;
+      c.model.group.scale.setScalar(0.01);
+      this._spiritWolves.push(c);
+      this._playFx(x, c.groundY, z, Math.max(1.2, c.rad * 1.6), CRT_SPIRIT_COLOR, 'summon');
+      count++;
+    }
+    if (count) CRT_sound('spell_wolves', CRT_sv.set(this._px, this._py, this._pz), 1);
+    return count;
+  }
+
+  // Lets every spirit wolf fade (fx, no message). Returns how many there were.
+  dismissSpiritWolves() {
+    const sw = this._spiritWolves, n = sw.length;
+    for (let i = n - 1; i >= 0; i--) this._queueVanish(sw[i]);
+    sw.length = 0;
+    return n;
+  }
+
+  // A spirit wolf leaves the world: right away, or right after the creature loop while it runs (list is never spliced
+  // inside the loop).
+  _queueVanish(c) {
+    if (!c || !c.transient) return;
+    if (this._inUpdate) {
+      if (!c._banishQ) this._banishQ.push(c);
+      c._banishQ = 3;
+      const k = this._spiritWolves.indexOf(c);
+      if (k >= 0) this._spiritWolves.splice(k, 1);
+      return;
+    }
+    this._vanishSpirit(c, false);
+  }
+
+  // Removal like _removeAt + every reference cleared (_purgeRefs); the model shrinks away with a 'dismiss' effect.
+  // No corpse, loot, XP, notification or spirit record.
+  _vanishSpirit(c, quiet) {
+    const k = this._spiritWolves.indexOf(c);
+    if (k >= 0) this._spiritWolves.splice(k, 1);
+    const i = this.list.indexOf(c);
+    if (i < 0) { c.alive = false; c._banishQ = 0; return; }
+    if (c.rider || this.mounted === c) this.dismount();
+    this.list.splice(i, 1);
+    const ni = this._near.indexOf(c);
+    if (ni >= 0) this._near.splice(ni, 1);
+    if (c.bar) c.bar.detach();
+    c.inv.clear();
+    c.inv.owner = null;
+    this._purgeRefs(c);
+    c.alive = false; c.state = 'dead'; c.rider = false; c._banishQ = 0; c.lifeT = 0;
+    c.target = null; c.pack = null; c.forage = null; c.lost = null; c.hitWho = null; c.warnTarget = null; c.burnSrc = null;
+    c.speed = 0; c.running = false; c.stompT = 0;
+    const g = c.model.group, fx = c._elemFx;
+    c._elemFx = null;
+    if (quiet || !g.visible) { if (g.parent) g.parent.remove(g); CRT_disposeFx(fx); }
+    else this._vanish.push({ g, t: 0, s: g.scale.x > 0 ? g.scale.x : c.scl, fx });
+    if (quiet) return;
+    if (c.pd < 80) {
+      // (no rune column right in front of the lens: spirit wolves heel behind the player, where the camera sits)
+      const cam = G.camera, ex = cam ? cam.position.x - c.pos.x : 99, ez = cam ? cam.position.z - c.pos.z : 99;
+      if (ex * ex + ez * ez > 12.25) this._playFx(c.pos.x, c.groundY, c.pos.z, Math.max(1.2, c.rad * 1.6), CRT_SPIRIT_COLOR, 'dismiss');
+      CRT_sound('dismiss', c.pos, 0.45, 1.15);
+    }
+  }
+
+  // Wild guards of a rune chest at (x, z): opts { kind: 'wolves' | 'bear', n = 2, level }. Aggressive animals of one
+  // own pack (home = the chest, holds its ground like an alpha's) on land 5–9 m around it, idle, field guard = true.
+  // Not population, never saved (a knocked-out one is saved like any other sleeping animal). Returns the creatures.
+  spawnGuards(x, z, opts) {
+    const out = [];
+    if (!this._ready) return out;
+    const o = opts || CRT_NOOPTS;
+    const species = o.kind === 'bear' ? 'bear' : 'wolf', def = CREATURE_DEFS[species];
+    if (!def) return out;
+    x = clamp(CRT_num(x, this._px), -CRT_BOUND, CRT_BOUND); z = clamp(CRT_num(z, this._pz), -CRT_BOUND, CRT_BOUND);
+    const n = clamp(Math.floor(CRT_num(o.n, 2)), 1, 6);
+    const lv = CRT_num(o.level, 0) > 0 ? clamp(Math.floor(o.level), 1, CRT_MAX_LEVEL) : 0;
+    const w = G.world;
+    let pack = null;
+    for (let k = 0; k < n; k++) {
+      let sx = NaN, sz = NaN;
+      for (let t = 0; t < 18; t++) {
+        const a = (k / n) * Math.PI * 2 + Math.random() * 1.4 + t * 0.9, r = rand(CRT_GUARD_R[0], CRT_GUARD_R[1]);
+        const qx = x + Math.sin(a) * r, qz = z + Math.cos(a) * r;
+        if (qx > CRT_BOUND || qx < -CRT_BOUND || qz > CRT_BOUND || qz < -CRT_BOUND) continue;
+        const h = CRT_num(w.getHeight(qx, qz), NaN);
+        if (!(h >= WATER_LEVEL + 0.2)) continue;
+        if (typeof w.isWater === 'function' && w.isWater(qx, qz)) continue;
+        if (typeof w.getSlope === 'function' && w.getSlope(qx, qz) > 0.9) continue;
+        if (CRT_zone.on && CRT_inSafe(qx, qz)) continue;
+        if (typeof w.collide === 'function' && t < 14) {           // (not inside a rock / the runestone)
+          CRT_sv.set(qx, h, qz); w.collide(CRT_sv, Math.min(def.radius * 0.6, 1.0));
+          if ((CRT_sv.x - qx) * (CRT_sv.x - qx) + (CRT_sv.z - qz) * (CRT_sv.z - qz) > 0.04) continue;
+        }
+        sx = qx; sz = qz;
+        break;
+      }
+      if (!(sx === sx)) continue;
+      if (!pack) { pack = this._newPack(species, x, z); pack.guard = true; pack.sx = x; pack.sz = z; }
+      const c = this.spawn(species, sx, sz, { pack, level: lv || undefined, yaw: Math.atan2(sx - x, sz - z) });
+      if (!c) continue;
+      c.guard = true;
+      if (c.pack && c.pack !== pack) c.pack.guard = true;          // (moved out of the safe zone onto own ground)
+      c.state = 'idle'; c.sub = ''; c.stateT = rand(1.5, 4);
+      out.push(c);
+    }
+    return out;
+  }
+
+  // Once per second: guards of a chest the player left far behind fade away (they are no population).
+  _guardTick() {
+    const list = this.list;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const c = list[i];
+      if (!c.guard || !c.alive || c.tamed || c.state === 'unconscious' || c.pd < CRT_GUARD_FAR) continue;
+      this._leavePack(c);
+      this._purgeRefs(c);
+      this._removeAt(i);
+      c.alive = false; c.state = 'dead';
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -4354,7 +4735,7 @@ class MountAndTamingSystem {
     const tamed = [], ko = [], alphas = [];
     for (let i = 0; i < this.list.length; i++) {
       const c = this.list[i];
-      if (!c.alive) continue;
+      if (!c.alive || c.transient) continue;                  // (v5: spirit wolves are never saved)
       if (c.tamed) tamed.push(this._saveCreature(c));
       else if (c.alpha) {
         const e = this._saveCreature(c);
@@ -4368,7 +4749,8 @@ class MountAndTamingSystem {
     const spirits = [];
     for (let i = 0; i < this._spirits.length; i++) {
       const r = this._spirits[i], e = Object.assign({}, r);
-      e.hp = Math.round(CRT_num(r.hp, 1) * 100) / 100;
+      e.hp = Math.round(CRT_num(r._loadHp > 0 ? r._loadHp : r.hp, 1) * 100) / 100;   // (raw saved hp until the talents arrive)
+      delete e._loadHp;
       e.rest = Math.round(CRT_num(r.rest, 0) * 10) / 10;
       e.inv = Array.isArray(r.inv) ? r.inv.map((s) => (s ? { id: s.id, count: s.count } : null)) : [];
       spirits.push(e);
@@ -4392,8 +4774,10 @@ class MountAndTamingSystem {
       const c = this.list[i];
       this.group.remove(c.model.group);
       c.inv.owner = null; c.target = null; c.pack = null; c.forage = null; c.bar = null; c.hitWho = null; c.lost = null;
+      if (c.transient) { CRT_disposeFx(c._elemFx); c._elemFx = null; c.alive = false; c._banishQ = 0; }
     }
     this.list.length = 0;
+    this._spiritWolves.length = 0;                            // v5: spirit wolves are never restored
     this._tamed.length = 0;
     this._packs.length = 0;
     this._near.length = 0;
@@ -4408,7 +4792,7 @@ class MountAndTamingSystem {
     this._spirits.length = 0;
     this._summonCd = 0;
     this._banishQ.length = 0;
-    for (let i = 0; i < this._vanish.length; i++) { const g = this._vanish[i].g; if (g.parent) g.parent.remove(g); }
+    for (let i = 0; i < this._vanish.length; i++) { const v = this._vanish[i], g = v.g; if (g.parent) g.parent.remove(g); CRT_disposeFx(v.fx); }
     this._vanish.length = 0;
     this._sndQ = ''; this._sndQT = 0;
   }
@@ -4428,6 +4812,7 @@ class MountAndTamingSystem {
       if (F && F.id === e.elem) c.setElem(F.id, false);
     }
     c.hp = clamp(CRT_num(e.hp, c.maxHp), 1, c.maxHp);
+    if (c.elem) c._loadHp = Math.max(0, CRT_num(e.hp, 0));       // v5: re-applied when the talents arrive (_refreshSoul, 'load')
     c.stamina = clamp(CRT_num(e.stamina, c.maxStamina), 0, c.maxStamina);
     c.xp = Math.max(0, CRT_num(e.xp, 0));
     c.ax = CRT_num(e.ax, c.pos.x); c.az = CRT_num(e.az, c.pos.z);
@@ -4513,13 +4898,14 @@ class MountAndTamingSystem {
     if (!(id > 0)) id = this._nextId;
     if (id >= this._nextId) this._nextId = id + 1;
     const level = clamp(Math.floor(CRT_num(r.level, 1)), 1, CRT_MAX_LEVEL);
-    const maxHp = Math.round(def.hp * (1 + 0.06 * (level - 1)) * CRT_num(F.hpMult, 1));
+    const maxHp = Math.max(1, Math.round(def.hp * (1 + 0.06 * (level - 1)) * CRT_num(F.hpMult, 1) * CRT_magicMult('elemHpMult')));   // (= setLevel, v5 Seelenstärke)
     const rec = {
       id, species: def.id, x: CRT_num(r.x, 0), z: CRT_num(r.z, 0), yaw: CRT_num(r.yaw, 0),
       hp: clamp(CRT_num(r.hp, maxHp), 1, maxHp), stamina: Math.max(0, CRT_num(r.stamina, def.stamina)), level, xp: Math.max(0, CRT_num(r.xp, 0)),
       name: this._cleanName(r.name), mode: CRT_MODES.indexOf(r.mode) >= 0 ? r.mode : 'follow', saddled: !!r.saddled,
       ax: CRT_num(r.ax, 0), az: CRT_num(r.az, 0), torpor: 0, tameProgress: 1, tameEff: 1,
-      elem: F.id, inv: Array.isArray(r.inv) ? r.inv : [], maxHp, rest: clamp(CRT_num(r.rest, 0), 0, CRT_BANISH_REST * 10)
+      elem: F.id, inv: Array.isArray(r.inv) ? r.inv : [], maxHp, rest: clamp(CRT_num(r.rest, 0), 0, CRT_BANISH_REST * 10),
+      _loadHp: Math.max(0, CRT_num(r.hp, 0))       // final fix: re-clamped by _refreshSoul once 65-magic restored the talents
     };
     this._spirits.push(rec);
     return rec;

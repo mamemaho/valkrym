@@ -175,3 +175,75 @@ Deviations: extra anchors `front` / `bowl`, extra fields `variant` / `runeMateri
 the piece is a scaled copy without shadow proxy, the look returns a frozen no-op handle instead of null.
 
 v4 fix round: `MDL_RIDE.wolf = [0.46, -1.3, 2.0, -0.36]` — knees drawn up; with the old pose the rider's feet hung down to the shadow wolf's paws.
+
+## v5 – Rune magic models (CONTRACT §22.14)
+
+All pure (no scene / G access), no THREE lights, no per-frame allocations in any `update` / pose code, nothing throws on bad input.
+
+- **Scholar** `Models.createVillager('scholar')` (role guard accepts it; `MDL_NPC_LOOK.scholar`): long dark-blue robe (lathe, 18
+  emissive hem runes), hood in robe colour, long white sage beard (`MDL_npcHead` beard type 3, new 6th param `HOOD`), white hair
+  (`hairTex: 'furWhite'`, the default 'hair' texture is orange), bell sleeves with glowing cuff rings, belt + pouch + book with a
+  glowing rune, rune staff in the left hand with a pulsing gem sprite. Radius 0.45, same `update(dt, { talk, … })` as the others.
+  New optional look fields: `hairTex`, `tunicBoost`. ≈ 15 draw calls.
+- **Portal** `Models.createRunePortal()` → `{ group, size {x:5.0, y:5.6, z:6.0}, solids, blockers (4, tag 'portal'), anchors {top,
+  centre, center, front}, update(dt, t, { near, open }), surfaceMaterial, runeMaterials }`. 16-gon 3-step dais (0.25 m, r 3 m),
+  granite pillars at x ±2.05 with blue runes, 18 voussoirs with violet / blue keystone runes front + back, crown, inner glyph rim,
+  rubble. Sealed surface = ShaderMaterial disc (canvas RGB channel texture, rotating spiral, fog-aware), 3 rune-chain bands + hex
+  seal (hidden while `open`), floating runes (one billboarded quad mesh, 12 runes), additive ground decal + halo sprite. `near`
+  livens the swirl / glow, `open` brightens and speeds it up. One invisible `shadowProxy` casts the shadow. ≈ 11 draw calls.
+  `solids` exactly as the contract. `size.z` 6.0 = the dais diameter.
+- **Nameplate** `Models.createNameplate(title, name)` → `{ sprite, setOpacity(a), dispose() }`: 2.2 × 0.55 m canvas sprite, gold
+  serif title, small light name, thin gold rule; depthWrite false, renderOrder 8, fog off. Caller positions the sprite.
+- **Rune staffs** `Models.createRuneStaff('rune_staff_wood' | 'rune_staff_iron')` → `{ group, gemMaterial, glowMaterial, itemId,
+  gems, mid, length, setGlow(k) }`. Wood: ash shaft, 3 prongs, bronze cap, 1 gem; iron: dark wood, iron bands, 4 claws, 2 gems.
+  Gem colour from `RUNE_STAFFS[id].color` if present. Grip at the origin, staff along +Y (≈ 1.15 m).
+  `MDL_makeHeldItem` knows both ids (`MDL_ITEM_TOOL` null, `userData.hold = 'staff'`, `MDL_HOLD.staff`); unknown items with
+  `type 'staff'` → wood look.
+- **Viking**: `setStaff(itemId | null)` — staff diagonally on the back (spine pivot, offset follows the body armour), built once per
+  id and toggled; gem pulses. `castGlow(colorHex, secs)` — glow / spark / rune sprites at the right hand, fading; the back staff's
+  gem flares too. `play('cast', d)` — `MDL_ACT_DUR.cast = 0.55`, `Models.actionImpact.cast = 0.3`: wind-up to 15 %, thrust forward
+  palm-out with a slight lean by 30 %, hold, ease back.
+- **Spirit look** `Models.spiritLook(creatureModel, colorHex = 0x9fffe0)` → `{ update(dt, t, { speed, running }), dispose() }`:
+  translucent (0.6) ghost materials with fresnel rim (onBeforeCompile), cached per species + colour, glowing eyes, aura,
+  paw smoke and wisps; shadows off. Same hex again → same handle; invalid model → frozen no-op handle. `dispose()` restores every
+  material / shadow flag. (Reuses the v4 elemental-look machinery.)
+- **Raven** `Models.createRaven()` → `{ group, update(dt, t, { flap = 1, dive = 0 }), wingspan: 0.9 }`: dark violet-black feathers,
+  glowing blue-white eyes, violet additive wing trail (crossed quads), aura sprite. `flap` scales the wing-beat, `dive` folds the
+  wings and stretches the trail. Model-only: the caller positions and orients the group (+Z = forward). 8 draw calls each.
+- **Ice armour** `Models.iceArmorLook(vikingModel)` → `{ setActive(on), update(dt, t), dispose(), active }`: ice-blue tinted
+  material clones (WeakMap cache; Basic / Sprite / Shader / `userData.mdlKeep` materials untouched), emissive crystal pauldrons,
+  bracers and crown on the rig pivots, aura + 8 sparkles + 4 frost-mist sprites. Parts / sprites are built at the first
+  activation; later toggles allocate nothing. Fade in / out; the tint is restored at the end of the fade-out (and re-applied every
+  0.25 s while active, for gear changed meanwhile). Same model → same handle; invalid → frozen no-op.
+  **Self-driving fallback**: when nobody calls `update()` (65-magic stops calling it once the avatar ends), the aura sprite's
+  onBeforeRender steps the look with the real frame time, so the fade-out + material restore always completes.
+
+Verified in-game (scratch scenario, deleted): portal / scholar / nameplate / staff / cast / spirit wolves / ravens / ice armour by
+day and night; ice on → off restores all materials (0 left tinted); spirit dispose leaves no ghost materials; no console output
+from 30-models.
+
+Deviations: portal `size.z` 6.0 and extra anchors `center` / `front`, extra fields `surfaceMaterial` / `runeMaterials` (fix pass: → `runeGlow`); staff handle
+extras (`glowMaterial`, `itemId`, `gems`, `mid`, `length`, `setGlow`); `nameplate.dispose()`; raven `wingspan`; ice `active` getter;
+look factories return frozen no-op handles instead of null; `MDL_npcHead` gained a `HOOD` colour param.
+
+### v5 fix pass — village draw-call diet (§19.6 / §22.19 budget)
+Measured with g11 (whole outpost in view, shadow pass incl.): the village cost 195 calls (v4 build: 165, budget 140 + 12); portal +
+scholar + nameplate alone 30. Now **146** in total and **11** for the v5 objects (portal 5, scholar 5, nameplate 1). How:
+- `MDL_geoEntry(key, build, ox, oy, oz)` = the cached merged part (MDL_mesh builds on it).
+- `MDL_collapse(parts, { keep, alias, flatInto, glow, skin })` folds the material groups of one or more parts into *families*:
+  materials whose base texture is in `keep` share ONE vertex-coloured Lambert with that texture (tint → vertex colour; `alias`
+  shows one texture through another with the tone preserved, e.g. rock → stone); everything else becomes ONE untextured
+  vertex-coloured Lambert (colour × average texel of its texture, `MDL_texAvg`, read once per texture), or joins `flatInto`'s
+  family. Emissive materials glow through the per-vertex attribute `mdlGlow` (rgb, a = pulse class 0 static / 1..3 → uniform
+  `mdlK.xyz`, `MDL_glowCompile` via onBeforeCompile on the Lambert). `MDL_glowMat(fam, k)` builds the family material.
+- **Villagers** (all five roles): the five rigid parts are ONE `SkinnedMesh` (bones = the old pivots body / spine / neck / shR /
+  elR, weight 1, bind pose = rest pose) — `update()` is unchanged. Families: scholar cloth + skin + details (beard, staff, belt, book
+  and the rune glow, pulse = `mdlK.x`); the others cloth + skin + hair / fur + details. Geometry + materials cached per role
+  (`'npc:<role>:skinned'`), bounding sphere padded 0.6 m (no per-frame recompute). Still one shadow proxy per villager.
+- **Portal**: stone ring + all glowing runes + the rune chains are ONE skinned mesh (bone 0 stone, bone 1 the chains, pivot at the
+  ring centre; opening scales that bone, hiding = scale ≈ 0). Rune glow intensities live in `portal.runeGlow` (Vector3: x violet,
+  y blue, z chains) — **replaces `runeMaterials`**. Floating runes + ground rune circle + halo are ONE quad mesh on a shared atlas
+  (`MDL_portalFxAtlas`, 512²) with a small premultiplied ShaderMaterial (custom blend ONE / ONE_MINUS_SRC_ALPHA): the rune glyphs
+  cover what lies behind them (violet / blue, never white arrows against the day sky), circle + halo stay additive.
+- Floating runes alternate violet / blue and orbit closer to the ring (y radius 2.42, z ±0.5).
+Not touched: the altar (32 calls, v4) — a further ≈ 20 could be saved there the same way if the budget gets tight again.

@@ -30,3 +30,44 @@
   resolves to `rune_altar` via its piece.
 - Coverage verified in a harness with 00-core: every ITEMS / BUILD_PIECES / SKILLS / CREATURE_DEFS key and every `ELEMENTALS[sp].icon`
   resolves to a real icon (no pouch fallback); every icon parses as SVG.
+
+## v5 (CONTRACT §22.17) — Runenmagie
+- New icons (all flat SVG, no defs/ids/filters/gradients; keep ≥ 1 unit padding — pixel-tested at 192 px):
+  - **Spells** = square rune tiles in their element colours (lightning navy/gold with `#ffe27a`/`#cfe8ff` glyphs, frost
+    `#8fd8ff` on deep blue, nature `#9fffb0` on dark green, ravens `#b9a8ff` on violet): `spell_bolt` (bolt), `spell_chain` (bolt
+    jumping between three struck foes), `spell_nova` (shock rings + radial sparks around a small bolt), `spell_storm` (dark cloud,
+    three bolts, rain), `spell_lance` (ice spear with frost trail), `spell_shield` (faceted ice hexagon with algiz rune),
+    `spell_blizzard` (pale cloud, wind, ice shards, snowflakes), `spell_avatar` (ice-crowned helm with glowing eyes, icicle beard),
+    `spell_heal` (glowing plus over two cupped leaves), `spell_thorns` (thorn ring around a heart), `spell_wolves` (two spectral
+    wolf heads), `spell_ravens` (raven with violet trail). `superconduct` = violet tile with crossed ice lance + bolt and a white burst.
+  - **Talent passives** = round iron discs with gold rivets and one bold glyph each (element-neutral, they appear in several trees):
+    `tal_power` sword + rising chevrons, `tal_crit` crosshair with red diamond, `tal_mana` mana crystal + gold plus badge,
+    `tal_regen` crystal inside two circling arrows, `tal_cd` hourglass, `tal_range` arrow flying to a target, `tal_stun` handcuffs
+    with dizzy stars, `tal_armor` heater shield with algiz, `tal_burst` explosion star, `tal_heal` heart with plus, `tal_soul` teal
+    spirit flame with a paw, `tal_summon` spectral wolf head with a rank chevron, `tal_thorns` thorny branch with a blood drop.
+    All 13 verified distinct at 36 px (and still distinguishable at 24 px).
+  - **Trees** = bronze badges (like `village`): `tree_thunder` Mjölnir with bolts, `tree_frost` ice-crystal cluster on snow,
+    `tree_spirit` tree of life.
+  - `rune_magic` (tab: rune staff with violet orb + gold/blue/green runes), `mana` (ultramarine crystal — deliberately not a drop,
+    so it never reads as thirst), `buff_mana` (bronze buff medallion with crystal + flow lines), `scholar` (navy trade sign with
+    open rune book, rising rune, quill), `portal` (stone ring on a dais, violet/blue swirl, sealed by two crossed chains, glowing
+    keystones), dungeons on a common mound: `dungeon_draugr` (grassy barrow, stone doorway, helmeted skull with green eyes),
+    `dungeon_niflheim` (snow-capped ice rock, icicle mouth, blue glow), `dungeon_muspelheim` (basalt with lava veins, fiery mouth).
+  - Items: `rune_staff_wood` (ash staff, bronze claw, one blue gem), `rune_staff_iron` (dark haft, iron bands, forked head, two
+    gems), `rune_thunder` / `rune_frost` / `rune_soul` (tumbled stones tinted per element with sowilo / hagalaz / algiz glowing in
+    `#ffd35a` / `#7fd0ff` / `#8fdc7a`), `rune_tome` (thick violet folio, gold corners, glowing rune seal, clasp — unlike the
+    brown `save_slot` book), `mana_mead` (round glass flask with glowing blue mead and a rune tag — unlike the mug/horn meads).
+- Resolution extras (`ICO_resolve`, all guarded with `typeof`): a `TALENTS` id resolves to its `icon` (actives → their spell's
+  icon), a `SPELLS` id → its `icon`, a `MAGIC_TREES` / `RUNE_DUNGEONS` id → its `icon`; checked AFTER the alias table, so the v4
+  aliases `thunder` → elem_thunder, `frost` → cold, `spirit` → summon and `shield` → round_shield keep their meaning (use the
+  table `icon` fields for tree / spell icons).
+- New aliases: `magic/magie/runenmagie/talent(s)` → rune_magic, `mp` → mana, `npc_scholar/gelehrter/runengelehrter/eyvind` →
+  scholar, `runenportal/rune_portal/dungeons` → portal, dungeon ids → dungeon_*, `tree_nature` → tree_spirit, `tome/foliant` →
+  rune_tome, `staff/runenstab` → rune_staff_wood, `runenfluss/mana_buff` → buff_mana, `supraleiter` → superconduct, bare spell
+  names (`bolt`, `chain`, `nova`, `storm`, `lance`, `blizzard`, `avatar`, `heal`, `thorns`, `wolves`, `ravens`, `frostschild`) →
+  spell_*, and `buff_shield/thorns/avatar/ravens/wolves/storm/blizzard` → spell_* (safety net for the UI's `'buff_' + id`
+  fallback when `activeEffects()` entries are shown as buff badges).
+- Coverage verified in a harness with the v5 core: every ITEMS / BUILD_PIECES / SKILLS / CREATURE_DEFS / ENGRAMS key, every
+  `ELEMENTALS[sp].icon`, `TALENTS[id].icon` (and every talent id), `SPELLS[id].icon` (and every spell id), `MAGIC_TREES[i].icon`,
+  `RUNE_DUNGEONS[i].icon` (and ids) resolve to a real icon, never the pouch; core's passive mapping equals §22.3; every icon
+  parses as SVG; a cached call ≈ 0.1 µs.

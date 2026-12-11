@@ -118,6 +118,18 @@ const WLD_VGAP = 0.139;                   // half opening of the ring at a gate 
 const WLD_ALTAR = { lx: -4.5, lz: 14.5, rot: 2.84, r: 2.2, reach2: 12.6, flare: 3, near2: 144 };
 // v4 (CONTRACT §21.4): fast-travel spot on the main road inside the land gate (relative to the square).
 const WLD_VTRAVEL = { lx: 16, lz: -3.2 };
+// v5 (CONTRACT §22.13): the sealed rune portal and the Runen-Gelehrter in the NE yard between the bench, the smithy and the
+// road from the land gate (relative to the square). Portal front (+Z local) faces the quest stone; the scholar stands
+// BESIDE the arch (portal-local (+3.0, +1.2)) and faces the stone too. `reach2`/`dy`: scholar prompt (like a villager);
+// `lz0/lz1/lx`: portal prompt box in portal-local metres; `bias`: dist = d − bias; `near2`: animation „near“ (14 m).
+const WLD_PORTAL = { lx: 12, lz: -8, yaw: -0.983, r: 2.6, w: 4.0, lz0: 0.3, lz1: 4.2, lxMax: 2.2, dy: 2, bias: 1.8, near2: 196 };
+const WLD_PORTAL_SOLIDS = [{ x: -2.0, z: 0, r: 0.6 }, { x: 2.0, z: 0, r: 0.6 }, { x: 0, z: 0, r: 1.3 }];
+const WLD_SCHOLAR = { lx: 12.7, lz: -4.8, yaw: -1.206, r: 0.45, reach2: 9.3, dy: 1.6, plateY: 2.45, plateNear: 24, plateFar: 30 };
+// v5 treasure chests: refill after 2 days, rune guards rise when the player comes within 30 m of an unopened chest
+const WLD_CHEST_REFILL = 2;
+const WLD_CHEST_GUARD_R2 = 900;
+const WLD_CHEST_LOCK_R = 30;              // final fix: living guards within 30 m of their chest keep it shut (lure them away or slay them)
+const WLD_SOCKET_RUNES = ['rune_thunder', 'rune_frost', 'rune_soul'];
 // Terrain shaping switch: off while the v1 placement code runs (node ids / rng sequences stay bit-identical).
 const WLD_vil = { on: false };
 // Walkable decks of the harbour: bounding box + flat septuples (x0, x1, z0, z1, yA, yB, axis) — axis 0: yA at z0 → yB at
@@ -374,6 +386,7 @@ const WLD_VSTAIRS = { x0: 2.5, x1: 3.86, z0: 11.52, z1: 16.22, zLanding: 14.52, 
 const WLD_NOSTATE = Object.freeze({});
 const WLD_OPEN = Object.freeze({ open: true });
 const WLD_SHUT = Object.freeze({ open: false });
+const WLD_noop = () => {};
 const WLD_NPC_ROLE = { smith: 'Waffenschmied', stable: 'Stallmeister', inn: 'Tavernenwirt', captain: 'Kapitän' };
 // What a villager says while his menu is not available (UI module missing / not ready).
 const WLD_NPC_LINES = {
@@ -501,6 +514,13 @@ function WLD_vilGroundTexture(S, pcx, pcz, half) {
     if (S.altar) {
       blob(S.altar.x, S.altar.z, 3.6, 0.42);
       path([...L(S.altar, 0, 9.8), ...L(S.altar, 0, 6.2), ...L(S.altar, 0, 2.6)], 1.9, 0.62);
+    }
+    // v5: the rune portal — a worn blob under its dais, a footpath from its front to the stone ring, a trodden spot
+    // where the Runen-Gelehrter stands
+    if (S.portal) {
+      blob(S.portal.x, S.portal.z, 4.2, 0.4);
+      path([...L(S.portal, 0, 3.2), ...L(S.portal, -0.3, 6.0), ...L(S.portal, 0, 8.9)], 1.8, 0.6);
+      if (S.scholar) blob(S.scholar.x, S.scholar.z, 1.6, 0.32);
     }
     // grass creeping back in, pebbles and darker damp patches
     ctx.globalCompositeOperation = 'destination-out';
@@ -1276,6 +1296,13 @@ class WorldGenerator {
     this._actAltar = () => this._useAltar();
     this._altarState = { flare: 0, near: false };
     this._onRitual = (p) => this._ritualFlare(p);
+    // v5 (§22.13): scholar + rune portal — pre-bound actions, reused animation state, nameplate fade, chest guards switch
+    this._actScholar = () => this._useScholar();
+    this._actPortal = () => this._usePortal();
+    this._portalState = { near: false, open: false };
+    this._portalPos = new THREE.Vector3();
+    this._plateA = -1;                    // last nameplate opacity handed to setOpacity (−1 = never)
+    this.chestGuards = true;              // runtime flag (tests switch it off); not saved
     this._npcLabel = {};
     this._vsite = null;                   // site table of the outpost (pure layout)
     this._vil = null;                     // its scene objects (init)
@@ -2721,6 +2748,7 @@ class WorldGenerator {
         dead[i] = dead[dead.length - 1];
         dead.pop();
       }
+      this._tickTreasures();
     }
     // hit wobble
     const sh = this._shakes;
@@ -3366,6 +3394,27 @@ class WorldGenerator {
           if (d < bestD) { bestD = d; kind = 8; }
         }
       }
+      // v5 Runen-Gelehrter: like a villager (3.05 m, |Δy| ≤ 1.6)
+      const sc = V.scholar;
+      if (sc) {
+        const sx = sc.x - px, sz = sc.z - pz, s2 = sx * sx + sz * sz;
+        if (s2 <= WLD_SCHOLAR.reach2 && pos.y - sc.y <= WLD_SCHOLAR.dy && sc.y - pos.y <= WLD_SCHOLAR.dy) {
+          // final fix: within 1.6 m Eyvind always wins (the portal's front box reaches past him: E opened the dungeon tab)
+          const d = s2 < 2.56 ? 0 : Math.max(0, Math.sqrt(s2) - WLD_SCHOLAR.r);
+          if (d < bestD) { bestD = d; kind = 9; }
+        }
+      }
+      // v5 rune portal: only from its front (portal-local box lz ∈ (0.3, 4.2), |lx| ≤ 2.2)
+      const po = V.portal;
+      if (po) {
+        const ox = px - po.x, oz = pz - po.z, c = Math.cos(po.yaw), s = Math.sin(po.yaw);
+        const lx = ox * c - oz * s, lz = ox * s + oz * c;
+        if (lz > WLD_PORTAL.lz0 && lz < WLD_PORTAL.lz1 && lx <= WLD_PORTAL.lxMax && lx >= -WLD_PORTAL.lxMax &&
+            pos.y - po.y <= WLD_PORTAL.dy && po.y - pos.y <= WLD_PORTAL.dy) {
+          const d = Math.max(0, Math.sqrt(ox * ox + oz * oz) - WLD_PORTAL.bias);
+          if (d < bestD) { bestD = d; kind = 10; }
+        }
+      }
     }
     // A chest stands right beside its runestone: while that stone is unread and in reach, the chest scores 0.9 m worse,
     // so standing at the stone reads it and only stepping up to the chest itself opens the chest.
@@ -3412,6 +3461,8 @@ class WorldGenerator {
       out.label = c && typeof c.questsReady === 'function' && c.questsReady() > 0 ? '[E] Queststein – Belohnung abholen' : '[E] Queststein';
       out.action = this._actStone;
     } else if (kind === 8) { out.label = '[E] Runen-Opferaltar – Seelen-Ritual'; out.action = this._actAltar; }
+    else if (kind === 9) { out.label = '[E] Eyvind Runenseher – Runen-Gelehrter'; out.action = this._actScholar; }
+    else if (kind === 10) { out.label = '[E] Runenportal – Runen-Dungeons'; out.action = this._actPortal; }
     else { out.label = '[E] Schatztruhe öffnen'; out.action = this._actChest; }
     return out;
   }
@@ -3502,6 +3553,8 @@ class WorldGenerator {
     S.gateSea = { x: cx, z: cz + R, rot: 0 };
     S.stone = { x: cx, z: cz, rot: 0.87 };               // rune face towards the road between the two gates
     S.altar = { x: cx + WLD_ALTAR.lx, z: cz + WLD_ALTAR.lz, rot: WLD_ALTAR.rot };   // v4 rune altar, front → quest stone
+    S.portal = { x: cx + WLD_PORTAL.lx, z: cz + WLD_PORTAL.lz, rot: WLD_PORTAL.yaw };   // v5 rune portal, front → quest stone
+    S.scholar = { x: cx + WLD_SCHOLAR.lx, z: cz + WLD_SCHOLAR.lz, rot: WLD_SCHOLAR.yaw };
     // pier: starts where the beach ramp meets the deck height and runs straight south
     let zr = cz + R + 5;
     while (zr < cz + R + 40 && WLD_terrain(cx, zr) > DECK + 0.05) zr += 0.25;
@@ -3547,8 +3600,12 @@ class WorldGenerator {
       // v4 (§21.5): the rune altar (centre on the plateau, yaw of its front, footprint radius) — not a fire
       altar: { x: S.altar.x, y: Y, z: S.altar.z, yaw: S.altar.rot, r: WLD_ALTAR.r },
       // v4 (§21.4): fast-travel landing on the main road inside the land gate, facing the quest stone
-      travel: { x: cx + WLD_VTRAVEL.lx, z: cz + WLD_VTRAVEL.lz, yaw: Math.atan2(-WLD_VTRAVEL.lx, -WLD_VTRAVEL.lz) }
+      travel: { x: cx + WLD_VTRAVEL.lx, z: cz + WLD_VTRAVEL.lz, yaw: Math.atan2(-WLD_VTRAVEL.lx, -WLD_VTRAVEL.lz) },
+      // v5 (§22.13): the sealed rune portal (front faces the quest stone) and the Runen-Gelehrter beside it — NOT in `npcs`
+      portal: { x: S.portal.x, y: Y, z: S.portal.z, yaw: WLD_PORTAL.yaw, r: WLD_PORTAL.r, w: WLD_PORTAL.w },
+      scholar: { id: 'scholar', name: 'Eyvind Runenseher', title: 'Runen-Gelehrter', x: S.scholar.x, y: Y, z: S.scholar.z, yaw: WLD_SCHOLAR.yaw }
     };
+    this._portalPos.set(S.portal.x, Y + 2.0, S.portal.z);
     this._npcLabel = {};
     for (const n of npcs) this._npcLabel[n.id] = '[E] ' + n.name + ' – ' + n.title;
   }
@@ -3680,11 +3737,22 @@ class WorldGenerator {
         break;
       }
       T.push({
-        id: rs.id, pos: new THREE.Vector3(bx, WLD_terrain(bx, bz), bz), opened: false,
+        id: rs.id, pos: new THREE.Vector3(bx, WLD_terrain(bx, bz), bz), opened: false, openedDay: -1, _guarded: false,
         _rot: Math.atan2(rs.pos.x - bx, rs.pos.z - bz), _prop: null, _anim: 0
       });
       this._addSolid(bx, bz, 0.5);
     }
+  }
+
+  // v5: the rune portal's collision circles (posts + the sealed surface, §22.13) in world space → count added
+  _vilPortalSolids() {
+    const sp = this._vsite && this._vsite.portal;
+    if (!sp) return 0;
+    for (let i = 0; i < WLD_PORTAL_SOLIDS.length; i++) {
+      const o = WLD_PORTAL_SOLIDS[i], p = WLD_toWorld(sp, o.x, o.z);
+      this._addSolid(p.x, p.z, o.r);
+    }
+    return WLD_PORTAL_SOLIDS.length;
   }
 
   // ── construction ───────────────────────────────────────────────────────────────────────────
@@ -3693,13 +3761,15 @@ class WorldGenerator {
     const root = new THREE.Group();
     root.name = 'village';
     this.group.add(root);
-    const vil = this._vil = { group: root, anim: [], ships: [], npcs: [], stone: null, stoneState: { ready: false }, altar: null, poll: 0, stats: {} };
+    const vil = this._vil = { group: root, anim: [], ships: [], npcs: [], stone: null, stoneState: { ready: false }, altar: null, portal: null, plate: null, poll: 0, stats: {} };
     const M = typeof Models !== 'undefined' && Models && typeof Models.createVillageProp === 'function' ? Models : null;
     if (!M) {
       // isolated harness without the model fragment: the outpost is logic only (villagers and stone stay solid)
       for (const n of V.npcs) this._addSolid(n.x, n.z, 0.45);
       this._addSolid(V.questStone.x, V.questStone.z, 1.5);
       this._addSolid(V.altar.x, V.altar.z, 2.0);
+      this._vilPortalSolids();
+      this._addSolid(V.scholar.x, V.scholar.z, WLD_SCHOLAR.r);
       for (const sh of S.ships) sh.walk = false;
       this._vilDecks(null);
       return;
@@ -3774,6 +3844,24 @@ class WorldGenerator {
       }
       if (altar && Array.isArray(altar.solids) && altar.solids.length) solid(altar.solids, sa);
       else { this._addSolid(sa.x, sa.z, 2.0); nSolid++; }
+    }
+
+    // v5 rune portal (§22.13): rotating rune disc / floating runes animated by the world → its own object, never merged.
+    // Solids are the contract's fixed set (posts + the sealed surface), so the no-Models branch collides identically.
+    {
+      let portal = null;
+      try {
+        if (typeof M.createRunePortal === 'function') portal = M.createRunePortal();
+      } catch (e) { portal = null; }
+      const sp = S.portal;
+      if (portal && portal.group) {
+        portal.group.position.set(sp.x, Y, sp.z);
+        portal.group.rotation.y = sp.rot;
+        root.add(portal.group);
+        if (Array.isArray(portal.blockers)) block(portal.blockers, sp, Y);
+        vil.portal = portal;
+      }
+      nSolid += this._vilPortalSolids();
     }
 
     // flames that are props of their own (the hearth and the forge belong to their houses)
@@ -3885,6 +3973,36 @@ class WorldGenerator {
         rec.impact = m.hammerImpact > 0 && m.hammerImpact < 1 ? m.hammerImpact : 0.72;
       }
       vil.npcs.push(rec);
+    }
+
+    // v5 Runen-Gelehrter (§22.13): a villager record of its own (village.npcs stays the four traders) so the shared
+    // turn-to-the-player / talk animation runs; a nameplate floats above him while the player is within 30 m.
+    {
+      const n = V.scholar;
+      this._addSolid(n.x, n.z, WLD_SCHOLAR.r);
+      nSolid++;
+      let m = null;
+      try { m = M.createVillager('scholar'); } catch (e) { m = null; }
+      // (a model fragment that cannot build the scholar yet: a plain villager stands there, never an invisible solid)
+      if (!m || !m.group) { try { m = M.createVillager('inn'); } catch (e) { m = null; } }
+      if (m && m.group) {
+        m.group.position.set(n.x, n.y, n.z);
+        m.group.rotation.y = n.yaw;
+        root.add(m.group);
+        if (typeof m.update !== 'function') m.update = WLD_noop;
+        vil.npcs.push({ data: n, model: m, yaw: n.yaw, state: { talk: false, hammer: 0 }, ham: 0, blows: 0, rest: 1.2, snd: null });
+      }
+      let plate = null;
+      try {
+        if (typeof M.createNameplate === 'function') plate = M.createNameplate('Runen-Gelehrter', 'Eyvind Runenseher');
+      } catch (e) { plate = null; }
+      if (plate && plate.sprite) {
+        plate.sprite.position.set(n.x, n.y + WLD_SCHOLAR.plateY, n.z);
+        plate.sprite.visible = false;
+        root.add(plate.sprite);
+        vil.plate = plate;
+        this._plateA = -1;
+      }
     }
 
     // everything that never moves becomes one mesh per material; animated parts stay with their props
@@ -4065,6 +4183,13 @@ class WorldGenerator {
         if (pp) { const dx = pp.x - a.x, dz = pp.z - a.z; as.near = dx * dx + dz * dz < WLD_ALTAR.near2; } else as.near = false;
         vil.altar.update(dt, t, as);
       }
+      // v5 rune portal: swirling sealed disc / floating runes, livelier with the player within 14 m
+      if (vil.portal && typeof vil.portal.update === 'function') {
+        const po = this.village.portal, pl = G.player, pp = pl && pl.pos, ps = this._portalState;
+        if (pp) { const dx = pp.x - po.x, dz = pp.z - po.z; ps.near = dx * dx + dz * dz < WLD_PORTAL.near2; } else ps.near = false;
+        ps.open = false;
+        vil.portal.update(dt, t, ps);
+      }
       // ships ride the swell: a few centimetres only, the walkable deck height stays what getHeight() says
       for (let i = 0; i < vil.ships.length; i++) {
         const s = vil.ships[i], g = s.prop.group;
@@ -4106,6 +4231,20 @@ class WorldGenerator {
           st.hammer = n.ham;
         }
         if (show) n.model.update(dt, st);
+      }
+    }
+    // v5 nameplate above the Runen-Gelehrter: full within 24 m of the player, fading out to 30 m, hidden beyond
+    if (vil.plate) {
+      const sc = this.village.scholar, pl = G.player, pp = pl && pl.pos;
+      const qx = (pp ? pp.x : fx) - sc.x, qz = (pp ? pp.z : fz) - sc.z, q = Math.sqrt(qx * qx + qz * qz);
+      const near = WLD_SCHOLAR.plateNear, far = WLD_SCHOLAR.plateFar;
+      let a = !vis || !(q < far) ? 0 : (q <= near ? 1 : (far - q) / (far - near));
+      a = Math.round(a * 50) / 50;                                  // DOM-free, but no need to touch the material every frame
+      if (a !== this._plateA) {
+        this._plateA = a;
+        const sp = vil.plate.sprite;
+        if (sp) sp.visible = a > 0;
+        if (a > 0 && typeof vil.plate.setOpacity === 'function') vil.plate.setOpacity(a);
       }
     }
     // treasure chests: shown near the camera, the lid animates for a few seconds after opening
@@ -4204,6 +4343,23 @@ class WorldGenerator {
     return false;
   }
 
+  // v5 (§22.13): the Runen-Gelehrter opens his dialog on the „Umskillen“ tab
+  _useScholar() {
+    const ui = G.ui;
+    if (ui && typeof ui.openScholar === 'function') { ui.openScholar('respec'); return true; }
+    this._notify('Eyvind Runenseher: „Die Runen sprechen zu jenen, die zuhören. Komm wieder, wenn sie zu dir sprechen.“', 'info');
+    return false;
+  }
+
+  // v5 (§22.13): the sealed rune portal opens the scholar dialog on the dungeon tab and hums
+  _usePortal() {
+    const ui = G.ui;
+    this._sound('portal_hum', this._portalPos);
+    if (ui && typeof ui.openScholar === 'function') { ui.openScholar('dungeons'); return true; }
+    this._notify('Das Runenportal ist versiegelt – Portal-Schlüssel wird geschmiedet.', 'info');
+    return false;
+  }
+
   // 'ritualDone' { creature, elem, x, z }: a ritual at (within 3 m of) the village altar makes it flare up for 3 s
   _ritualFlare(p) {
     const a = this.village && this.village.altar;
@@ -4213,6 +4369,41 @@ class WorldGenerator {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     const dx = x - a.x, dz = z - a.z;
     if (dx * dx + dz * dz <= 9) this._altarState.flare = 1;
+  }
+
+  // v5 (§22.13), slow world tick (every 0.5 s): an opened chest closes again (refilled) two days after it was opened;
+  // an unopened chest raises its rune guards (50-creatures spawnGuards) once when the player comes within 30 m.
+  _tickTreasures() {
+    const T = this.treasures;
+    if (!T.length) return;
+    const pl = G.player, pp = pl && pl.pos && !pl.dead ? pl.pos : null;
+    const CR = G.creatures, started = !G.state || G.state.started;
+    const guards = this.chestGuards && started && pp && CR && typeof CR.spawnGuards === 'function';
+    for (let i = 0; i < T.length; i++) {
+      const c = T[i];
+      if (c.opened) {
+        if (!(c.openedDay >= 0)) c.openedDay = this.day;           // opened from outside (tests): count from today
+        if (this.day >= c.openedDay + WLD_CHEST_REFILL) {
+          c.opened = false;
+          c._guarded = false;
+          c._anim = 4.5;                                             // the lid swings shut (animated in _updateVillage)
+        }
+        continue;
+      }
+      if (!guards || c._guarded) continue;
+      const dx = pp.x - c.pos.x, dz = pp.z - c.pos.z;
+      if (dx * dx + dz * dz > WLD_CHEST_GUARD_R2) continue;
+      c._guarded = true;
+      // final fix: the guards of the last fill still stand there → no second pack (they used to pile up with each refill)
+      if (this._chestGuardsAlive(c, Infinity) > 0) continue;
+      const craft = G.craft, lvl = craft && Number.isFinite(craft.level) ? craft.level : 1;
+      let got = null;
+      try {
+        got = CR.spawnGuards(c.pos.x, c.pos.z, { kind: lvl < 6 || i % 2 === 0 ? 'wolves' : 'bear', n: lvl >= 20 ? 3 : 2, level: clamp(lvl, 2, 40) });
+      } catch (e) { got = null; }
+      c._guards = Array.isArray(got) ? got.slice() : null;
+      if (Array.isArray(got) && got.length) this._notify('Runenwächter erheben sich, um die Truhe zu schützen!', 'warn');
+    }
   }
 
   // Loot roll of a treasure chest: silver always, with luck pelts, iron, mead, rarely a gold coin.
@@ -4236,8 +4427,31 @@ class WorldGenerator {
     return free >= 0;
   }
 
+  // final fix: living, conscious, still wild guards of chest c within `r` m of it (Infinity = anywhere); prunes the list
+  _chestGuardsAlive(c, r) {
+    const L = c && c._guards;
+    if (!Array.isArray(L) || !L.length) return 0;
+    const list = G.creatures && Array.isArray(G.creatures.list) ? G.creatures.list : null;
+    let n = 0;
+    for (let i = L.length - 1; i >= 0; i--) {
+      const g = L[i];
+      // (removed from the world — despawn, load — counts as gone even if the object still reads alive)
+      if (!g || g.alive === false || g.state === 'dead' || g.tamed || !g.pos || (list && list.indexOf(g) < 0)) { L.splice(i, 1); continue; }
+      if (g.state === 'unconscious') continue;
+      const dx = g.pos.x - c.pos.x, dz = g.pos.z - c.pos.z;
+      if (dx * dx + dz * dz <= r * r) n++;
+    }
+    return n;
+  }
+
   _openTreasure(c) {
     if (!c || c.opened || !G.inv) return false;
+    // final fix: „bewachte“ chests — while its rune guards stand within 30 m, the chest stays shut
+    if (this._chestGuardsAlive(c, WLD_CHEST_LOCK_R) > 0) {
+      this._notify('Die Runenwächter lassen dich nicht an die Truhe!', 'warn');
+      this._sound('error');
+      return false;
+    }
     const r = Math.random, loot = this._tmpDrops;
     loot.length = 0;
     this._push(loot, 'hacksilver', 25 + Math.floor(r() * 46));
@@ -4248,6 +4462,10 @@ class WorldGenerator {
     if (mead < 0.2) this._push(loot, 'heal_mead', r() < 0.4 ? 2 : 1);
     else if (mead < 0.3) this._push(loot, 'berserker_mead', 1);
     if (r() < 0.08) this._push(loot, 'gold_coin', 1);
+    // v5 (§22.13): rune magic loot — a rank tome, a socket rune, Mana-Met (each roll always taken, the item only if known)
+    if (r() < 0.25 && ITEMS.rune_tome) this._push(loot, 'rune_tome', 1);
+    if (r() < 0.20) { const id = WLD_SOCKET_RUNES[Math.min(2, Math.floor(r() * 3))]; if (ITEMS[id]) this._push(loot, id, 1); }
+    if (r() < 0.15 && ITEMS.mana_mead) this._push(loot, 'mana_mead', 1);
     // Nothing is handed out unless every item fits: a chest opened with a full bag would lose the rest for good.
     if (!this._lootFits(loot)) {
       this._notify('Dein Gepäck ist voll – schaffe erst Platz, bevor du die Truhe öffnest.', 'warn');
@@ -4255,6 +4473,7 @@ class WorldGenerator {
       return false;
     }
     c.opened = true;
+    c.openedDay = this.day;
     c._anim = 4.5;
     let text = '', left = false;
     for (let i = 0; i < loot.length; i++) {
@@ -4285,9 +4504,14 @@ class WorldGenerator {
       if (!n.alive) dead.push(n.id, Math.max(0, Math.round(n.respawnAt - this.clock)));
       else if (!n.fruit) fruit.push(n.id, Math.max(0, Math.round(n.fruitAt - this.clock)));
     }
-    const treasures = [];
-    for (let i = 0; i < this.treasures.length; i++) if (this.treasures[i].opened) treasures.push(this.treasures[i].id);
-    return { time: this.time, day: this.day, runes, dead, fruit, treasures };
+    const treasures = [], treasureDay = [];
+    for (let i = 0; i < this.treasures.length; i++) {
+      const c = this.treasures[i];
+      if (!c.opened) continue;
+      treasures.push(c.id);
+      treasureDay.push(c.id, c.openedDay >= 0 ? c.openedDay : this.day);    // v5: refill bookkeeping
+    }
+    return { time: this.time, day: this.day, runes, dead, fruit, treasures, treasureDay };
   }
 
   deserialize(d) {
@@ -4305,8 +4529,9 @@ class WorldGenerator {
     this._shakes.length = 0;
     for (let i = 0; i < this._falls.length; i++) { this._falls[i].active = false; this._falls[i].mesh.visible = false; }
     for (let i = 0; i < this.runestones.length; i++) this.runestones[i].read = false;
-    for (let i = 0; i < this.treasures.length; i++) this.treasures[i].opened = false;
+    for (let i = 0; i < this.treasures.length; i++) { const c = this.treasures[i]; c.opened = false; c.openedDay = -1; c._guarded = false; }
     this._altarState.flare = 0;
+    this._plateA = -1;
     for (let i = 0; i < this.nodes.length; i++) { const n = this.nodes[i]; if (n.hp !== n.maxHp) { n.hp = n.maxHp; n._acc = 0; n._acc2 = 0; } }
     this.time = 0.30; this.day = 1;
     if (d && typeof d === 'object') {
@@ -4317,7 +4542,18 @@ class WorldGenerator {
       }
       if (Array.isArray(d.treasures)) {
         for (let i = 0; i < d.treasures.length; i++) {
-          for (let k = 0; k < this.treasures.length; k++) if (this.treasures[k].id === d.treasures[i]) this.treasures[k].opened = true;
+          for (let k = 0; k < this.treasures.length; k++) if (this.treasures[k].id === d.treasures[i]) { this.treasures[k].opened = true; this.treasures[k].openedDay = this.day; }
+        }
+      }
+      // v5: day each chest was opened (flat id, day pairs); a missing / bad day keeps the current day (refill in 2 days)
+      if (Array.isArray(d.treasureDay)) {
+        for (let i = 0; i + 1 < d.treasureDay.length; i += 2) {
+          const day = d.treasureDay[i + 1];
+          if (!Number.isFinite(day)) continue;
+          for (let k = 0; k < this.treasures.length; k++) {
+            const c = this.treasures[k];
+            if (c.id === d.treasureDay[i] && c.opened) c.openedDay = Math.min(this.day, Math.max(0, Math.floor(day)));
+          }
         }
       }
       if (this.ready && Array.isArray(d.dead)) {

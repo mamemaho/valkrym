@@ -236,3 +236,85 @@ v4 final fix round:
 - Strict slots: `loadSlot(i)` (all i) and `load({ slot > 0 })` run `SaveFormat.validate` (`LOOP_strictReason`); a failure notifies
   „Slot 2 ist beschädigt: <reason>“ (warn) and returns false — nothing applied, autosave untouched. `slotInfo(i)` adds `bad: <reason>` to the
   summary of such a slot. „Saga fortsetzen“ (`load()` slot 0) keeps the lenient check.
+
+## v5 – Runenmagie: wiring, save, debug (contract §22.18, §22.19)
+
+Delivered in `99-loop.js` (new private names `LOOP_*` only: `LOOP_OPTIONAL`, `LOOP_tpFront`, `LOOP_TARGET_TRY`). Autosave, slots,
+undo copy, export / import, settings, `beforeunload` / `pagehide` / `visibilitychange` are unchanged.
+- **Bootstrap:** `G.magic = new RuneMagicSystem()` right after `G.combat`, in its own try/catch and only when
+  `typeof RuneMagicSystem === 'function'`. `LOOP_INIT_STEPS` has `['magic', 'Die Runen der Magie erwachen …']` after `combat`;
+  `LOOP_INIT_LABEL.magic = 'Runenmagie'`.
+- **Frame order:** `player, craft, creatures, boats, combat, magic, building, world, audio, ui, minimap` (magic is left out when it has no
+  `update`, or when `G.magic` is null).
+- **Save:** `LOOP_SAVE_KEYS` and `LOOP_LOAD_ORDER` both end with `'magic'` (after `minimap`). Magic loads last, so craft level, player and
+  creatures already exist. With no magic system the save writes `magic: null`, which `SaveFormat` accepts (§21.15). An old save without the
+  section calls `G.magic.deserialize(undefined)`, which gives a fresh state. tests/s7.js + s7.body.js line 77 list `'magic'`.
+- **`G.debug` (v5):**
+  - `mage(level = 40)` → `G.magic` | null: levels up to `level` and never down (`debug.levelUp`). If no iron staff is equipped, gives
+    `rune_staff_iron` and equips it through `G.magic.equipStaff(G.inv.firstIndexOf(…))`. Adds `rune_tome` ×6 and one each of
+    `rune_thunder|frost|soul`, then calls `manaFull()`.
+  - `learn(ids)` → `{ ok, learned, levels, failed: [{ id, code, reason }] }` | null. `ids` can be a string, an array or an object.
+    Each entry learns one rank through `G.magic.learn()`. **Extension:** `'th_wrath:5'` (or `{ th_wrath: 5 }`) learns up to rank 5.
+    When `learn` refuses with code `'points'`, the helper levels up once and retries, up to 4 times per rank. It stops at the first other
+    refusal. `levels` = level-ups it bought.
+  - `scholar()` / `portal()` → `{x,y,z}` | null: teleport 2.0 m / 3.0 m in front of the placed object along its yaw, then turn player
+    and camera to face it. Verified: the scholar prompt „[E] Eyvind Runenseher – Runen-Gelehrter“ and the portal prompt „[E] Runenportal –
+    Runen-Dungeons“ are both shown there.
+  - `spellTarget(species = 'boar', dist = 12)` → Creature | null:
+    - Spot: `dist` m (clamped 2..80) along `camYaw`. If that spot is water, inside the village safe zone, or pushed by world/building
+      solids, the helper tries other directions around the forward (±0.35 … π) and falls back to the plain forward point if none fits.
+    - Spawn: `spawn(species, x, z, { level: 1 })`. Unknown species → null and no spawn, so no `console.warn`.
+    - Held in place: `idle`, `target = null`, `speed = 0`, `stateT = 10`.
+    - Aim: then `aim3`-style iterations (≤ 40 × `G.loop.step(1/30)`, creature re-held after each step) aim the crosshair ray at its body
+      centre `y + hgt·0.55`, the same height 60-combat uses. Verified: `G.combat.aimHit(40)` returns that creature.
+    - Paused / not ready: the creature is returned without aiming.
+  - `manaFull()` → mana: `player.addMana(maxMana() + 1)` (honours a pending `_manaFill`).
+  - `state()` additionally reports `mana`, `maxMana`, `talentPoints`.
+- **Test runner:** `tests/local.cjs` appends the prelude helper `keyAs(code, key, init)` when `prelude.js` does not define one.
+  - Like `key()`: real `KeyboardEvent` keydown on `window` → `step(1)` → keyup → `step(1)`, with an explicit `key`.
+  - Optional 3rd argument = extra event init, e.g. `keyAs('KeyY', 'Z', { shiftKey: true })`.
+  - Without `key` it falls back to the lower-cased code like `key()`.
+
+Deviations / assumptions:
+- **Magic is optional at boot** (`LOOP_OPTIONAL = { magic: true }`). A missing class is skipped silently. A throwing constructor or
+  `init()` is logged with `console.error`, sets `G.magic = null`, and the game still starts. The other systems stay fatal at init as before,
+  because every caller guards `G.magic` (§22 rule) and a missing spell layer should not cost the player the whole game.
+- `learn`'s `'id:n'` / object form and `spellTarget`'s direction search are extensions; with plain ids the behaviour is exactly as the
+  contract describes.
+
+Verified:
+- Real tree without `65-magic.js`: `smoke` PASS, 0 errors / warnings.
+- Scratch copy of the tree plus a minimal `RuneMagicSystem` stub (scratchpad `v5-loop/tree`, scenario `v5-loop/l5.body.js`): 27/27, covering:
+  - `G.magic` constructed and inited; frame order `… combat, magic, building …`; one update per step;
+  - `keyAs('KeyY','z')` → slot 0, `keyAs('KeyZ','y')` → slot 3, `keyAs('KeyZ','z')` → 0, Shift+Z → 0, `key('KeyU')`/`key('KeyG')` → 1/2;
+  - `mage(40)`: level 40, iron staff, tomes / runes, full mana; `manaFull`; `learn` with ranks, buying levels, unknown id;
+  - `scholar`/`portal` distances + prompts; `spellTarget` idle level-1 boar ≈ 12 m, `aimHit` hits it;
+  - export contains `magic`, `load` restores it last, an import without `magic` → `deserialize(undefined)`; no loop errors.
+- Regression on the same stub build: `7` 31/31 and `g4` 102/102 PASS.
+- At the time of writing, the real build fails at UI init („ui.html is missing the element for "spells"“). The 90-ui owner is still
+  writing its v5 part, and nothing in the loop causes it.
+- Later, against the real `65-magic.js`, using a scratch copy whose `ui.html` got the missing `#hud-spells`, `#view-magic` and
+  `#view-scholar` (scenario `v5-loop/l6.body.js`), every loop check passed:
+  - `mage(40)` and `learn(['th_wrath:5','th_bolt','fr_lance'])` left bolt in bar slot 0;
+  - with `spellTarget('boar')`, `keyAs('KeyY','z')` cast the bolt: boar hp 110 → 47, mana 198 → 187;
+  - save/load and export of `magic`, `state()` and `manaFull()` all worked.
+
+  The only failures came from 90-ui, which is still in progress (`this._updSpells` / `this._spellFlash` are not functions yet).
+
+### v5 integration (integ)
+- `tests/prelude.js`: `G.world.chestGuards = false` right after `const P` (all v1–v4 scenarios teleport next to runestone chests without expecting the
+  v5 guards; s2 died to them at its tundra spot). g10 must set `G.world.chestGuards = true` before testing the guards.
+- Full suite (smoke 1–10, r11–rfinal, v1–v3, g1–g7) passes on the integrated build (r13 is the known coin flip).
+
+### v5 fix pass (test tooling)
+- `tools/smoke.cjs` writes the report and exits only after stdout has flushed (macOS pipes are asynchronous: reports over ≈ 8 KB were
+  cut and showed up as „NO REPORT“).
+- `tests/local.cjs` accepts a viewport suffix: `node tests/local.cjs g11@1024x640` (logs as `g11@1024x640`).
+
+### v5 final fix
+- `_collect`: an optional system (`LOOP_OPTIONAL`) that is missing this session writes back the section of the last applied save (`this._carry[key]`,
+  filled by `_apply`) instead of `null` — a failed magic init no longer wipes talents, the equipped staff and its runes at the next autosave.
+- Tests: g8 (realm hp across load, rank cap, talent-click throttle, over-budget at level 12), g9 (wall shelter for bolt / chain, AZERTY / Dvorak keys,
+  Supraleiter immunity, lone-target storm, death ends zones, thorns null source, raven camera distance, mounted self buffs, new balance values),
+  g10 (guard pile-up, guarded chest lock, scholar prompt priority), g11 (8 badges layout, cooldown icon, build-mode bar, rank NBSP, storm disc on a
+  hillside, lance head size).

@@ -21,6 +21,7 @@ const LOOP_INIT_STEPS = [
   ['creatures', 'Wölfe, Bären und Mammuts ziehen ins Land …'],
   ['boats', 'Die Karven werden kalfatert …'],
   ['combat', 'Klingen und Pfeilspitzen werden geschärft …'],
+  ['magic', 'Die Runen der Magie erwachen …'],                       // v5 (§22.18)
   ['building', 'Balken und Planken werden behauen …'],
   ['minimap', 'Die Karte wird auf Pergament gezeichnet …'],
   ['ui', 'Das Langhaus wird eingerichtet …'],
@@ -28,25 +29,32 @@ const LOOP_INIT_STEPS = [
 ];
 const LOOP_INIT_LABEL = {
   renderer: 'Grafik', scene: 'Szene', world: 'Welt', craft: 'Handwerk', player: 'Spieler', creatures: 'Kreaturen', boats: 'Boote',
-  combat: 'Kampf', building: 'Bauen', minimap: 'Karte', ui: 'Oberfläche', audio: 'Ton', loop: 'Spielschleife', systems: 'Systeme'
+  combat: 'Kampf', magic: 'Runenmagie', building: 'Bauen', minimap: 'Karte', ui: 'Oberfläche', audio: 'Ton', loop: 'Spielschleife',
+  systems: 'Systeme'
 };
+// v5: systems a build may lack (a missing class / a failing constructor or init() is logged and skipped instead of
+// stopping the start — every other module guards `G.magic` before using it).
+const LOOP_OPTIONAL = { magic: true };
 
 // Frame order (contract §3 + §19.10). `craft` runs right after the player: its update() only ticks the buff timers and
 // re-checks the quests (v2 economy), so everything behind it — combat, UI, minimap — reads fresh values in the same step.
 // A system without an update() method is simply left out of the list (see init()).
-const LOOP_FRAME_ORDER = ['player', 'craft', 'creatures', 'boats', 'combat', 'building', 'world', 'audio', 'ui', 'minimap'];
+// v5 (§22.18): `magic` right after combat (spells read the fresh creature / combat state; UI and minimap see the result).
+const LOOP_FRAME_ORDER = ['player', 'craft', 'creatures', 'boats', 'combat', 'magic', 'building', 'world', 'audio', 'ui', 'minimap'];
 
 // save sections; 'inv' is the player inventory G.inv, everything else is G[key]
-// v4 (§21.13): 'minimap' (fog of war) at the end
-const LOOP_SAVE_KEYS = ['player', 'inv', 'craft', 'world', 'creatures', 'building', 'boats', 'audio', 'minimap'];
+// v4 (§21.13): 'minimap' (fog of war) at the end; v5 (§22.18): 'magic' (talents, ranks, bar, staff) after it
+const LOOP_SAVE_KEYS = ['player', 'inv', 'craft', 'world', 'creatures', 'building', 'boats', 'audio', 'minimap', 'magic'];
 // Restore order: settings and world first, then the character sheet and bag, then everything the player stands on or
 // sits in (floors, hulls), then the player himself and finally the animals (the wild repopulates around his new position).
 // v2 wallet: `craft` MUST stay in front of every Inventory holder (inv, building = chests, creatures = packs).
 // craft.deserialize() sets the purse to the saved amount; a currency stack that an inventory still carries (a save
 // written without a wallet) is paid in on top by Inventory.deserialize (§19.2). The other way round the purse would be
 // overwritten after the sweep and that money would be lost.
-// v4: the fog of war ('minimap') comes last: its deserialize reveals a disc around the RESTORED player position.
-const LOOP_LOAD_ORDER = ['audio', 'world', 'craft', 'inv', 'building', 'boats', 'player', 'creatures', 'minimap'];
+// v4: the fog of war ('minimap') comes after the player: its deserialize reveals a disc around the RESTORED player position.
+// v5: 'magic' runs last — its consistency check needs the restored craft level (talent points), and the player / the
+// creatures it touches (mana cap, spirit wolves, Seelenstärke) already exist.
+const LOOP_LOAD_ORDER = ['audio', 'world', 'craft', 'inv', 'building', 'boats', 'player', 'creatures', 'minimap', 'magic'];
 
 const LOOP_SILENT = { silent: true };
 
@@ -337,6 +345,21 @@ function LOOP_blocked(x, y, z) {
   return dx * dx + dz * dz > 0.01;
 }
 
+// v5 (§22.18): teleports `dist` m in front of a placed thing ({ x, z, yaw }; front = (sin yaw, cos yaw)) and turns the
+// player + camera to face it. Returns the new position or null.
+function LOOP_tpFront(o, dist) {
+  const p = G.player, d = G.debug;
+  if (!LOOP_point(o) || !p || !p.pos || !d) return null;
+  const yaw = LOOP_num(o.yaw, 0);
+  const at = d.tp(o.x + Math.sin(yaw) * dist, o.z + Math.cos(yaw) * dist);
+  const dx = o.x - p.pos.x, dz = o.z - p.pos.z;
+  if (dx * dx + dz * dz > 1e-6) { const f = Math.atan2(dx, dz); p.yaw = f; p.camYaw = f; }
+  return at;
+}
+
+// v5: G.debug.spellTarget – directions tried around the camera forward (radians, in this order) for a dry, free spot
+const LOOP_TARGET_TRY = [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.9, -1.9, 2.5, -2.5, 3.1416];
+
 function LOOP_errText(err) {
   if (!err) return 'unbekannter Fehler';
   const m = err.message !== undefined ? String(err.message) : String(err);
@@ -362,6 +385,7 @@ class SaveSystem {
     this._unloadTimer = 0;                // pending "the player stayed after the leave-page dialog" check
     this._bound = false;
     this._failed = 0;                     // sections whose deserialize threw during the last _apply()
+    this._carry = null;                   // final fix: { key: section } of optional systems missing this session (written back)
     // v4 (§21.2): per-machine settings (never inside a save); filled from storage by applySettings()
     this.settings = { v: 1, sens: 1, volume: 0.8, muted: false };
   }
@@ -511,7 +535,10 @@ class SaveSystem {
       for (let i = 0; i < LOOP_SAVE_KEYS.length; i++) {
         key = LOOP_SAVE_KEYS[i];
         const sys = LOOP_system(key);
-        data[key] = sys && typeof sys.serialize === 'function' ? sys.serialize() : null;
+        if (sys && typeof sys.serialize === 'function') data[key] = sys.serialize();
+        // final fix: an optional system that failed to start (G.magic null) must not wipe its section (staff, runes,
+        // talents) at the next autosave — the section of the last applied save is written back unchanged
+        else data[key] = LOOP_OPTIONAL[key] && this._carry && this._carry[key] !== undefined ? this._carry[key] : null;
       }
       return data;
     } catch (err) {
@@ -587,7 +614,13 @@ class SaveSystem {
       const key = LOOP_LOAD_ORDER[i];
       if (skipAudio && key === 'audio') continue;
       const sys = LOOP_system(key);
-      if (!sys || typeof sys.deserialize !== 'function') continue;
+      if (!sys || typeof sys.deserialize !== 'function') {
+        if (LOOP_OPTIONAL[key]) {                     // kept for _collect (optional system missing this session)
+          if (!this._carry) this._carry = {};
+          this._carry[key] = data[key] !== undefined && data[key] !== null ? data[key] : undefined;
+        }
+        continue;
+      }
       try { sys.deserialize(data[key]); }
       catch (err) {
         failed++;
@@ -896,6 +929,17 @@ class GameLoop {
         LOOP_status(LOOP_INIT_STEPS[i][1]);
         await LOOP_nextPaint();
         const sys = G[stage];
+        if (LOOP_OPTIONAL[stage]) {                        // v5: optional system (rune magic) — never stops the start
+          if (!sys) continue;
+          if (typeof sys.init === 'function') {
+            try { sys.init(); }
+            catch (err) {
+              console.error('[Loop] init of the optional system "' + stage + '" failed – the game runs without it:', err);
+              G[stage] = null;
+            }
+          }
+          continue;
+        }
         if (!sys) throw new Error('System "' + stage + '" wurde nicht erzeugt');
         if (typeof sys.init === 'function') sys.init();
       }
@@ -1186,8 +1230,8 @@ class GameLoop {
     console.error('[Loop] "' + name + '" failed during a frame (logged once, the loop keeps running):', err);
   }
 
-  // One simulation step without rendering: player → craft → creatures → boats → combat → building → world → audio → ui →
-  // minimap (LOOP_FRAME_ORDER).
+  // One simulation step without rendering: player → craft → creatures → boats → combat → magic → building → world → audio →
+  // ui → minimap (LOOP_FRAME_ORDER).
   // While paused only the UI is updated. endFrame = true also clears the input edges (a standalone step is a whole frame).
   step(dt, endFrame = true) {
     const st = G.state;
@@ -1323,6 +1367,7 @@ class GameLoop {
 
   _installDebug() {
     const loop = this;
+    const aimO = new THREE.Vector3(), aimD = new THREE.Vector3();     // scratch of G.debug.spellTarget
     G.debug = {
       // Adds items to the player inventory; returns the number actually added.
       give(id, n = 1) {
@@ -1516,6 +1561,15 @@ class GameLoop {
         if (G.creatures) { out.creatures = G.creatures.list.length; out.tamed = G.creatures.tamedList().length; }
         if (G.building) out.pieces = G.building.pieces.length;
         if (G.boats) out.boats = G.boats.list.length;
+        // v5: mana + talent points
+        if (p && typeof p.mana === 'number') {
+          out.mana = Math.round(p.mana * 10) / 10;
+          if (typeof p.maxMana === 'function') out.maxMana = p.maxMana();
+        }
+        const mg = G.magic;
+        if (mg && typeof mg.pointsAvailable === 'function') {
+          try { out.talentPoints = mg.pointsAvailable(); } catch (err) { /* magic not ready */ }
+        }
         return out;
       },
 
@@ -1573,6 +1627,140 @@ class GameLoop {
         return out;
       },
 
+      // ── v5 – rune magic (contract §22.18). All of them return null while G.magic / the village data is missing. ──
+      // Levels up to `level` (never down), gives + equips an iron rune staff (unless one is equipped already), 6 rune
+      // tomes and 1 of each socket rune, fills the mana. Returns G.magic.
+      mage(level = 40) {
+        const m = G.magic, c = G.craft;
+        if (!m || !c) return null;
+        const want = Math.max(1, Math.floor(LOOP_num(+level, 40)));
+        if (LOOP_fin(c.level) && c.level < want) G.debug.levelUp(want - c.level);
+        if (!(m.staff && m.staff.id === 'rune_staff_iron') && typeof m.equipStaff === 'function' && ITEMS.rune_staff_iron) {
+          if (G.debug.give('rune_staff_iron', 1) > 0) {
+            const i = G.inv.firstIndexOf('rune_staff_iron');
+            if (i >= 0) m.equipStaff(i);
+          }
+        }
+        if (ITEMS.rune_tome) G.debug.give('rune_tome', 6);
+        const runes = ['rune_thunder', 'rune_frost', 'rune_soul'];
+        for (let i = 0; i < runes.length; i++) if (ITEMS[runes[i]]) G.debug.give(runes[i], 1);
+        G.debug.manaFull();
+        return m;
+      },
+
+      // Learns talents in order through G.magic.learn() — one rank per entry; 'th_wrath:5' (or an object
+      // { th_wrath: 5 }) learns up to that rank. Missing talent points are bought with level-ups. Stops at the first
+      // refusal. Returns { ok, learned, levels, failed: [{ id, code, reason }] }.
+      learn(ids) {
+        const m = G.magic, c = G.craft;
+        if (!m || typeof m.learn !== 'function' || !c) return null;
+        const list = [];
+        if (Array.isArray(ids)) { for (let i = 0; i < ids.length; i++) list.push(String(ids[i])); }
+        else if (ids && typeof ids === 'object') { for (const k in ids) list.push(k + ':' + ids[k]); }
+        else if (ids !== undefined && ids !== null) list.push(String(ids));
+        const out = { ok: true, learned: 0, levels: 0, failed: [] };
+        const lv0 = c.level;
+        for (let i = 0; i < list.length && out.ok; i++) {
+          let id = list[i], upto = 0;
+          const k = id.indexOf(':');
+          if (k > 0) { upto = Math.max(0, Math.floor(LOOP_num(+id.slice(k + 1), 0))); id = id.slice(0, k); }
+          const times = upto > 0 && typeof m.rank === 'function' ? Math.max(0, upto - m.rank(id)) : 1;
+          for (let n = 0; n < times; n++) {
+            let r = m.learn(id);
+            for (let g = 0; g < 4 && r && !r.ok && r.code === 'points'; g++) {
+              const before = c.level;
+              G.debug.levelUp(1);
+              if (c.level === before) break;                   // level cap: no more points to get
+              r = m.learn(id);
+            }
+            if (r && r.ok) { out.learned++; continue; }
+            out.ok = false;
+            out.failed.push({ id, code: r ? r.code : 'unknown', reason: r ? r.reason : '' });
+            break;
+          }
+        }
+        out.levels = c.level - lv0;
+        return out;
+      },
+
+      // Teleports 2.0 m in front of the Runen-Gelehrter (within his [E] reach), facing him. Returns the position | null.
+      scholar() {
+        const v = LOOP_village();
+        return v ? LOOP_tpFront(v.scholar, 2.0) : null;
+      },
+
+      // Teleports 3.0 m in front of the sealed rune portal (inside its [E] zone), facing it. Returns the position | null.
+      portal() {
+        const v = LOOP_village();
+        return v ? LOOP_tpFront(v.portal, 3.0) : null;
+      },
+
+      // A wild level-1 creature `dist` m along the camera forward (another direction close to it when that spot is
+      // water, inside the village or blocked), idle, and the camera aimed at its body centre (crosshair ray through it).
+      // Runs a few simulation steps for the camera; the creature is held in place meanwhile. Returns the Creature | null.
+      spellTarget(species = 'boar', dist = 12) {
+        const cr = G.creatures, p = G.player, w = G.world;
+        if (!cr || typeof cr.spawn !== 'function' || !p || !p.pos || !w) return null;
+        if (typeof CREATURE_DEFS === 'undefined' || !CREATURE_DEFS[species]) return null;
+        dist = clamp(LOOP_num(+dist, 12), 2, 80);
+        const base = LOOP_num(p.camYaw, LOOP_num(p.yaw, 0));
+        let bx = NaN, bz = NaN;
+        for (let i = 0; i < LOOP_TARGET_TRY.length; i++) {
+          const a = base + LOOP_TARGET_TRY[i];
+          const x = p.pos.x + Math.sin(a) * dist, z = p.pos.z + Math.cos(a) * dist;
+          const h = LOOP_groundY(x, z);
+          if (!(h > WATER_LEVEL + 0.3)) continue;
+          if (typeof w.isWater === 'function' && w.isWater(x, z)) continue;
+          if (typeof w.inSafeZone === 'function' && w.inSafeZone(x, z)) continue;
+          if (LOOP_blocked(x, h, z)) continue;
+          bx = x; bz = z;
+          break;
+        }
+        if (!(bx === bx)) { bx = p.pos.x + Math.sin(base) * dist; bz = p.pos.z + Math.cos(base) * dist; }
+        const c = cr.spawn(species, bx, bz, { level: 1 });
+        if (!c) return null;
+        const cx = c.pos.x, cy = c.pos.y, cz = c.pos.z;     // (spawn may have moved it out of the village)
+        const hold = () => {
+          c.pos.set(cx, cy, cz);
+          c.state = 'idle'; c.sub = ''; c.target = null; c.speed = 0; c.stateT = 10;
+          if (typeof c.kx === 'number') { c.kx = 0; c.kz = 0; }
+        };
+        hold();
+        const def = CREATURE_DEFS[species];
+        const ty = cy + LOOP_num(c.hgt, LOOP_num(def.height, 1.4)) * 0.55;   // body centre as 60-combat aims at it
+        const f = Math.atan2(cx - p.pos.x, cz - p.pos.z);
+        p.yaw = f; p.camYaw = f;
+        if (!G.state.ready || G.state.paused || typeof p.getAimOrigin !== 'function' || typeof p.getAimDir !== 'function') return c;
+        loop.step(1 / 30); hold();
+        loop.step(1 / 30); hold();
+        const o = aimO, d = aimD;
+        for (let i = 0; i < 40; i++) {
+          p.getAimOrigin(o); p.getAimDir(d);
+          const tx = cx - o.x, tyy = ty - o.y, tz = cz - o.z, tl = Math.sqrt(tx * tx + tyy * tyy + tz * tz);
+          if (!(tl > 0.05)) break;
+          let dy = Math.atan2(tx, tz) - Math.atan2(d.x, d.z);
+          while (dy > Math.PI) dy -= 2 * Math.PI;
+          while (dy < -Math.PI) dy += 2 * Math.PI;
+          const de = Math.asin(clamp(tyy / tl, -1, 1)) - Math.asin(clamp(d.y, -1, 1));
+          if (Math.sqrt(dy * dy + de * de) < 0.003) break;
+          p.camYaw += dy;
+          p.camPitch = clamp(LOOP_num(p.camPitch, 0.24) - de, -0.65, 1.25);
+          p.yaw = p.camYaw;
+          loop.step(1 / 30); hold();
+        }
+        return c;
+      },
+
+      // Fills the mana pool (player.maxMana()). Returns the mana value.
+      manaFull() {
+        const p = G.player;
+        if (!p) return null;
+        const max = typeof p.maxMana === 'function' ? p.maxMana() : 100;
+        if (typeof p.addMana === 'function') p.addMana(max + 1);
+        else p.mana = max;
+        return p.mana;
+      },
+
       showStats(on = true) { return loop.showStats(on); }
     };
   }
@@ -1589,6 +1777,10 @@ try {
   G.creatures = new MountAndTamingSystem();
   G.boats = new BoatSystem();
   G.combat = new CombatSystem();
+  // v5 (§22.18): rune magic right after combat. Optional: a build without 65-magic (or a throwing constructor) still
+  // starts — G.magic stays null and every caller guards it.
+  try { G.magic = typeof RuneMagicSystem === 'function' ? new RuneMagicSystem() : null; }
+  catch (LOOP_magicErr) { G.magic = null; console.error('[Loop] constructing the rune magic failed – the game runs without it:', LOOP_magicErr); }
   G.building = new BuildingSystem();
   G.minimap = new MinimapRenderer();
   G.ui = new UIManager();

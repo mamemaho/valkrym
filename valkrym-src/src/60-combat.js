@@ -3,6 +3,8 @@
 // damage intake of the player (i-frames, shield, armor, knockback), pooled hit particles and floating numbers.
 // v2 (Kattegat, contract §19.10): berserker multiplier on melee hits, flat frost damage of rune weapons (`item.frost`),
 // arrows stopped by the village's static blockers (G.world.raycastStatic), alpha beasts (per-creature size, torpor immunity).
+// v5 (Runenmagie, contract §22.10): public hit helpers aimHit / segmentHit / spellHit / shockwave for the rune spells and
+// the three G.magic hooks (H1 preHit, H2 armorMod, H3 absorbHit) in damagePlayer.
 // TAG for private top-level helpers: CMB_
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -95,6 +97,15 @@ const CMB_PAL_DUST = [0xcfc4ae, 0xb8ad98, 0xe0d8c8];
 const CMB_PAL_SPRAY = [0xcfe4f0, 0xa8c8dc, 0xeaf4fa];
 const CMB_PAL_FROST = [0x7fd0ff, 0xc4ecff, 0x4faaff, 0x9fe0ff];        // glints of a rune blade (unlit sparks)
 const CMB_PAL_RIME = [0xa8d8ff, 0x86c2f6, 0xd2ecff];                   // cold mist + ice splinters
+// v5 (§22.10): rune spell hits
+const CMB_PAL_NATURE = [0x9fffb0, 0x6fdc7a, 0xd8ffc8, 0x9fe08a];        // nature / life-drain sparks
+const CMB_SPELL_TEXT = { lightning: '#ffe27a', frost: '#8fd8ff', nature: '#9fe08a' };
+const CMB_SPELL_CRIT_TEXT = '#ffb648';
+const CMB_AIM_STEP = 1.5;               // terrain march step of aimHit / segmentHit (m)
+const CMB_AIM_NODE_R = 2.4;             // node search radius around each march step (+ half the step)
+const CMB_AIM_PAD = 0.03;               // clearance around built pieces for spell rays (as in the contract)
+const CMB_WAVE_DY = 6;                  // shockwave: max height difference to a victim
+const CMB_WAVE_MINH = 1.0;              // shockwave free line: free-standing pieces lower than this (chests, beds) do not shelter
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // Scratch objects + tiny helpers (module private)
@@ -418,6 +429,16 @@ class CombatSystem {
     this._bolts = [];                  // { line, pos (Float32Array), attr, mat, t, life, flick, ax..bz, amp }
     this._boltNext = 0;
     this._boltTgt = new Float32Array(CMB_BOLTS * 3);
+
+    // v5 (§22.10) — reused objects of the spell hit helpers (no allocation per call)
+    this._spOpts = { torpor: 0, source: 'player', knockback: 0, dirX: 0, dirZ: 0, float: false };   // → G.creatures.damage
+    this._sRes = { killed: false, knockedOut: false, amount: 0, banished: false, crit: false };    // spellHit result
+    this._wOpts = { elem: 'lightning', crit: false, knockback: 0, dirX: 0, dirZ: 0, stun: 0, float: true };   // shockwave → spellHit
+    this._aimOut = { x: 0, y: 0, z: 0, dist: 0, kind: 'sky', creature: null, node: null };   // fallback when no `out` is given
+    this._segOut = { x: 0, y: 0, z: 0, dist: 0, kind: 'sky', creature: null, node: null };
+    this._castC = null;                // result scratch of _castRay (creature / node hit)
+    this._castN = null;
+    this._castKind = 0;                // 0 none | 1 creature | 2 node | 3 ground | 4 water | 5 structure
 
     // created in init()
     this._root = null;
@@ -2039,6 +2060,311 @@ class CombatSystem {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // v5 (§22.10): public hit helpers for the rune spells (65-magic). No allocation: results go into caller-owned
+  // objects (or reused ones of this system), options objects are read, never kept.
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
+  // First hit along the unit ray o + d·s for s in [s0, s1]: wild creatures (alive, incl. unconscious; never tamed,
+  // transient or the player's mount; body spheres), solid resource nodes (trunks, boulders), terrain + sea (marched in
+  // 1.5 m steps, bisected), built pieces (G.building.raycast, pad 0.03) and the village's static blockers
+  // (G.world.raycastStatic). Returns the distance s of the hit (s1 when nothing was hit) and leaves what was hit in
+  // _castKind (0 none | 1 creature | 2 node | 3 ground | 4 water | 5 structure), _castC, _castN.
+  _castRay(ox, oy, oz, dx, dy, dz, s0, s1) {
+    let best = s1, kind = 0, hitC = null, hitN = null;
+    const p = G.player, mount = p ? p.mount : null;
+
+    // 1) creatures
+    const cs = G.creatures, list = cs && cs.list;
+    if (list) {
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.alive === false || c.state === 'dead' || c.tamed || c.transient || c === mount || !c.pos || !c.def) continue;
+        const r = this._bodyRadius(c);
+        const mx = c.pos.x - ox, my = c.pos.y + this._bodyCenter(c) - oy, mz = c.pos.z - oz;
+        const tc = mx * dx + my * dy + mz * dz;
+        if (tc + r < s0 || tc - r > best) continue;
+        const perp2 = mx * mx + my * my + mz * mz - tc * tc;
+        if (perp2 > r * r) continue;
+        const half = Math.sqrt(r * r - (perp2 > 0 ? perp2 : 0));
+        if (tc + half < s0) continue;                              // the body lies behind the start
+        const s = tc - half > s0 ? tc - half : s0;
+        if (s < best) { best = s; kind = 1; hitC = c; }
+      }
+    }
+
+    // 2) nodes + terrain / sea, marched from the start
+    const w = G.world;
+    if (w && typeof w.getHeight === 'function' && best > s0) {
+      const hasNodes = typeof w.nodesNear === 'function';
+      const h0 = w.getHeight(ox + dx * s0, oz + dz * s0);
+      if (oy + dy * s0 < (h0 > WATER_LEVEL ? h0 : WATER_LEVEL)) {
+        best = s0; kind = 3; hitC = null; hitN = null;             // starts below the surface
+      } else {
+        let a = s0;
+        while (a < best) {
+          let b = a + CMB_AIM_STEP;
+          if (b > best) b = best;
+          const step = b - a;
+          if (!(step > 1e-6)) break;
+          if (hasNodes) {
+            const qx = ox + dx * a, qy = oy + dy * a, qz = oz + dz * a;
+            const sx = dx * step, sy = dy * step, sz = dz * step;
+            const near = w.nodesNear(qx + sx * 0.5, qz + sz * 0.5, CMB_AIM_NODE_R + step * 0.5, this._nodeBuf);
+            for (let i = 0; near && i < near.length; i++) {
+              const n = near[i];
+              if (!n || !n.alive || !n.pos) continue;
+              const type = n.type, nr = n.radius > 0 ? n.radius : 0.3;
+              let t = -1;
+              if (type === 'rock' || type === 'iron') {
+                t = CMB_segSphere(qx, qy, qz, sx, sy, sz, n.pos.x, n.pos.y + nr * 0.35, n.pos.z, nr * 0.95);
+              } else if (type === 'tree' || type === 'apple_tree') {
+                t = CMB_segCircle(qx, qz, sx, sz, n.pos.x, n.pos.z, nr * 0.8);
+                if (t >= 0) { const yy = qy + sy * t - n.pos.y; if (yy < -0.5 || yy > (type === 'tree' ? 7.5 : 2.6)) t = -1; }
+              }
+              if (t >= 0) { const s = a + step * t; if (s < best) { best = s; kind = 2; hitN = n; hitC = null; } }
+            }
+            if (b > best) b = best;
+          }
+          const hb = w.getHeight(ox + dx * b, oz + dz * b);
+          if (oy + dy * b < (hb > WATER_LEVEL ? hb : WATER_LEVEL)) {
+            let lo = a, hi = b;
+            for (let k = 0; k < 6; k++) {
+              const m = (lo + hi) * 0.5, hm = w.getHeight(ox + dx * m, oz + dz * m);
+              if (oy + dy * m < (hm > WATER_LEVEL ? hm : WATER_LEVEL)) hi = m; else lo = m;
+            }
+            best = hi; kind = 3; hitC = null; hitN = null;
+            break;
+          }
+          a = b;
+        }
+      }
+      if (kind === 3) {
+        const h = w.getHeight(ox + dx * best, oz + dz * best);
+        if (h < WATER_LEVEL) kind = 4;
+      }
+    }
+
+    // 3) built pieces, then the village's houses / palisade / ship hulls
+    let span = best - s0;
+    if (span > 1e-4) {
+      const sx = ox + dx * s0, sy = oy + dy * s0, sz = oz + dz * s0;
+      const bl = G.building;
+      if (bl && bl.pieces && bl.pieces.length && typeof bl.raycast === 'function') {
+        const t = bl.raycast(sx, sy, sz, dx, dy, dz, span, CMB_AIM_PAD, 0);
+        if (t >= 0 && t < span) { best = s0 + t; span = t; kind = 5; hitC = null; hitN = null; }
+      }
+      if (span > 1e-4 && w && typeof w.raycastStatic === 'function') {
+        const t = w.raycastStatic(sx, sy, sz, dx, dy, dz, span);
+        if (t >= 0 && t < span) { best = s0 + t; kind = 5; hitC = null; hitN = null; }
+      }
+    }
+    this._castKind = kind; this._castC = hitC; this._castN = hitN;
+    return best;
+  }
+
+  // Writes the hit at distance s along the ray into `out` (kind from _castRay; 0 → 'sky').
+  _fillHit(out, ox, oy, oz, dx, dy, dz, s, dist) {
+    const k = this._castKind;
+    out.x = ox + dx * s; out.y = oy + dy * s; out.z = oz + dz * s;
+    out.dist = dist;
+    out.kind = k === 1 ? 'creature' : (k === 2 ? 'node' : (k === 3 ? 'ground' : (k === 4 ? 'water' : (k === 5 ? 'structure' : 'sky'))));
+    if (k === 4) out.y = WATER_LEVEL;
+    out.creature = k === 1 ? this._castC : null;
+    out.node = k === 2 ? this._castN : null;
+    this._castC = null; this._castN = null;
+    return out;
+  }
+
+  // Crosshair hit for spells: camera ray (getAimOrigin / getAimDir), searched from just beyond the player (like the bow's
+  // zeroing) up to `maxDist` metres past the player. out = { x, y, z, dist, kind: 'creature'|'node'|'ground'|'water'|
+  // 'structure'|'sky', creature, node }; dist is measured along the ray from the player (his projection on it). 'sky' →
+  // the point at maxDist. Returns `out` (a reused object of this system when none is given).
+  aimHit(maxDist, out) {
+    const o = out && typeof out === 'object' ? out : this._aimOut;
+    let R = CMB_num(maxDist, 40);
+    if (!(R > 0.1)) R = 0.1;
+    if (R > 1000) R = 1000;
+    const p = G.player;
+    if (!p || !p.pos) {
+      o.x = 0; o.y = 0; o.z = 0; o.dist = 0; o.kind = 'sky'; o.creature = null; o.node = null;
+      return o;
+    }
+    const px = p.pos.x, py = p.pos.y + 1.4, pz = p.pos.z;
+    let ox = px, oy = py + 0.2, oz = pz, dx = 0, dy = 0, dz = 0;
+    if (typeof p.getAimOrigin === 'function') {
+      const a = p.getAimOrigin(CMB_v2);
+      if (a && a.x === a.x && a.y === a.y && a.z === a.z) { ox = a.x; oy = a.y; oz = a.z; }
+    }
+    if (typeof p.getAimDir === 'function') {
+      const d = p.getAimDir(CMB_v4);
+      if (d) { dx = CMB_num(d.x, 0); dy = CMB_num(d.y, 0); dz = CMB_num(d.z, 0); }
+    }
+    const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(dl > 1e-5)) { const yw = CMB_num(p.yaw, 0); dx = Math.sin(yw); dy = 0; dz = Math.cos(yw); } else { dx /= dl; dy /= dl; dz /= dl; }
+    // the camera sits behind the player: start the search just beyond him
+    let sp = (px - ox) * dx + (py - oy) * dy + (pz - oz) * dz;
+    if (!(sp > 0)) sp = 0;
+    const s0 = sp + (R > 0.8 ? 0.8 : R * 0.5), s1 = sp + R;
+    const s = this._castRay(ox, oy, oz, dx, dy, dz, s0, s1);
+    this._fillHit(o, ox, oy, oz, dx, dy, dz, s, s - sp);
+    // final fix: the camera-ray search starts 0.8 m past the player, so a wall he stands against (its plane ≈ 0.52 m
+    // from his centre) was never tested and spells struck through it. Built pieces and static blockers are therefore
+    // also tested on the line chest → hit point; the first one there wins (kind 'structure', no creature).
+    let hx = o.x - px, hy = o.y - py, hz = o.z - pz;
+    const hl = Math.sqrt(hx * hx + hy * hy + hz * hz);
+    if (hl > 0.2) {
+      hx /= hl; hy /= hl; hz /= hl;
+      let t = Infinity;
+      const bl = G.building, w = G.world;
+      if (bl && bl.pieces && bl.pieces.length && typeof bl.raycast === 'function') {
+        const tb = bl.raycast(px, py, pz, hx, hy, hz, hl, CMB_AIM_PAD, 0);
+        if (tb >= 0 && tb < t) t = tb;
+      }
+      if (w && typeof w.raycastStatic === 'function') {
+        const ts = w.raycastStatic(px, py, pz, hx, hy, hz, t < hl ? t : hl);
+        if (ts >= 0 && ts < t) t = ts;
+      }
+      if (t < hl - 0.15) {
+        o.x = px + hx * t; o.y = py + hy * t; o.z = pz + hz * t;
+        o.dist = t; o.kind = 'structure'; o.creature = null; o.node = null;
+      }
+    }
+    return o;
+  }
+
+  // First hit along the segment o + u·t, t in [0, len] (u = unit direction) — same target set as aimHit; for spell
+  // projectiles (one call per flight step). Returns `out` (dist = t of the hit) or null when the segment is free.
+  segmentHit(ox, oy, oz, ux, uy, uz, len, out) {
+    ox = CMB_num(ox, NaN); oy = CMB_num(oy, NaN); oz = CMB_num(oz, NaN);
+    if (!(ox === ox && oy === oy && oz === oz)) return null;
+    let L = CMB_num(len, 0);
+    if (!(L > 1e-6)) return null;
+    let dx = CMB_num(ux, 0), dy = CMB_num(uy, 0), dz = CMB_num(uz, 0);
+    const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(dl > 1e-6)) return null;
+    dx /= dl; dy /= dl; dz /= dl;
+    if (L > 1000) L = 1000;
+    const s = this._castRay(ox, oy, oz, dx, dy, dz, 0, L);
+    if (this._castKind === 0) return null;
+    return this._fillHit(out && typeof out === 'object' ? out : this._segOut, ox, oy, oz, dx, dy, dz, s, s);
+  }
+
+  // A rune spell strikes a creature. opts (caller-owned, read only): { elem: 'lightning'|'frost'|'nature', crit,
+  // knockback, dirX, dirZ (direction of the blow, away from the caster), stun (s), float = true }.
+  // → G.creatures.damage(c, dmg, { source: 'player', knockback, dirX, dirZ, float: false }); stun (halved on alphas);
+  // number in the element colour (crit: gold '<n>!', big); element sparks. No weapon XP. Tamed / transient creatures are
+  // never hurt. Returns a reused result { killed, knockedOut, amount, banished, crit } (read it immediately).
+  spellHit(c, dmg, opts) {
+    const res = this._sRes;
+    res.killed = false; res.knockedOut = false; res.amount = 0; res.banished = false; res.crit = false;
+    const cs = G.creatures;
+    if (!c || typeof c !== 'object' || !c.pos || c.alive === false || c.state === 'dead' || c.tamed || c.transient) return res;
+    if (!cs || typeof cs.damage !== 'function') return res;
+    const o = opts && typeof opts === 'object' ? opts : null;
+    const elem = o && (o.elem === 'frost' || o.elem === 'nature') ? o.elem : 'lightning';
+    const crit = !!(o && o.crit);
+    const kb = o ? Math.max(0, CMB_num(o.knockback, 0)) : 0;
+    const stun = o ? Math.max(0, CMB_num(o.stun, 0)) : 0;
+    const showNum = !(o && o.float === false);
+    dmg = Math.max(0, CMB_num(dmg, 0));
+    let dx = o ? CMB_num(o.dirX, 0) : 0, dz = o ? CMB_num(o.dirZ, 0) : 0;
+    let dl = Math.sqrt(dx * dx + dz * dz);
+    if (dl > 1e-4) { dx /= dl; dz /= dl; } else {
+      const p = G.player;                                          // no direction given: away from the player
+      dx = p && p.pos ? c.pos.x - p.pos.x : 0; dz = p && p.pos ? c.pos.z - p.pos.z : 1;
+      dl = Math.sqrt(dx * dx + dz * dz);
+      if (dl > 1e-4) { dx /= dl; dz /= dl; } else { dx = 0; dz = 1; }
+    }
+    const ko = c.state === 'unconscious';
+    const so = this._spOpts;
+    so.torpor = 0; so.source = 'player'; so.knockback = kb; so.dirX = dx; so.dirZ = dz; so.float = false;
+    const r = cs.damage(c, dmg, so);
+    if (r && typeof r === 'object') {
+      res.killed = !!r.killed; res.knockedOut = !!r.knockedOut; res.banished = !!r.banished;
+      res.amount = Math.max(0, CMB_num(r.amount, dmg));
+    } else res.amount = dmg;
+    res.crit = crit;
+    if (stun > 0 && c.alive !== false && c.state !== 'dead') {
+      const st = stun * (c.alpha ? 0.5 : 1), cur = CMB_num(c.stunT, 0);
+      c.stunT = cur > st ? cur : st;
+    }
+
+    // feedback
+    const hasDef = !!c.def;
+    const rad = hasDef ? CMB_rad(c) : 0.6, hgt = hasDef ? CMB_hgt(c, 1.4) : 1.4;
+    const hx = c.pos.x - dx * rad * 0.7, hz = c.pos.z - dz * rad * 0.7;
+    const hy = c.pos.y + (ko ? rad * 0.7 : hgt * 0.55);
+    if (this._ready) {
+      if (elem === 'frost') this._burstFrost(hx, hy, hz, dx, dz, clamp(dmg / 25, 0.5, 2));
+      else if (elem === 'nature') this._burstSparks(hx, hy, hz, -dx, -dz, 7, CMB_PAL_NATURE, 2.6);
+      else this._burstSparks(hx, hy, hz, -dx, -dz, crit ? 10 : 7, CMB_PAL_BOLT, 3.8);
+    }
+    if (showNum) {
+      const shown = Math.round(res.amount);
+      if (shown >= 1) {
+        const top = c.pos.y + (ko ? rad * 1.4 : hgt) + 0.25;
+        CMB_float(c.pos.x + (Math.random() - 0.5) * 0.4, top, c.pos.z + (Math.random() - 0.5) * 0.4,
+          crit ? shown + '!' : String(shown), crit ? CMB_SPELL_CRIT_TEXT : CMB_SPELL_TEXT[elem]);
+      }
+    }
+    if (res.killed || c.alive === false) { if (this.lastHit === c) this.lastHit = null; }
+    else { this.lastHit = c; this.lastHitTime = this.time; }
+    return res;
+  }
+
+  // Area blast at (x, y, z), radius r. opts { dmg, knock = 0, elem = 'lightning', stun = 0, exclude = null, minFall = 0.5,
+  // crit = false }: every alive, conscious, wild creature whose body edge lies within r, |dy| ≤ 6, with a free line from
+  // (x, y + 1, z) to its body centre (built pieces ≥ 1 m tall, village blockers) takes dmg × (1 − (1 − minFall)·d/r) and
+  // the same share of `knock` away from the centre, through spellHit. No FX of its own. Returns the number of victims.
+  shockwave(x, y, z, r, opts) {
+    const cs = G.creatures, list = cs && cs.list;
+    if (!list || typeof cs.damage !== 'function') return 0;
+    x = CMB_num(x, NaN); y = CMB_num(y, NaN); z = CMB_num(z, NaN);
+    if (!(x === x && y === y && z === z)) return 0;
+    const R = CMB_num(r, 0);
+    if (!(R > 0)) return 0;
+    const o = opts && typeof opts === 'object' ? opts : null;
+    const dmg = o ? Math.max(0, CMB_num(o.dmg, 0)) : 0;
+    const knock = o ? Math.max(0, CMB_num(o.knock, 0)) : 0;
+    const elem = o && (o.elem === 'frost' || o.elem === 'nature') ? o.elem : 'lightning';
+    const stun = o ? Math.max(0, CMB_num(o.stun, 0)) : 0;
+    const exclude = o && o.exclude ? o.exclude : null;
+    const minFall = clamp(o ? CMB_num(o.minFall, 0.5) : 0.5, 0, 1);
+    const crit = !!(o && o.crit);
+    const bl = G.building, w = G.world;
+    const hasB = !!(bl && bl.pieces && bl.pieces.length && typeof bl.raycast === 'function');
+    const hasS = !!(w && typeof w.raycastStatic === 'function');
+    const ly = y + 1, reach = R + 8;
+    const wo = this._wOpts;
+    let hits = 0;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c || c === exclude || c.tamed || c.transient || c.alive === false || c.state === 'dead' || c.state === 'unconscious' || !c.pos || !c.def) continue;
+      let dx = c.pos.x - x, dz = c.pos.z - z;
+      if (dx > reach || dx < -reach || dz > reach || dz < -reach) continue;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d - CMB_rad(c) > R) continue;
+      const dy = c.pos.y - y;
+      if (dy > CMB_WAVE_DY || dy < -CMB_WAVE_DY) continue;
+      if (hasB || hasS) {
+        // sheltered behind a wall / palisade / house?
+        const lx = dx, lyy = c.pos.y + this._bodyCenter(c) - ly, lz = dz;
+        const L = Math.sqrt(lx * lx + lyy * lyy + lz * lz);
+        if (L > 0.3) {
+          const ux = lx / L, uy = lyy / L, uz = lz / L, lim = L - 0.05;
+          if (hasB && bl.raycast(x, ly, z, ux, uy, uz, L, 0, CMB_WAVE_MINH) < lim) continue;
+          if (hasS) { const t = w.raycastStatic(x, ly, z, ux, uy, uz, L); if (t >= 0 && t < lim) continue; }
+        }
+      }
+      const fall = 1 - (1 - minFall) * clamp(d / R, 0, 1);
+      if (d > 1e-3) { dx /= d; dz /= d; } else { dx = 0; dz = 1; }
+      wo.elem = elem; wo.crit = crit; wo.knockback = knock * fall; wo.dirX = dx; wo.dirZ = dz; wo.stun = stun; wo.float = true;
+      this.spellHit(c, dmg * fall, wo);
+      hits++;
+    }
+    return hits;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════════
   // damage intake of the player
   // ═══════════════════════════════════════════════════════════════════════════════════════════
   // source: attacking Creature (or anything with .pos / x,z), or null. Returns the hp actually lost by the player.
@@ -2060,6 +2386,13 @@ class CombatSystem {
         CMB_float(p.pos.x, p.pos.y + 2.1, p.pos.z, 'Ausgewichen', '#bfe3ff');
       }
       return 0;
+    }
+
+    // v5 H1 (§22.10): rune talents that weaken the blow before anything else (Permafrost: chilled attackers hit softer)
+    const mg = G.magic;
+    if (mg && typeof mg.preHit === 'function') {
+      const v = CMB_num(mg.preHit(amount, source), amount);
+      amount = v > 0 ? v : 0;
     }
 
     // where does the blow come from?
@@ -2101,9 +2434,19 @@ class CombatSystem {
       if (body && body.armor > 0) armor += body.armor;
       if (head && head.armor > 0) armor += head.armor;
     }
-    if (armor > CMB_ARMOR_CAP) armor = CMB_ARMOR_CAP;
+    // v5 H2 (§22.10): the rune magic may raise armour and its cap (Winterhaut, Gletscher-Avatar)
+    if (mg && typeof mg.armorMod === 'function') {
+      const a = CMB_num(mg.armorMod(armor), -1);
+      armor = a >= 0 ? (a < 0.95 ? a : 0.95) : Math.min(armor, CMB_ARMOR_CAP);
+    } else armor = Math.min(armor, CMB_ARMOR_CAP);
     dmg *= 1 - armor;
     if (!(dmg > 0)) dmg = 0;
+
+    // v5 H3 (§22.10): Dornen-Aura (reflect, leech, mana) first, then the Frostschild absorbs; the remainder hurts
+    if (mg && typeof mg.absorbHit === 'function') {
+      const v = CMB_num(mg.absorbHit(dmg, source, dirX, dirZ), dmg);
+      dmg = v > 0 ? v : 0;
+    }
 
     // knockback (before the damage: a killing blow still shoves the body)
     const kb = source && source.def ? CMB_num(source.def.knockback, 2) : 2;

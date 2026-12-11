@@ -115,6 +115,7 @@ const CRF_TRADER_DEFS = {
       { give: { heal_mead: 1 }, price: 30 },
       { give: { berserker_mead: 1 }, price: 55 },
       { give: { skald_stew: 1 }, price: 40 },
+      { give: { mana_mead: 1 }, price: 45 },      // v5 (§22.15): Mana-Met – 60 Mana + Runenfluss
       { give: { cooked_meat: 1 }, price: 9 },
       { give: { waterskin_full: 1 }, price: 25 }
     ]
@@ -169,9 +170,13 @@ const CRF_BUFFS = {
                startText: 'Berserkerwut! +25 % Nahkampfschaden', endText: 'Die Berserkerwut verraucht.' },
   skald:     { id: 'skald', name: 'Skaldenlied', icon: 'buff_skald', dur: 600, melee: 1, drain: 0.5,
                desc: 'Hunger und Durst sinken nur halb so schnell',
-               startText: 'Skaldenlied im Herzen: Hunger und Durst sinken nur halb so schnell', endText: 'Das Skaldenlied verklingt.' }
+               startText: 'Skaldenlied im Herzen: Hunger und Durst sinken nur halb so schnell', endText: 'Das Skaldenlied verklingt.' },
+  // v5 (§22.15): Mana-Met. The regen factor itself (MAGIC.MANA_BUFF 1.5) is applied by 65-magic via hasBuff('mana').
+  mana:      { id: 'mana', name: 'Runenfluss', icon: 'buff_mana', dur: 180, melee: 1, drain: 1,
+               desc: '+50 % Mana-Regeneration',
+               startText: 'Runenfluss: Dein Mana kehrt 50 % schneller zurück.', endText: 'Der Runenfluss verebbt.' }
 };
-const CRF_BUFF_IDS = ['berserker', 'skald'];
+const CRF_BUFF_IDS = ['berserker', 'skald', 'mana'];
 
 // Quests: always three, one per category (slot 0 hunt, 1 gather, 2 tame). Pool entries:
 //   min = character level from which the target is offered, w = pick weight, lo..hi = count range (the upper end opens up
@@ -434,8 +439,8 @@ class CraftingAndSkillSystem {
     this.voyages = CRF_VOYAGES.map((v) => Object.assign({
       price: v.priceGold * 100, priceText: CRF_money(v.priceGold * 100), status: 'prep', note: CRF_PREP_NOTE
     }, v));
-    this.buffs = { berserker: 0, skald: 0 };          // seconds left per buff (0 = inactive)
-    this._buffTotal = { berserker: 0, skald: 0 };     // duration the running buff was started with (progress rings)
+    this.buffs = { berserker: 0, skald: 0, mana: 0 };         // seconds left per buff (0 = inactive)
+    this._buffTotal = { berserker: 0, skald: 0, mana: 0 };    // duration the running buff was started with (progress rings)
     this._buffRows = {};                              // reused result rows of activeBuffs()
     for (let i = 0; i < CRF_BUFF_IDS.length; i++) {
       const b = CRF_BUFFS[CRF_BUFF_IDS[i]];
@@ -580,7 +585,9 @@ class CraftingAndSkillSystem {
     }
     CRF_sound('horn');
     CRF_notify('Stufe ' + level + ' erreicht!', 'level');
-    CRF_notify('+' + gained + (gained === 1 ? ' Attributspunkt' : ' Attributspunkte') + ' · +' + engramGain + ' Engrammpunkte', 'level');
+    // v5 (§22.15): 1 rune talent point per level (derived by G.magic.pointsTotal() = level − 1)
+    CRF_notify('+' + gained + (gained === 1 ? ' Attributspunkt' : ' Attributspunkte') + ' · +' + engramGain + ' Engrammpunkte' +
+      ' · +' + gained + (gained === 1 ? ' Talentpunkt' : ' Talentpunkte'), 'level');
     // engrams whose level gate just opened
     let names = '', more = 0;
     for (const id in ENGRAMS) {
@@ -1286,7 +1293,7 @@ class CraftingAndSkillSystem {
   }
 
   // ── buffs ──────────────────────────────────────────────────────────────────────────────────
-  // Starts or refreshes a buff ('berserker' | 'skald'): the longer of remaining and new duration wins.
+  // Starts or refreshes a buff ('berserker' | 'skald' | 'mana'): the longer of remaining and new duration wins.
   applyBuff(id, duration) {
     if (!CRF_own(CRF_BUFFS, id)) return false;
     const b = CRF_BUFFS[id];
